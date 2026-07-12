@@ -1,6 +1,7 @@
 #include <switch.h>
 #include "mm_redis.h"
 #include "mm_config.h"
+#include "mm_analysis.h"
 
 SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load);
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown);
@@ -19,7 +20,7 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 
 SWITCH_STANDARD_API(mmtel_api_function)
 {
-	char *mydata, *argv[8] = { 0 };
+	char *mydata, *argv[12] = { 0 };
 	int argc;
 
 	if (zstr(cmd)) {
@@ -41,9 +42,35 @@ SWITCH_STANDARD_API(mmtel_api_function)
 				gen->source, gen->st.scscf_gateway, gen->st.profile_cache_ttl,
 				gen->st.max_diversions, gen->st.no_reply_timer,
 				gen->st.on_hss_failure, gen->st.on_ocs_failure, gen->st.default_domain);
+			if (gen->analysis) mm_analysis_status(gen->analysis, stream);
 			mm_config_release(gen);
 		} else {
 			stream->write_function(stream, "config: none\n");
+		}
+	} else if (!strcasecmp(argv[0], "analyze")) {
+		mm_cfg_gen_t *gen = mm_config_acquire();
+		const char *number = argv[1];
+		const char *cs = NULL, *pani = NULL;
+		int is_called = 1;
+		int i;
+		mm_analysis_result_t res;
+
+		if (!gen || !gen->analysis || zstr(number)) {
+			stream->write_function(stream, "-ERR analyze unavailable (missing number or no number-analysis config)\n");
+			if (gen) mm_config_release(gen);
+		} else {
+			for (i = 2; i < argc; i++) {
+				if (!strcasecmp(argv[i], "calling")) is_called = 0;
+				else if (!strcasecmp(argv[i], "called")) is_called = 1;
+				else if (!strncasecmp(argv[i], "call-source=", 12)) cs = argv[i] + 12;
+				else if (!strncasecmp(argv[i], "pani=", 5)) pani = argv[i] + 5;
+			}
+			mm_analysis_run(gen->analysis, number, is_called, cs, pani, &res);
+			stream->write_function(stream,
+				"number=%s digits=%s lrn=%s npdi=%d location=%s dn_set=%s member=%d plan=%s rule=%d normalized=%s category=%s\n",
+				number, res.digits, res.lrn, res.npdi, res.location, res.dn_set,
+				res.member, res.plan, res.rule_index, res.number, res.category);
+			mm_config_release(gen);
 		}
 	} else if (!strcasecmp(argv[0], "reload")) {
 		char err[256] = "";

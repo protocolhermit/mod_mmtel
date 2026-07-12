@@ -69,7 +69,21 @@ scenario_config() {
 	stop_fs; stop_redis
 }
 
-ALL="load redis config"
+gen_dnfile() { mkdir -p /tmp/mm_fs; seq 0 99999 | awk '{printf "+91115%07d\n", $1}' > /tmp/mm_fs/dn_delhi.txt; }
+
+scenario_analyze_dnset() {
+	gen_dnfile
+	start_redis; start_fs
+	expect_api "mmtel status" "dn-set delhi: 100003 entries \(plan local\)" "100k+3 entry DN set loaded"
+	expect_api "mmtel analyze +911150042042" "dn_set=delhi member=1" "exact DN from 100k file (O(1) hash)"
+	expect_api "mmtel analyze +911140445050" "dn_set=delhi member=1" "prefix DN match"
+	expect_api "mmtel analyze +911140445250" "dn_set=delhi member=1" "range DN match"
+	expect_api "mmtel analyze +911140449999" "dn_set=delhi member=1" "exact single DN match"
+	expect_api "mmtel analyze +911240445000" "dn_set=delhi member=0" "non-member number"
+	stop_fs; stop_redis
+}
+
+ALL="load redis config analyze_dnset"
 mkdir -p /tmp/mm_fs
 for s in ${*:-$ALL}; do "scenario_$s"; done
 echo "== $PASS passed, $FAIL failed"

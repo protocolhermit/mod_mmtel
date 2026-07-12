@@ -89,6 +89,25 @@
         <param name="redis-pool-size" value="8"/>
         <param name="redis-key-prefix" value="mmtel"/>
       </settings>
+      <number-analysis>
+        <location-resolution>
+          <default dn-set="delhi"/>
+        </location-resolution>
+        <local-dn-sets>
+          <local-dn-set name="delhi" plan="local">
+            <dn prefix="+91114044"/>
+            <dn number="+911140449999"/>
+            <dn range-start="+911140445200" range-end="+911140445299"/>
+            <dn file="/tmp/mm_fs/dn_delhi.txt"/>
+          </local-dn-set>
+          <local-dn-set name="mumbai" plan="local">
+            <dn prefix="+91224044"/>
+          </local-dn-set>
+          <local-dn-set name="default" plan="local">
+            <dn prefix="+91114044"/>
+          </local-dn-set>
+        </local-dn-sets>
+      </number-analysis>
     </configuration>
   </section>
   <section name="dialplan" description="Dialplan">

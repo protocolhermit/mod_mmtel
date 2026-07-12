@@ -1,5 +1,6 @@
 #include "mm_config.h"
 #include "mm_redis.h"
+#include "mm_analysis.h"
 
 static struct {
 	switch_mutex_t *mutex;
@@ -71,13 +72,13 @@ static void parse_settings(switch_xml_t cfg, mm_settings_t *st)
 	}
 }
 
-/* Task 5 replaces this stub with the real mm_analysis_build call. */
 static switch_status_t build_analysis(switch_xml_t cfg, mm_cfg_gen_t *gen,
 									  char *errbuf, size_t errlen)
 {
-	(void)cfg; (void)errbuf; (void)errlen;
+	switch_xml_t na = switch_xml_child(cfg, "number-analysis");
 	gen->analysis = NULL;
-	return SWITCH_STATUS_SUCCESS;
+	if (!na) return SWITCH_STATUS_SUCCESS;
+	return mm_analysis_build(na, gen->pool, &gen->analysis, errbuf, errlen);
 }
 
 switch_status_t mm_config_load_and_swap(int startup, char *errbuf, size_t errlen)
