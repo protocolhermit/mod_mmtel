@@ -73,7 +73,13 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load)
 		/* bootstrap: redis params come from the same XML; if the XML is down
 		 * at boot, defaults let us still reach redis for the config fallback */
 		char host[64] = "127.0.0.1", prefix[32] = "mmtel";
-		int rport = 6390, rtmo = 100, rpool = 8;
+		int rport = 6379, rtmo = 100, rpool = 8;
+		const char *env;
+		if ((env = getenv("MMTEL_REDIS_HOST"))) switch_snprintf(host, sizeof(host), "%s", env);
+		if ((env = getenv("MMTEL_REDIS_PORT"))) rport = atoi(env);
+		if ((env = getenv("MMTEL_REDIS_TIMEOUT_MS"))) rtmo = atoi(env);
+		if ((env = getenv("MMTEL_REDIS_POOL_SIZE"))) rpool = atoi(env);
+		if ((env = getenv("MMTEL_REDIS_KEY_PREFIX"))) switch_snprintf(prefix, sizeof(prefix), "%s", env);
 		switch_xml_t bxml, bcfg;
 		if ((bxml = switch_xml_open_cfg("mmtel.conf", &bcfg, NULL))) {
 			switch_xml_t settings = switch_xml_child(bcfg, "settings"), param;
