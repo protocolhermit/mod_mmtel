@@ -2,7 +2,8 @@
 
 int mm_services_caller_anonymous(switch_channel_t *channel)
 {
-	const char *privacy = switch_channel_get_variable(channel, "sip_h_Privacy");
+	const char *privacy = switch_channel_get_variable(channel, "sip_Privacy");
+	if (zstr(privacy)) privacy = switch_channel_get_variable(channel, "sip_h_Privacy");
 	const char *from = switch_channel_get_variable(channel, "sip_from_uri");
 	const char *cid = switch_channel_get_variable(channel, "caller_id_number");
 	const char *pai = switch_channel_get_variable(channel, "mmtel_pai");

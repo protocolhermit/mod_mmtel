@@ -198,6 +198,9 @@ scenario_sip_services() {
 	# ACR: anonymous caller to dave
 	run_uac "+911140445004" "anonymous" 0 term uac_expect_433.xml
 	expect_rc $? "anonymous caller to ACR user rejected 433"
+	# Privacy: id with a NORMAL From must also trigger ACR 433
+	run_uac "+911140445004" "+911140445007" 0 term uac_priv_433.xml
+	expect_rc $? "Privacy: id caller to ACR user rejected 433"
 	stop_fs; stop_peer; stop_redis
 }
 
