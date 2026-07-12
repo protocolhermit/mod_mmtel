@@ -30,11 +30,13 @@ static redisContext *rconnect(void)
 
 static void set_up(int up)
 {
+	switch_mutex_lock(R.mutex);
 	if (R.up != up) {
 		switch_log_printf(SWITCH_CHANNEL_LOG, up ? SWITCH_LOG_NOTICE : SWITCH_LOG_WARNING,
 						  "mmtel: redis %s (%s)\n", up ? "connected" : "DOWN", R.endpoint);
 	}
 	R.up = up;
+	switch_mutex_unlock(R.mutex);
 }
 
 /* slot index or -1; on success *out holds a live connection */
@@ -122,8 +124,10 @@ switch_status_t mm_redis_get(const char *key, char **out_val)
 		memcpy(*out_val, rep->str, rep->len);
 		(*out_val)[rep->len] = '\0';
 		st = SWITCH_STATUS_SUCCESS;
-	} else {
+	} else if (rep->type == REDIS_REPLY_NIL) {
 		st = SWITCH_STATUS_NOTFOUND;
+	} else {
+		st = SWITCH_STATUS_FALSE;
 	}
 	freeReplyObject(rep);
 	release(slot, 0);
@@ -182,7 +186,14 @@ int mm_redis_scan_del(const char *pattern)
 		cursor = strtoll(rep->element[0]->str, NULL, 10);
 		for (i = 0; i < rep->element[1]->elements; i++) {
 			redisReply *d = redisCommand(c, "DEL %s", rep->element[1]->element[i]->str);
-			if (d) { deleted += (int)d->integer; freeReplyObject(d); }
+			if (!d) {
+				freeReplyObject(rep);
+				release(slot, 1);
+				set_up(0);
+				return -1;
+			}
+			deleted += (int)d->integer;
+			freeReplyObject(d);
 		}
 		freeReplyObject(rep);
 	} while (cursor != 0);
