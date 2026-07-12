@@ -54,11 +54,6 @@ PROFILES = {
         '<outgoing-communication-barring active="true">'
         '<rule><conditions><category>international</category></conditions></rule>'
         '</outgoing-communication-barring>'),
-    "sip:+911205551234@ims.test": simservs(
-        "csDelhi",
-        '<incoming-communication-barring active="true">'
-        '<rule><conditions><match>^\\+91120</match></conditions></rule>'
-        '</incoming-communication-barring>'),
 }
 
 
