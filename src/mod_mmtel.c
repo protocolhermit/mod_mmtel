@@ -2,6 +2,7 @@
 #include "mm_redis.h"
 #include "mm_config.h"
 #include "mm_analysis.h"
+#include "mm_profile.h"
 
 SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load);
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown);
@@ -12,10 +13,92 @@ struct mm_globals {
 };
 struct mm_globals mm_globals;
 
+static const char *mm_var2(switch_channel_t *channel, const char *first, const char *second)
+{
+	const char *v = switch_channel_get_variable(channel, first);
+	if (zstr(v) && second) v = switch_channel_get_variable(channel, second);
+	return v;
+}
+
 SWITCH_STANDARD_APP(mmtel_inbound_function)
 {
+	switch_channel_t *channel = switch_core_session_get_channel(session);
+	mm_cfg_gen_t *gen;
+	mmtel_session_profile_t profile;
+	mm_analysis_result_t caller_res, callee_res;
+	int term = 1;
+	int dry_run;
+	char impu[256];
+	const char *pani, *caller_raw, *callee_raw;
+
+	if (!zstr(data) && strstr(data, "direction=orig")) term = 0;
+	dry_run = switch_true(switch_channel_get_variable(channel, "mmtel_dry_run"));
+
+	if (!(gen = mm_config_acquire()) || !gen->analysis) {
+		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_ERROR,
+						  "mmtel: no config/number-analysis available\n");
+		if (gen) mm_config_release(gen);
+		switch_channel_hangup(channel, SWITCH_CAUSE_NORMAL_TEMPORARY_FAILURE);
+		return;
+	}
+
+	pani = mm_var2(channel, "mmtel_pani", "sip_h_P-Access-Network-Info");
+	caller_raw = mm_var2(channel, "mmtel_pai", "caller_id_number");
+	callee_raw = mm_var2(channel, "mmtel_req_uri", "sip_req_uri");
+	if (zstr(callee_raw)) callee_raw = switch_channel_get_variable(channel, "destination_number");
+	if (zstr(caller_raw)) caller_raw = "anonymous";
+	if (zstr(callee_raw)) callee_raw = "";
+
+	/* served user: term -> Request-URI, orig -> P-Asserted-Identity */
+	{
+		char tmp[256];
+		const char *served = term ? callee_raw : caller_raw;
+		if (strchr(served, '@')) {
+			switch_snprintf(tmp, sizeof(tmp), "%s%s",
+							strncasecmp(served, "sip", 3) ? "sip:" : "", served);
+		} else {
+			switch_snprintf(tmp, sizeof(tmp), "sip:%s@%s", served, gen->st.default_domain);
+		}
+		mm_profile_canonicalize_impu(tmp, impu, sizeof(impu));
+	}
+
+	if (mm_profile_get(session, gen, impu, &profile) != SWITCH_STATUS_SUCCESS) {
+		mm_config_release(gen);
+		switch_channel_hangup(channel, SWITCH_CAUSE_NORMAL_TEMPORARY_FAILURE);
+		return;
+	}
+
+	mm_analysis_run(gen->analysis, caller_raw, 0, profile.call_source, pani, &caller_res);
+	mm_analysis_run(gen->analysis, callee_raw, 1, profile.call_source, pani, &callee_res);
+
+	switch_channel_set_variable(channel, "mmtel_caller_e164", caller_res.number);
+	switch_channel_set_variable(channel, "mmtel_callee_e164", callee_res.number);
+	switch_channel_set_variable(channel, "mmtel_caller_category", caller_res.category);
+	switch_channel_set_variable(channel, "mmtel_call_category", callee_res.category);
+	switch_channel_set_variable(channel, "mmtel_lrn", callee_res.lrn);
+	switch_channel_set_variable(channel, "mmtel_npdi", callee_res.npdi ? "yes" : "");
+	switch_channel_set_variable(channel, "mmtel_original_callee", callee_res.digits);
+	switch_channel_set_variable(channel, "mmtel_user_location", callee_res.location);
+	switch_channel_set_variable(channel, "mmtel_dn_set", callee_res.dn_set);
+
+	switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+		"MM_PIPE dir=%s impu=%s found=%d cs=%s loc=%s set=%s caller=%s/%s callee=%s/%s cfu=%d:%s cfb=%d cfnr=%d oir=%d inbar=%d outbar=%d\n",
+		term ? "term" : "orig", impu, profile.found, profile.call_source,
+		callee_res.location, callee_res.dn_set,
+		caller_res.number, caller_res.category, callee_res.number, callee_res.category,
+		profile.cfu_active, profile.cfu_target, profile.cfb_active, profile.cfnr_active,
+		profile.oir_active, profile.in_bar_active, profile.out_bar_active);
+
+	if (dry_run) {
+		mm_config_release(gen);
+		return;
+	}
+
+	/* Task 9 inserts barring/OIR here; Task 10 inserts routing */
 	switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_ERROR,
-					  "mmtel_inbound: not implemented yet (data=%s)\n", data ? data : "");
+					  "mmtel: routing not implemented yet\n");
+	mm_config_release(gen);
+	switch_channel_hangup(channel, SWITCH_CAUSE_NORMAL_TEMPORARY_FAILURE);
 }
 
 SWITCH_STANDARD_API(mmtel_api_function)
@@ -71,6 +154,19 @@ SWITCH_STANDARD_API(mmtel_api_function)
 				number, res.digits, res.lrn, res.npdi, res.location, res.dn_set,
 				res.member, res.plan, res.rule_index, res.number, res.category);
 			mm_config_release(gen);
+		}
+	} else if (!strcasecmp(argv[0], "flush_cache")) {
+		char pat[384];
+		if (argv[1]) {
+			switch_snprintf(pat, sizeof(pat), "%s:prof:%s", mm_redis_prefix(), argv[1]);
+			if (mm_redis_del(pat) == SWITCH_STATUS_SUCCESS) stream->write_function(stream, "+OK flushed %s\n", argv[1]);
+			else stream->write_function(stream, "-ERR redis unavailable\n");
+		} else {
+			int n;
+			switch_snprintf(pat, sizeof(pat), "%s:prof:*", mm_redis_prefix());
+			n = mm_redis_scan_del(pat);
+			if (n >= 0) stream->write_function(stream, "+OK flushed %d\n", n);
+			else stream->write_function(stream, "-ERR redis unavailable\n");
 		}
 	} else if (!strcasecmp(argv[0], "reload")) {
 		char err[256] = "";

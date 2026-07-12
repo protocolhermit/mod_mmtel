@@ -129,7 +129,29 @@ scenario_plans() {
 	stop_fs; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans"
+scenario_profile() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	call 9101 3
+	expect_log "MM_PIPE dir=term impu=sip:\+911140445002@ims.test found=1 cs=csDelhi loc=delhi-lte set=delhi .*cfu=1:sip:\+911140445050@ims.test" "profile fetched, parsed, location resolved (bob CFU)"
+	expect_peer "Sh UDR impu=sip:\+911140445002@ims.test" "UDR carries canonicalized served IMPU"
+	call 9101 3
+	expect_peer_count "Sh UDR impu=sip:\+911140445002@ims.test" 1 "second call served from redis cache (no new UDR)"
+	expect_api "mmtel flush_cache" "\+OK flushed" "flush_cache"
+	call 9101 3
+	expect_peer_count "Sh UDR impu=sip:\+911140445002@ims.test" 2 "post-flush call re-fetches from HSS"
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_hss_failure() {
+	gen_dnfile
+	start_redis; start_peer hss_silent; start_fs
+	call 9101 8
+	expect_log "MM_PIPE dir=term impu=sip:\+911140445002@ims.test found=0" "hss silent + continue -> empty profile"
+	stop_fs; stop_peer; stop_redis
+}
+
+ALL="load redis config analyze_dnset location plans profile hss_failure"
 mkdir -p /tmp/mm_fs
 for s in ${*:-$ALL}; do "scenario_$s"; done
 echo "== $PASS passed, $FAIL failed"

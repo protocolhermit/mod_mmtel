@@ -132,6 +132,15 @@
   </section>
   <section name="dialplan" description="Dialplan">
     <context name="default">
+      <extension name="dry_term_bob">
+        <condition field="destination_number" expression="^9101$">
+          <action application="set" data="mmtel_dry_run=true"/>
+          <action application="set" data="mmtel_pai=sip:+911140445001@ims.test"/>
+          <action application="set" data="mmtel_pani=3GPP-E-UTRAN-FDD;utran-cell-id-3gpp=4058740abc"/>
+          <action application="set" data="mmtel_req_uri=sip:+911140445002@ims.test"/>
+          <action application="mmtel_inbound" data="direction=term"/>
+        </condition>
+      </extension>
     </context>
   </section>
 </document>
