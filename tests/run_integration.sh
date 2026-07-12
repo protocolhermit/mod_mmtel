@@ -75,15 +75,33 @@ scenario_analyze_dnset() {
 	gen_dnfile
 	start_redis; start_fs
 	expect_api "mmtel status" "dn-set delhi: 100003 entries \(plan local\)" "100k+3 entry DN set loaded"
-	expect_api "mmtel analyze +911150042042" "dn_set=delhi member=1" "exact DN from 100k file (O(1) hash)"
-	expect_api "mmtel analyze +911140445050" "dn_set=delhi member=1" "prefix DN match"
-	expect_api "mmtel analyze +911140445250" "dn_set=delhi member=1" "range DN match"
-	expect_api "mmtel analyze +911140449999" "dn_set=delhi member=1" "exact single DN match"
-	expect_api "mmtel analyze +911240445000" "dn_set=delhi member=0" "non-member number"
+	expect_api "mmtel analyze +911150042042 called call-source=csDelhi" "dn_set=delhi member=1" "exact DN from 100k file (O(1) hash)"
+	expect_api "mmtel analyze +911140445050 called call-source=csDelhi" "dn_set=delhi member=1" "prefix DN match"
+	expect_api "mmtel analyze +911140445250 called call-source=csDelhi" "dn_set=delhi member=1" "range DN match"
+	expect_api "mmtel analyze +911140449999 called call-source=csDelhi" "dn_set=delhi member=1" "exact single DN match"
+	expect_api "mmtel analyze +911240445000 called call-source=csDelhi" "dn_set=delhi member=0" "non-member number"
 	stop_fs; stop_redis
 }
 
-ALL="load redis config analyze_dnset"
+scenario_location() {
+	gen_dnfile
+	start_redis; start_fs
+	expect_api "mmtel analyze +911150042042 called call-source=csDelhi pani=3GPP-E-UTRAN-FDD;utran-cell-id-3gpp=4058740abc" \
+		"location=delhi-lte dn_set=delhi member=1" "combine: call-source + PANI token"
+	expect_api "mmtel analyze +911150042042 called call-source=csDelhi pani=3GPP-E-UTRAN-FDD;utran-cell-id-3gpp=1234567" \
+		"location=delhi-any dn_set=delhi" "combine wildcard token"
+	expect_api "mmtel analyze +911150042042 called call-source=csDelhi" \
+		"location=csDelhi dn_set=delhi" "fallback: no PANI -> call-source is final"
+	expect_api "mmtel analyze +911150042042 called call-source=csDelhi pani=UNKNOWN-ACCESS;foo=bar" \
+		"location=csDelhi dn_set=delhi" "fallback: unknown access-type -> call-source"
+	expect_api "mmtel analyze +911140445050 called" \
+		"location= dn_set=default member=1" "no call-source -> default dn-set"
+	expect_api "mmtel analyze +912240445000 called call-source=csMumbai" \
+		"location=csMumbai dn_set=mumbai member=1" "second dn-set selected by call-source"
+	stop_fs; stop_redis
+}
+
+ALL="load redis config analyze_dnset location"
 mkdir -p /tmp/mm_fs
 for s in ${*:-$ALL}; do "scenario_$s"; done
 echo "== $PASS passed, $FAIL failed"

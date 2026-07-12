@@ -331,7 +331,49 @@ switch_status_t mm_analysis_build(switch_xml_t na_xml, switch_memory_pool_t *poo
 			const char *ds = switch_xml_attr(d, "dn-set");
 			if (ds) switch_set_string(an->default_dnset, ds);
 		}
-		/* pani-rule / combine / map parsing lands in Task 6 */
+		{
+			switch_xml_t x;
+			for (x = switch_xml_child(node, "pani-rule"); x; x = x->next) {
+				mm_pani_rule_t *r = switch_core_alloc(an->pool, sizeof(*r));
+				switch_set_string(r->access_type, switch_xml_attr_soft(x, "access-type"));
+				switch_set_string(r->param, switch_xml_attr_soft(x, "param"));
+				switch_set_string(r->match, switch_xml_attr_soft(x, "match"));
+				switch_set_string(r->token, switch_xml_attr_soft(x, "token"));
+				if (zstr(r->access_type) || zstr(r->param) || zstr(r->match) || zstr(r->token)) {
+					switch_snprintf(errbuf, errlen, "pani-rule needs access-type, param, match, token");
+					return SWITCH_STATUS_FALSE;
+				}
+				switch_core_hash_insert(an->pani_rules, r->access_type, r);
+			}
+			for (x = switch_xml_child(node, "combine"); x; x = x->next) {
+				const char *cs = switch_xml_attr_soft(x, "call-source");
+				const char *tokv = switch_xml_attr_soft(x, "token");
+				const char *loc = switch_xml_attr_soft(x, "location");
+				if (zstr(cs) || zstr(tokv) || zstr(loc)) {
+					switch_snprintf(errbuf, errlen, "combine needs call-source, token, location");
+					return SWITCH_STATUS_FALSE;
+				}
+				if (!strcmp(tokv, "*")) {
+					switch_core_hash_insert(an->combine_wild, switch_core_strdup(an->pool, cs),
+											switch_core_strdup(an->pool, loc));
+				} else {
+					char key[160];
+					switch_snprintf(key, sizeof(key), "%s\x1f%s", cs, tokv);
+					switch_core_hash_insert(an->combine, switch_core_strdup(an->pool, key),
+											switch_core_strdup(an->pool, loc));
+				}
+			}
+			for (x = switch_xml_child(node, "map"); x; x = x->next) {
+				const char *loc = switch_xml_attr_soft(x, "location");
+				const char *ds = switch_xml_attr_soft(x, "dn-set");
+				if (zstr(loc) || zstr(ds)) {
+					switch_snprintf(errbuf, errlen, "map needs location and dn-set");
+					return SWITCH_STATUS_FALSE;
+				}
+				switch_core_hash_insert(an->locmap, switch_core_strdup(an->pool, loc),
+										switch_core_strdup(an->pool, ds));
+			}
+		}
 	}
 	if ((node = switch_xml_child(na_xml, "local-dn-sets"))) {
 		if (build_dnsets(an, node, errbuf, errlen) != SWITCH_STATUS_SUCCESS) return SWITCH_STATUS_FALSE;

@@ -91,7 +91,14 @@
       </settings>
       <number-analysis>
         <location-resolution>
-          <default dn-set="delhi"/>
+          <pani-rule access-type="3GPP-E-UTRAN-FDD" param="utran-cell-id-3gpp" match="^(\d{5})" token="$1"/>
+          <combine call-source="csDelhi" token="40587" location="delhi-lte"/>
+          <combine call-source="csDelhi" token="*" location="delhi-any"/>
+          <map location="delhi-lte" dn-set="delhi"/>
+          <map location="delhi-any" dn-set="delhi"/>
+          <map location="csDelhi" dn-set="delhi"/>
+          <map location="csMumbai" dn-set="mumbai"/>
+          <default dn-set="default"/>
         </location-resolution>
         <local-dn-sets>
           <local-dn-set name="delhi" plan="local">
