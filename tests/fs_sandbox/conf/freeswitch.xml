@@ -1,0 +1,98 @@
+<?xml version="1.0"?>
+<document type="freeswitch/xml">
+  <section name="configuration" description="Configuration">
+    <configuration name="modules.conf" description="Modules">
+      <modules>
+        <load module="mod_console"/>
+        <load module="mod_logfile"/>
+        <load module="mod_event_socket"/>
+        <load module="mod_commands"/>
+        <load module="mod_dptools"/>
+        <load module="mod_dialplan_xml"/>
+        <load module="mod_loopback"/>
+        <load module="mod_diameter"/>
+        <load module="mod_mmtel"/>
+      </modules>
+    </configuration>
+    <configuration name="console.conf" description="Console Logger">
+      <mappings><map name="all" value="console,debug,info,notice,warning,err,crit,alert"/></mappings>
+    </configuration>
+    <configuration name="logfile.conf" description="File Logging">
+      <profiles>
+        <profile name="default">
+          <settings><param name="rollover" value="10485760"/></settings>
+          <mappings><map name="all" value="debug,info,notice,warning,err,crit,alert"/></mappings>
+        </profile>
+      </profiles>
+    </configuration>
+    <configuration name="event_socket.conf" description="Socket Client">
+      <settings>
+        <param name="listen-ip" value="127.0.0.1"/>
+        <param name="listen-port" value="8021"/>
+        <param name="password" value="ClueCon"/>
+      </settings>
+    </configuration>
+    <configuration name="diameter.conf" description="Diameter Integration">
+      <settings>
+        <param name="freediameter-config" value="/tmp/mm_fs/freeDiameter.conf"/>
+        <param name="default-timeout-ms" value="5000"/>
+      </settings>
+      <dictionary>
+        <define name="User-Identity"   code="700" vendor-id="10415" base-type="grouped"/>
+        <define name="User-Data"       code="606" vendor-id="10415" base-type="octetstring"/>
+        <define name="Data-Reference"  code="703" vendor-id="10415" base-type="integer32"/>
+        <define name="Public-Identity" code="601" vendor-id="10415" base-type="octetstring"/>
+      </dictionary>
+      <applications>
+        <application id="16777217" name="Sh" vendor-id="10415" dest-realm="mmtel.test">
+          <command code="306" name="UDR">
+            <avp name="User-Identity" mandatory="true">
+              <avp name="Public-Identity" source="var" value="mmtel_impu" mandatory="true"/>
+            </avp>
+            <avp name="Data-Reference" source="const" value="0" mandatory="true"/>
+            <avp name="Auth-Session-State" source="const" value="1" mandatory="true"/>
+          </command>
+        </application>
+        <application id="4" name="Ro" dest-realm="mmtel.test">
+          <command code="272" name="CCR">
+            <avp name="Service-Context-Id" source="const" value="32260@3gpp.org" mandatory="true"/>
+            <avp name="CC-Request-Type" source="var" value="cc_request_type" mandatory="true"/>
+            <avp name="CC-Request-Number" source="var" value="cc_request_number" mandatory="true"/>
+            <avp name="Subscription-Id">
+              <avp name="Subscription-Id-Type" source="const" value="0"/>
+              <avp name="Subscription-Id-Data" source="var" value="mmtel_caller_e164"/>
+            </avp>
+            <avp name="Multiple-Services-Credit-Control">
+              <avp name="Requested-Service-Unit">
+                <avp name="CC-Time" source="var" value="cc_requested_time"/>
+              </avp>
+              <avp name="Used-Service-Unit">
+                <avp name="CC-Time" source="var" value="cc_used_time"/>
+              </avp>
+            </avp>
+          </command>
+        </application>
+      </applications>
+    </configuration>
+    <configuration name="mmtel.conf" description="MMTel AS">
+      <settings>
+        <param name="scscf-gateway" value="scscf"/>
+        <param name="profile-cache-ttl" value="300"/>
+        <param name="max-diversions" value="5"/>
+        <param name="no-reply-timer" value="20"/>
+        <param name="on-hss-failure" value="continue"/>
+        <param name="on-ocs-failure" value="terminate"/>
+        <param name="default-domain" value="ims.test"/>
+        <param name="redis-host" value="127.0.0.1"/>
+        <param name="redis-port" value="6390"/>
+        <param name="redis-timeout-ms" value="100"/>
+        <param name="redis-pool-size" value="8"/>
+        <param name="redis-key-prefix" value="mmtel"/>
+      </settings>
+    </configuration>
+  </section>
+  <section name="dialplan" description="Dialplan">
+    <context name="default">
+    </context>
+  </section>
+</document>
