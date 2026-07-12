@@ -151,7 +151,21 @@ scenario_hss_failure() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure"
+scenario_services() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	call 9102 3
+	expect_log "MM_PIPE .*impu=sip:\+911140445004@ims.test .*verdict=433 anon=1" "ACR rejects anonymous caller with 433"
+	call 9103 3
+	expect_log "MM_PIPE .*caller=\+911205551234/.*verdict=603" "incoming barring by caller number pattern"
+	call 9104 3
+	expect_log "MM_PIPE dir=orig impu=sip:\+911140445005@ims.test .*callee=\+16502530000/international .*outbar=1 verdict=603" "outgoing barring by category international"
+	call 9105 3
+	expect_log "MM_PIPE dir=orig impu=sip:\+911140445005@ims.test .*oir=1 .*verdict=allow" "OIR profile allowed call flags oir"
+	stop_fs; stop_peer; stop_redis
+}
+
+ALL="load redis config analyze_dnset location plans profile hss_failure services"
 mkdir -p /tmp/mm_fs
 for s in ${*:-$ALL}; do "scenario_$s"; done
 echo "== $PASS passed, $FAIL failed"

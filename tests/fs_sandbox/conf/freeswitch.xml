@@ -141,6 +141,38 @@
           <action application="mmtel_inbound" data="direction=term"/>
         </condition>
       </extension>
+      <extension name="dry_acr_anon">
+        <condition field="destination_number" expression="^9102$">
+          <action application="set" data="mmtel_dry_run=true"/>
+          <action application="set" data="mmtel_pai=sip:anonymous@anonymous.invalid"/>
+          <action application="set" data="mmtel_req_uri=sip:+911140445004@ims.test"/>
+          <action application="mmtel_inbound" data="direction=term"/>
+        </condition>
+      </extension>
+      <extension name="dry_bar_caller">
+        <condition field="destination_number" expression="^9103$">
+          <action application="set" data="mmtel_dry_run=true"/>
+          <action application="set" data="mmtel_pai=sip:+911205551234@ims.test"/>
+          <action application="set" data="mmtel_req_uri=sip:+911140445004@ims.test"/>
+          <action application="mmtel_inbound" data="direction=term"/>
+        </condition>
+      </extension>
+      <extension name="dry_bar_intl_out">
+        <condition field="destination_number" expression="^9104$">
+          <action application="set" data="mmtel_dry_run=true"/>
+          <action application="set" data="mmtel_pai=sip:+911140445005@ims.test"/>
+          <action application="set" data="mmtel_req_uri=sip:0016502530000@ims.test"/>
+          <action application="mmtel_inbound" data="direction=orig"/>
+        </condition>
+      </extension>
+      <extension name="dry_oir_allowed">
+        <condition field="destination_number" expression="^9105$">
+          <action application="set" data="mmtel_dry_run=true"/>
+          <action application="set" data="mmtel_pai=sip:+911140445005@ims.test"/>
+          <action application="set" data="mmtel_req_uri=sip:+911140445001@ims.test"/>
+          <action application="mmtel_inbound" data="direction=orig"/>
+        </condition>
+      </extension>
     </context>
   </section>
 </document>

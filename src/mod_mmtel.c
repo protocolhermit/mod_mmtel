@@ -3,6 +3,7 @@
 #include "mm_config.h"
 #include "mm_analysis.h"
 #include "mm_profile.h"
+#include "mm_services.h"
 
 SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load);
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown);
@@ -81,20 +82,41 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 	switch_channel_set_variable(channel, "mmtel_user_location", callee_res.location);
 	switch_channel_set_variable(channel, "mmtel_dn_set", callee_res.dn_set);
 
-	switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
-		"MM_PIPE dir=%s impu=%s found=%d cs=%s loc=%s set=%s caller=%s/%s callee=%s/%s cfu=%d:%s cfb=%d cfnr=%d oir=%d inbar=%d outbar=%d\n",
-		term ? "term" : "orig", impu, profile.found, profile.call_source,
-		callee_res.location, callee_res.dn_set,
-		caller_res.number, caller_res.category, callee_res.number, callee_res.category,
-		profile.cfu_active, profile.cfu_target, profile.cfb_active, profile.cfnr_active,
-		profile.oir_active, profile.in_bar_active, profile.out_bar_active);
+	{
+		int anonymous = mm_services_caller_anonymous(channel);
+		const char *peer_e164 = term ? caller_res.number : callee_res.number;
+		const char *peer_cat = term ? caller_res.category : callee_res.category;
+		mm_svc_verdict_t verdict =
+			mm_services_check_barring(&profile, term, peer_e164, peer_cat, anonymous);
+		mm_services_apply_oir(channel, &profile);
+
+		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+			"MM_PIPE dir=%s impu=%s found=%d cs=%s loc=%s set=%s caller=%s/%s callee=%s/%s cfu=%d:%s cfb=%d cfnr=%d oir=%d inbar=%d outbar=%d verdict=%s anon=%d\n",
+			term ? "term" : "orig", impu, profile.found, profile.call_source,
+			callee_res.location, callee_res.dn_set,
+			caller_res.number, caller_res.category, callee_res.number, callee_res.category,
+			profile.cfu_active, profile.cfu_target, profile.cfb_active, profile.cfnr_active,
+			profile.oir_active, profile.in_bar_active, profile.out_bar_active,
+			verdict == MM_SVC_ALLOW ? "allow" : (verdict == MM_SVC_REJECT_433 ? "433" : "603"),
+			anonymous);
+
+		if (verdict != MM_SVC_ALLOW) {
+			if (!dry_run) {
+				switch_core_session_execute_application(session, "respond",
+					verdict == MM_SVC_REJECT_433 ? "433 Anonymity Disallowed" : "603 Decline");
+				switch_channel_hangup(channel, SWITCH_CAUSE_CALL_REJECTED);
+			}
+			mm_config_release(gen);
+			return;
+		}
+	}
 
 	if (dry_run) {
 		mm_config_release(gen);
 		return;
 	}
 
-	/* Task 9 inserts barring/OIR here; Task 10 inserts routing */
+	/* Task 10 inserts routing here */
 	switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_ERROR,
 					  "mmtel: routing not implemented yet\n");
 	mm_config_release(gen);
