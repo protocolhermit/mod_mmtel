@@ -322,6 +322,9 @@ switch_status_t mm_analysis_build(switch_xml_t na_xml, switch_memory_pool_t *poo
 	switch_core_hash_init(&an->plans);
 	switch_set_string(an->default_dnset, "default");
 
+	/* set *out early so caller can clean up on partial failure */
+	*out = an;
+
 	if ((node = switch_xml_child(na_xml, "location-resolution"))) {
 		switch_xml_t d = switch_xml_child(node, "default");
 		if (d) {
@@ -334,7 +337,6 @@ switch_status_t mm_analysis_build(switch_xml_t na_xml, switch_memory_pool_t *poo
 		if (build_dnsets(an, node, errbuf, errlen) != SWITCH_STATUS_SUCCESS) return SWITCH_STATUS_FALSE;
 	}
 	/* plan parsing lands in Task 7 */
-	*out = an;
 	return SWITCH_STATUS_SUCCESS;
 }
 
@@ -374,4 +376,27 @@ void mm_analysis_status(mm_analysis_t *an, switch_stream_handle_t *stream)
 		stream->write_function(stream, "dn-set %s: %d entries (plan %s)\n", s->name, s->total, s->plan);
 	}
 	stream->write_function(stream, "default dn-set: %s\n", an->default_dnset);
+}
+
+void mm_analysis_destroy(mm_analysis_t *an)
+{
+	int l;
+	mm_dnset_t *s;
+	if (!an) return;
+
+	/* destroy dnset prefix hashes and iterate dnset_list */
+	for (s = an->dnset_list; s; s = s->next) {
+		if (s->exact) switch_core_hash_destroy(&s->exact);
+		for (l = 1; l <= MM_MAX_PFXLEN; l++) {
+			if (s->prefix_by_len[l]) switch_core_hash_destroy(&s->prefix_by_len[l]);
+		}
+	}
+
+	/* destroy top-level hashes */
+	if (an->dnsets) switch_core_hash_destroy(&an->dnsets);
+	if (an->pani_rules) switch_core_hash_destroy(&an->pani_rules);
+	if (an->combine) switch_core_hash_destroy(&an->combine);
+	if (an->combine_wild) switch_core_hash_destroy(&an->combine_wild);
+	if (an->locmap) switch_core_hash_destroy(&an->locmap);
+	if (an->plans) switch_core_hash_destroy(&an->plans);
 }

@@ -26,5 +26,6 @@ switch_status_t mm_analysis_run(mm_analysis_t *an, const char *input, int is_cal
                                 const char *call_source, const char *pani,
                                 mm_analysis_result_t *res);
 void mm_analysis_status(mm_analysis_t *an, switch_stream_handle_t *stream);
+void mm_analysis_destroy(mm_analysis_t *an);
 
 #endif

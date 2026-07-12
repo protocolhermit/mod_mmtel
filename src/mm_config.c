@@ -17,6 +17,7 @@ switch_status_t mm_config_init(switch_memory_pool_t *pool)
 static void gen_destroy(mm_cfg_gen_t *gen)
 {
 	switch_memory_pool_t *pool = gen->pool;
+	if (gen->analysis) mm_analysis_destroy(gen->analysis);
 	switch_core_destroy_memory_pool(&pool);
 }
 
@@ -144,6 +145,7 @@ switch_status_t mm_config_load_and_swap(int startup, char *errbuf, size_t errlen
 	return SWITCH_STATUS_SUCCESS;
 
 fail:
+	if (gen && gen->analysis) mm_analysis_destroy(gen->analysis);
 	switch_core_destroy_memory_pool(&pool);
 	switch_safe_free(ser);
 	if (xml) switch_xml_free(xml); else switch_xml_free(cfg);
