@@ -1,5 +1,6 @@
 #include <switch.h>
 #include "mm_redis.h"
+#include "mm_config.h"
 
 SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load);
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown);
@@ -30,9 +31,27 @@ SWITCH_STANDARD_API(mmtel_api_function)
 	(void)argc;
 
 	if (!strcasecmp(argv[0], "status")) {
+		mm_cfg_gen_t *gen = mm_config_acquire();
 		stream->write_function(stream, "mod_mmtel: up\n");
 		if (mm_redis_up()) stream->write_function(stream, "redis: connected (%s)\n", mm_redis_endpoint());
 		else stream->write_function(stream, "redis: down (%s)\n", mm_redis_endpoint());
+		if (gen) {
+			stream->write_function(stream,
+				"config: source=%s scscf-gateway=%s profile-cache-ttl=%d max-diversions=%d no-reply-timer=%d on-hss-failure=%s on-ocs-failure=%s default-domain=%s\n",
+				gen->source, gen->st.scscf_gateway, gen->st.profile_cache_ttl,
+				gen->st.max_diversions, gen->st.no_reply_timer,
+				gen->st.on_hss_failure, gen->st.on_ocs_failure, gen->st.default_domain);
+			mm_config_release(gen);
+		} else {
+			stream->write_function(stream, "config: none\n");
+		}
+	} else if (!strcasecmp(argv[0], "reload")) {
+		char err[256] = "";
+		if (mm_config_load_and_swap(0, err, sizeof(err)) == SWITCH_STATUS_SUCCESS) {
+			stream->write_function(stream, "+OK reloaded\n");
+		} else {
+			stream->write_function(stream, "-ERR reload failed (%s), kept previous config\n", err);
+		}
 	} else {
 		stream->write_function(stream, "-ERR unknown subcommand\n");
 	}
@@ -49,7 +68,37 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load)
 	memset(&mm_globals, 0, sizeof(mm_globals));
 	mm_globals.pool = pool;
 
-	mm_redis_init(pool, "127.0.0.1", 6390, 100, 8, "mmtel");
+	mm_config_init(pool);
+	{
+		/* bootstrap: redis params come from the same XML; if the XML is down
+		 * at boot, defaults let us still reach redis for the config fallback */
+		char host[64] = "127.0.0.1", prefix[32] = "mmtel";
+		int rport = 6390, rtmo = 100, rpool = 8;
+		switch_xml_t bxml, bcfg;
+		if ((bxml = switch_xml_open_cfg("mmtel.conf", &bcfg, NULL))) {
+			switch_xml_t settings = switch_xml_child(bcfg, "settings"), param;
+			if (settings) {
+				for (param = switch_xml_child(settings, "param"); param; param = param->next) {
+					const char *name = switch_xml_attr_soft(param, "name");
+					const char *val = switch_xml_attr_soft(param, "value");
+					if (!strcasecmp(name, "redis-host")) switch_snprintf(host, sizeof(host), "%s", val);
+					else if (!strcasecmp(name, "redis-port")) rport = atoi(val);
+					else if (!strcasecmp(name, "redis-timeout-ms")) rtmo = atoi(val);
+					else if (!strcasecmp(name, "redis-pool-size")) rpool = atoi(val);
+					else if (!strcasecmp(name, "redis-key-prefix")) switch_snprintf(prefix, sizeof(prefix), "%s", val);
+				}
+			}
+			switch_xml_free(bxml);
+		}
+		mm_redis_init(pool, host, rport, rtmo, rpool, prefix);
+	}
+	{
+		char err[256];
+		if (mm_config_load_and_swap(1, err, sizeof(err)) != SWITCH_STATUS_SUCCESS) {
+			switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_ERROR, "mmtel: config load failed: %s\n", err);
+			return SWITCH_STATUS_GENERR;
+		}
+	}
 
 	SWITCH_ADD_APP(app_interface, "mmtel_inbound", "MMTel AS inbound call pipeline",
 				   "Run the MMTel service pipeline on an ISC leg",
@@ -62,6 +111,7 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load)
 
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown)
 {
+	mm_config_shutdown();
 	mm_redis_shutdown();
 	switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE, "mmtel: shutdown complete\n");
 	return SWITCH_STATUS_SUCCESS;

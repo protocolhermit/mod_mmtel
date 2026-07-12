@@ -45,7 +45,31 @@ scenario_redis() {
 	stop_fs
 }
 
-ALL="load redis"
+scenario_config() {
+	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
+	start_redis; start_fs
+	expect_api "mmtel status" "config: source=xml scscf-gateway=scscf" "settings parsed from xml"
+	if [ -n "$(rcli GET mmtel:config:xml)" ]; then PASS=$((PASS+1)); echo "PASS: config cached in redis";
+	else FAIL=$((FAIL+1)); echo "FAIL: config cached in redis"; fi
+	expect_api "mmtel reload" "\+OK reloaded" "reload with good config"
+	# broken config (empty scscf-gateway) must be rejected, old config kept
+	cp "$F" "$F.bak"
+	sed -i 's/name="scscf-gateway" value="scscf"/name="scscf-gateway" value=""/' "$F"
+	api "reloadxml" >/dev/null
+	expect_api "mmtel reload" "\-ERR reload failed" "broken reload rejected"
+	expect_api "mmtel status" "scscf-gateway=scscf" "old config still serving after broken reload"
+	mv "$F.bak" "$F"; api "reloadxml" >/dev/null
+	# boot-from-redis fallback: conf variant whose mmtel.conf section is missing
+	stop_fs
+	mkdir -p /tmp/mm_fs/conf_nommtel
+	sed 's/configuration name="mmtel.conf"/configuration name="mmtel-absent.conf"/' "$F" \
+		> /tmp/mm_fs/conf_nommtel/freeswitch.xml
+	start_fs /tmp/mm_fs/conf_nommtel
+	expect_api "mmtel status" "config: source=redis scscf-gateway=scscf" "boot falls back to redis config cache"
+	stop_fs; stop_redis
+}
+
+ALL="load redis config"
 mkdir -p /tmp/mm_fs
 for s in ${*:-$ALL}; do "scenario_$s"; done
 echo "== $PASS passed, $FAIL failed"
