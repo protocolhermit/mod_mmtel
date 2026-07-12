@@ -36,7 +36,16 @@ scenario_load() {
 	stop_fs; stop_redis
 }
 
-ALL="load"
+scenario_redis() {
+	start_redis; start_fs
+	expect_api "mmtel status" "redis: connected \(127.0.0.1:6390\)" "status reports redis connected"
+	stop_redis
+	sleep 1
+	expect_api "mmtel status" "redis: down" "status reports redis down after stop"
+	stop_fs
+}
+
+ALL="load redis"
 mkdir -p /tmp/mm_fs
 for s in ${*:-$ALL}; do "scenario_$s"; done
 echo "== $PASS passed, $FAIL failed"

@@ -1,4 +1,5 @@
 #include <switch.h>
+#include "mm_redis.h"
 
 SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load);
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown);
@@ -30,6 +31,8 @@ SWITCH_STANDARD_API(mmtel_api_function)
 
 	if (!strcasecmp(argv[0], "status")) {
 		stream->write_function(stream, "mod_mmtel: up\n");
+		if (mm_redis_up()) stream->write_function(stream, "redis: connected (%s)\n", mm_redis_endpoint());
+		else stream->write_function(stream, "redis: down (%s)\n", mm_redis_endpoint());
 	} else {
 		stream->write_function(stream, "-ERR unknown subcommand\n");
 	}
@@ -46,6 +49,8 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load)
 	memset(&mm_globals, 0, sizeof(mm_globals));
 	mm_globals.pool = pool;
 
+	mm_redis_init(pool, "127.0.0.1", 6390, 100, 8, "mmtel");
+
 	SWITCH_ADD_APP(app_interface, "mmtel_inbound", "MMTel AS inbound call pipeline",
 				   "Run the MMTel service pipeline on an ISC leg",
 				   mmtel_inbound_function, "direction=orig|term", SAF_SUPPORT_NOMEDIA);
@@ -57,6 +62,7 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load)
 
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown)
 {
+	mm_redis_shutdown();
 	switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE, "mmtel: shutdown complete\n");
 	return SWITCH_STATUS_SUCCESS;
 }
