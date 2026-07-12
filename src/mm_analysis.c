@@ -307,6 +307,58 @@ static void apply_plan(mm_plan_t *plan, int is_called, const char *subject,
 	}
 }
 
+static int validate_regex(const char *pattern, char *errbuf, size_t errlen)
+{
+	const char *err = NULL;
+	int off = 0;
+	switch_regex_t *re = switch_regex_compile(pattern, 0, &err, &off, NULL);
+	if (!re) {
+		switch_snprintf(errbuf, errlen, "bad regex '%s': %s", pattern, err ? err : "?");
+		return -1;
+	}
+	switch_regex_safe_free(re);
+	return 0;
+}
+
+static switch_status_t build_plans(mm_analysis_t *an, switch_xml_t na_xml,
+								   char *errbuf, size_t errlen)
+{
+	switch_xml_t plan_xml, rule_xml;
+
+	for (plan_xml = switch_xml_child(na_xml, "plan"); plan_xml; plan_xml = plan_xml->next) {
+		mm_plan_t *p = switch_core_alloc(an->pool, sizeof(*p));
+		const char *name = switch_xml_attr_soft(plan_xml, "name");
+		if (zstr(name)) {
+			switch_snprintf(errbuf, errlen, "plan missing name");
+			return SWITCH_STATUS_FALSE;
+		}
+		switch_set_string(p->name, name);
+		for (rule_xml = switch_xml_child(plan_xml, "rule"); rule_xml; rule_xml = rule_xml->next) {
+			mm_plan_rule_t *r;
+			const char *dir = switch_xml_attr_soft(rule_xml, "direction");
+			const char *match = switch_xml_attr(rule_xml, "match");
+			const char *replace = switch_xml_attr(rule_xml, "replace");
+			const char *category = switch_xml_attr(rule_xml, "category");
+			if (p->rule_count >= MM_MAX_RULES) {
+				switch_snprintf(errbuf, errlen, "plan %s: too many rules (max %d)", name, MM_MAX_RULES);
+				return SWITCH_STATUS_FALSE;
+			}
+			if (zstr(match)) {
+				switch_snprintf(errbuf, errlen, "plan %s: rule missing match", name);
+				return SWITCH_STATUS_FALSE;
+			}
+			if (validate_regex(match, errbuf, errlen) != 0) return SWITCH_STATUS_FALSE;
+			r = &p->rules[p->rule_count++];
+			r->dir = !strcasecmp(dir, "calling") ? 1 : (!strcasecmp(dir, "called") ? 2 : 0);
+			switch_set_string(r->match, match);
+			if (replace) { switch_set_string(r->replace, replace); r->has_replace = 1; }
+			if (category) switch_set_string(r->category, category);
+		}
+		switch_core_hash_insert(an->plans, p->name, p);
+	}
+	return SWITCH_STATUS_SUCCESS;
+}
+
 switch_status_t mm_analysis_build(switch_xml_t na_xml, switch_memory_pool_t *pool,
                                   mm_analysis_t **out, char *errbuf, size_t errlen)
 {
@@ -343,6 +395,7 @@ switch_status_t mm_analysis_build(switch_xml_t na_xml, switch_memory_pool_t *poo
 					switch_snprintf(errbuf, errlen, "pani-rule needs access-type, param, match, token");
 					return SWITCH_STATUS_FALSE;
 				}
+				if (validate_regex(r->match, errbuf, errlen) != 0) return SWITCH_STATUS_FALSE;
 				switch_core_hash_insert(an->pani_rules, r->access_type, r);
 			}
 			for (x = switch_xml_child(node, "combine"); x; x = x->next) {
@@ -378,7 +431,7 @@ switch_status_t mm_analysis_build(switch_xml_t na_xml, switch_memory_pool_t *poo
 	if ((node = switch_xml_child(na_xml, "local-dn-sets"))) {
 		if (build_dnsets(an, node, errbuf, errlen) != SWITCH_STATUS_SUCCESS) return SWITCH_STATUS_FALSE;
 	}
-	/* plan parsing lands in Task 7 */
+	if (build_plans(an, na_xml, errbuf, errlen) != SWITCH_STATUS_SUCCESS) return SWITCH_STATUS_FALSE;
 	return SWITCH_STATUS_SUCCESS;
 }
 

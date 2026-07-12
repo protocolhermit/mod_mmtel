@@ -114,6 +114,19 @@
             <dn prefix="+91114044"/>
           </local-dn-set>
         </local-dn-sets>
+        <plan name="local">
+          <rule direction="called" match="^\+9111\d{8}$" category="local"/>
+          <rule direction="both" match="^\+9122\d{8}$" category="local"/>
+          <rule direction="both" match="^\+91\d{10}$" category="intra-local"/>
+          <rule direction="calling" match="^\+\d+$" category="local"/>
+        </plan>
+        <plan name="global-dn">
+          <rule direction="both" match="^00(\d+)$" replace="+$1" category="international"/>
+          <rule direction="both" match="^0([1-9]\d{9})$" replace="+91$1" category="national"/>
+          <rule direction="called" match="^116\d{2}$" category="helpline"/>
+          <rule direction="called" match="^\+91\d+$" category="national"/>
+          <rule direction="called" match="^\+\d+$" category="international"/>
+        </plan>
       </number-analysis>
     </configuration>
   </section>

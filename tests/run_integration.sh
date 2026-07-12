@@ -101,7 +101,35 @@ scenario_location() {
 	stop_fs; stop_redis
 }
 
-ALL="load redis config analyze_dnset location"
+scenario_plans() {
+	gen_dnfile
+	start_redis; start_fs
+	expect_api "mmtel analyze +911140445050 called call-source=csDelhi" \
+		"plan=local rule=0 normalized=\+911140445050 category=local" "local plan category"
+	expect_api "mmtel analyze 01140445051 called call-source=csDelhi" \
+		"member=0 plan=global-dn rule=1 normalized=\+911140445051 category=national" "national replacement 0->+91"
+	expect_api "mmtel analyze 0016502530000 called call-source=csDelhi" \
+		"normalized=\+16502530000 category=international" "international replacement 00->+"
+	expect_api "mmtel analyze 11611 called call-source=csDelhi" \
+		"category=helpline" "custom category"
+	expect_api "mmtel analyze +14155550100 called call-source=csDelhi" \
+		"member=0 plan=global-dn rule=4 normalized=\+14155550100 category=international" "foreign number international"
+	expect_api "mmtel analyze tel:+911140440000;rn=+911150042042;npdi=yes called call-source=csDelhi" \
+		"digits=\+911140440000 lrn=\+911150042042 npdi=1 .* member=1 plan=local rule=0 normalized=\+911150042042 category=local" \
+		"LRN drives analysis; original DN preserved"
+	# bad regex must be rejected atomically at reload
+	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
+	cp "$F" "$F.bak"
+	sed -i 's|<rule direction="called" match="[^"]*" category="helpline"/>|<rule direction="called" match="([" category="helpline"/>|' "$F"
+	api "reloadxml" >/dev/null
+	expect_api "mmtel reload" "\-ERR reload failed \(bad regex" "bad regex rejected at reload"
+	expect_api "mmtel analyze 11611 called call-source=csDelhi" "category=helpline" "old plans still serving"
+	mv "$F.bak" "$F"; api "reloadxml" >/dev/null
+	expect_api "mmtel reload" "\+OK reloaded" "reload recovers with fixed config"
+	stop_fs; stop_redis
+}
+
+ALL="load redis config analyze_dnset location plans"
 mkdir -p /tmp/mm_fs
 for s in ${*:-$ALL}; do "scenario_$s"; done
 echo "== $PASS passed, $FAIL failed"
