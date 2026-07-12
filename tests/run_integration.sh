@@ -20,6 +20,14 @@ start_fs()   { rm -rf /tmp/mm_fs/log; "$DIR/fs_sandbox/start_fs.sh" "${1:-}"; lo
 stop_fs()    { $FS_CLI -x "fsctl shutdown now" >/dev/null 2>&1; sleep 3; }
 call()       { $FS_CLI -x "originate loopback/$1/default &park()" >/dev/null 2>&1; sleep "${2:-2}"; $FS_CLI -x "hupall" >/dev/null 2>&1; sleep 1; }
 api()        { $FS_CLI -x "$1"; }
+run_uac() { # dest caller pause_ms dir [scenario]
+	local scen="${5:-uac_call.xml}"
+	printf 'SEQUENTIAL\n%s;%s;%s;%s\n' "$1" "$2" "$3" "$4" > /tmp/mm_fs/uac.csv
+	sipp 127.0.0.1:5080 -sf "$DIR/sipp/$scen" -inf /tmp/mm_fs/uac.csv \
+		-m 1 -l 1 -timeout 60s -timeout_error -p 5061 >/dev/null 2>&1
+}
+expect_rc() { if [ "$1" -eq 0 ]; then PASS=$((PASS+1)); echo "PASS: $2";
+              else FAIL=$((FAIL+1)); echo "FAIL: $2 (sipp rc=$1)"; fi; }
 expect_log()  { if grep -qE "$1" "$LOG"; then PASS=$((PASS+1)); echo "PASS: $2";
                 else FAIL=$((FAIL+1)); echo "FAIL: $2 (missing: $1)"; fi; }
 expect_peer() { if grep -qE "$1" "$PEER_LOG"; then PASS=$((PASS+1)); echo "PASS: $2";
@@ -165,7 +173,35 @@ scenario_services() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services"
+scenario_routed() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	run_uac "+911140445001" "+911140445007" 3000 term
+	expect_rc $? "plain call end-to-end (alice answers, uac BYE)"
+	expect_log "MM_PIPE dir=term impu=sip:\+911140445001@ims.test .*loc=delhi-lte set=delhi" "PANI from real SIP header drove location"
+	expect_log "MM_ROUTE target=\+911140445001 category=local" "route target from analysis"
+	expect_log "MM_CALLEE got=\+911140445001" "egress INVITE reached callee"
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_sip_services() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# OIR: erin (orig) calls alice; egress leg must carry Privacy: id + anonymized name
+	run_uac "+911140445001" "+911140445005" 2000 orig
+	expect_rc $? "OIR call completes"
+	expect_log "MM_CALLEE got=\+911140445001 .*privacy=id" "OIR sets Privacy: id on egress"
+	expect_log "MM_CALLEE got=\+911140445001 .*from_name=Anonymous" "OIR anonymizes display name"
+	# outgoing category barring: erin (orig) dials international
+	run_uac "0016502530000" "+911140445005" 0 orig uac_expect_603.xml
+	expect_rc $? "international call barred with 603"
+	# ACR: anonymous caller to dave
+	run_uac "+911140445004" "anonymous" 0 term uac_expect_433.xml
+	expect_rc $? "anonymous caller to ACR user rejected 433"
+	stop_fs; stop_peer; stop_redis
+}
+
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services"
 mkdir -p /tmp/mm_fs
 for s in ${*:-$ALL}; do "scenario_$s"; done
 echo "== $PASS passed, $FAIL failed"

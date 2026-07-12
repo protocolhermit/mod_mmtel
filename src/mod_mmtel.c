@@ -116,11 +116,8 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 		return;
 	}
 
-	/* Task 10 inserts routing here */
-	switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_ERROR,
-					  "mmtel: routing not implemented yet\n");
+	mm_services_route(session, gen, &profile, &callee_res, term);
 	mm_config_release(gen);
-	switch_channel_hangup(channel, SWITCH_CAUSE_NORMAL_TEMPORARY_FAILURE);
 }
 
 SWITCH_STANDARD_API(mmtel_api_function)

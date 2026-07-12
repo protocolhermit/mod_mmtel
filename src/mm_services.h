@@ -13,4 +13,8 @@ mm_svc_verdict_t mm_services_check_barring(mmtel_session_profile_t *p, int term,
 										   int caller_anonymous);
 void mm_services_apply_oir(switch_channel_t *channel, mmtel_session_profile_t *p);
 
+switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *gen,
+								  mmtel_session_profile_t *p, mm_analysis_result_t *callee,
+								  int term);
+
 #endif

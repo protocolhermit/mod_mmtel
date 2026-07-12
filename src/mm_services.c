@@ -51,3 +51,39 @@ void mm_services_apply_oir(switch_channel_t *channel, mmtel_session_profile_t *p
 {
 	if (p->oir_active) switch_channel_set_variable(channel, "mmtel_oir", "1");
 }
+
+switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *gen,
+								  mmtel_session_profile_t *p, mm_analysis_result_t *callee,
+								  int term)
+{
+	switch_channel_t *channel = switch_core_session_get_channel(session);
+	switch_core_session_t *peer = NULL;
+	switch_call_cause_t cause = SWITCH_CAUSE_NONE;
+	char dialstr[1024];
+	const char *oir = switch_channel_get_variable(channel, "mmtel_oir");
+	const char *caller_num = switch_channel_get_variable(channel, "mmtel_caller_e164");
+	int timeout = gen->st.no_reply_timer;
+
+	(void)p; (void)term;
+	switch_channel_set_variable(channel, "bypass_media", "true");
+	switch_channel_set_variable(channel, "hangup_after_bridge", "true");
+	switch_snprintf(dialstr, sizeof(dialstr),
+		"{ignore_early_media=false,origination_caller_id_number=%s%s}sofia/gateway/%s/%s",
+		zstr(caller_num) ? "anonymous" : caller_num,
+		!zstr(oir) ? ",origination_caller_id_name=Anonymous,sip_h_Privacy=id" : "",
+		gen->st.scscf_gateway, callee->number);
+	switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+					  "MM_ROUTE target=%s category=%s\n", callee->number, callee->category);
+	if (switch_ivr_originate(session, &peer, &cause, dialstr, (uint32_t)timeout,
+							 NULL, NULL, NULL, NULL, NULL, SOF_NONE, NULL, NULL) != SWITCH_STATUS_SUCCESS || !peer) {
+		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+						  "MM_ROUTE_FAIL cause=%s\n", switch_channel_cause2str(cause));
+		switch_channel_hangup(channel, cause);
+		return SWITCH_STATUS_FALSE;
+	}
+	switch_channel_set_variable_printf(channel, "mmtel_answer_epoch", "%ld",
+									   (long)switch_epoch_time_now(NULL));
+	switch_ivr_multi_threaded_bridge(session, peer, NULL, NULL, NULL);
+	switch_core_session_rwunlock(peer);
+	return SWITCH_STATUS_SUCCESS;
+}

@@ -10,6 +10,7 @@
         <load module="mod_dptools"/>
         <load module="mod_dialplan_xml"/>
         <load module="mod_loopback"/>
+        <load module="mod_sofia"/>
         <load module="mod_diameter"/>
         <load module="mod_mmtel"/>
       </modules>
@@ -74,6 +75,38 @@
         </application>
       </applications>
     </configuration>
+    <configuration name="sofia.conf" description="SIP">
+      <profiles>
+        <profile name="isc">
+          <settings>
+            <param name="sip-ip" value="127.0.0.1"/>
+            <param name="sip-port" value="5080"/>
+            <param name="rtp-ip" value="127.0.0.1"/>
+            <param name="context" value="isc"/>
+            <param name="dialplan" value="XML"/>
+            <param name="auth-calls" value="false"/>
+            <param name="p-asserted-id-parse" value="verbatim"/>
+            <param name="inbound-bypass-media" value="true"/>
+          </settings>
+          <gateways>
+            <gateway name="scscf">
+              <param name="proxy" value="127.0.0.1:5090"/>
+              <param name="register" value="false"/>
+            </gateway>
+          </gateways>
+        </profile>
+        <profile name="term">
+          <settings>
+            <param name="sip-ip" value="127.0.0.1"/>
+            <param name="sip-port" value="5090"/>
+            <param name="rtp-ip" value="127.0.0.1"/>
+            <param name="context" value="callee"/>
+            <param name="dialplan" value="XML"/>
+            <param name="auth-calls" value="false"/>
+          </settings>
+        </profile>
+      </profiles>
+    </configuration>
     <configuration name="mmtel.conf" description="MMTel AS">
       <settings>
         <param name="scscf-gateway" value="scscf"/>
@@ -131,6 +164,40 @@
     </configuration>
   </section>
   <section name="dialplan" description="Dialplan">
+    <context name="isc">
+      <extension name="orig">
+        <condition field="${sip_h_X-MMTel-Dir}" expression="^orig$">
+          <action application="mmtel_inbound" data="direction=orig"/>
+        </condition>
+      </extension>
+      <extension name="term">
+        <condition field="destination_number" expression="^\+?\d+$">
+          <action application="mmtel_inbound" data="direction=term"/>
+        </condition>
+      </extension>
+    </context>
+    <context name="callee">
+      <extension name="busy">
+        <condition field="destination_number" expression="^\+911140445003$">
+          <action application="log" data="NOTICE MM_CALLEE got=+911140445003 hi=${sip_h_History-Info} privacy=${sip_Privacy}"/>
+          <action application="respond" data="486 Busy Here"/>
+        </condition>
+      </extension>
+      <extension name="noanswer">
+        <condition field="destination_number" expression="^\+911140445006$">
+          <action application="log" data="NOTICE MM_CALLEE got=+911140445006 hi=${sip_h_History-Info}"/>
+          <action application="ring_ready"/>
+          <action application="sleep" data="30000"/>
+        </condition>
+      </extension>
+      <extension name="answer_all">
+        <condition field="destination_number" expression="^(\+\d+)$">
+          <action application="log" data="NOTICE MM_CALLEE got=$1 hi=${sip_h_History-Info} privacy=${sip_Privacy} from_name=${caller_id_name}"/>
+          <action application="answer"/>
+          <action application="sleep" data="25000"/>
+        </condition>
+      </extension>
+    </context>
     <context name="default">
       <extension name="dry_term_bob">
         <condition field="destination_number" expression="^9101$">
