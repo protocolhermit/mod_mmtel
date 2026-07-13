@@ -4,6 +4,7 @@
 #include "mm_analysis.h"
 #include "mm_profile.h"
 #include "mm_services.h"
+#include "mm_charging.h"
 
 SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load);
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown);
@@ -253,12 +254,14 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load)
 				   mmtel_inbound_function, "direction=orig|term", SAF_SUPPORT_NOMEDIA);
 	SWITCH_ADD_API(api_interface, "mmtel", "MMTel AS API", mmtel_api_function,
 				   "status|reload|flush_cache [impu]|analyze <number> [calling|called] [call-source=<cs>] [pani=<hdr>]");
+	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_charging_on_hangup, NULL);
 	switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE, "mmtel: module loaded\n");
 	return SWITCH_STATUS_SUCCESS;
 }
 
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown)
 {
+	switch_event_unbind_callback(mm_charging_on_hangup);
 	mm_config_shutdown();
 	mm_redis_shutdown();
 	switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE, "mmtel: shutdown complete\n");

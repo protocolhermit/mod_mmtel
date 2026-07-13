@@ -143,8 +143,11 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 			switch_channel_set_variable_printf(channel, "mmtel_answer_epoch", "%ld",
 											   (long)switch_epoch_time_now(NULL));
 			switch_ivr_multi_threaded_bridge(session, peer, NULL, NULL, NULL);
-			mm_charging_stop(session);   /* bridge returned = hangup: send CCR-T inline */
 			switch_core_session_rwunlock(peer);
+			/* A bypass-media signal bridge returns at through-connect, not at hangup, and no
+			 * session/channel/event hook fires at hangup for such a leg. CCR-Terminate is driven
+			 * by the ~1s charging supervision tick (mm_charging_start), which polls the leg and
+			 * sends CCR-T when it detects the channel is down. */
 			return SWITCH_STATUS_SUCCESS;
 		}
 

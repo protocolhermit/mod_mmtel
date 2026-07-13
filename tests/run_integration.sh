@@ -24,7 +24,7 @@ run_uac() { # dest caller pause_ms dir [scenario]
 	local scen="${5:-uac_call.xml}"
 	printf 'SEQUENTIAL\n%s;%s;%s;%s\n' "$1" "$2" "$3" "$4" > /tmp/mm_fs/uac.csv
 	sipp 127.0.0.1:5080 -sf "$DIR/sipp/$scen" -inf /tmp/mm_fs/uac.csv \
-		-m 1 -l 1 -timeout 60s -timeout_error -p 5061 >/dev/null 2>&1
+		-m 1 -l 1 -timeout 60s -timeout_error -p 5061 -d "$3" >/dev/null 2>&1
 }
 expect_rc() { if [ "$1" -eq 0 ]; then PASS=$((PASS+1)); echo "PASS: $2";
               else FAIL=$((FAIL+1)); echo "FAIL: $2 (sipp rc=$1)"; fi; }
@@ -230,7 +230,7 @@ scenario_charging() {
 	expect_rc $? "charged call completes"
 	expect_log "MM_CHARGING ccr-i ok granted=60" "CCR-I answered with granted units"
 	expect_peer "Ro CCR type=1 seq=0" "OCS saw CCR-Initial"
-	sleep 2
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2   # end the call -> CCR-T on hangup
 	expect_peer "Ro CCR type=3" "OCS saw CCR-Terminate"
 	SID_I=$(grep -oE "Ro CCR type=1 seq=0 session=\S+" "$PEER_LOG" | head -1 | sed 's/.*session=//')
 	if [ -n "$SID_I" ] && grep -q "Ro CCR type=3 .*session=$SID_I" "$PEER_LOG"; then
@@ -248,7 +248,36 @@ scenario_ocs_deny() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny"
+scenario_quota() {
+	gen_dnfile
+	start_redis; start_peer short_grant; start_fs
+	run_uac "+911140445001" "+911140445007" 8000 term
+	expect_rc $? "call with quota renewal completes"
+	expect_peer "Ro CCR type=2" "CCR-Update at quota expiry"
+	expect_log "MM_QUOTA .*granted=5 deny=0" "renewal grant applied"
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2
+	# hangup before grant expiry cancels the timer: no further type=2 after a short call
+	C1=$(grep -cE "Ro CCR type=2" "$PEER_LOG")
+	run_uac "+911140445001" "+911140445007" 2000 term
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1
+	sleep 7
+	C2=$(grep -cE "Ro CCR type=2" "$PEER_LOG")
+	if [ "$C2" -eq "$C1" ]; then PASS=$((PASS+1)); echo "PASS: quota timer canceled on hangup";
+	else FAIL=$((FAIL+1)); echo "FAIL: quota timer fired after hangup ($C1 -> $C2)"; fi
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_ocs_cutoff() {
+	gen_dnfile
+	start_redis; start_peer ocs_deny_update; start_fs
+	run_uac "+911140445001" "+911140445007" 0 term uac_expect_bye.xml
+	expect_rc $? "mid-call cutoff: uac receives BYE"
+	expect_log "MM_QUOTA .*deny=1" "CCR-U denied 4012"
+	expect_log "ALLOTTED_TIMEOUT" "hangup cause is allotted timeout"
+	stop_fs; stop_peer; stop_redis
+}
+
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done
