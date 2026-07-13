@@ -42,12 +42,7 @@
       Content-Length: 0
     ]]>
   </send>
-  <nop>
-    <action>
-      <assignstr assign_to="1" value="[field2]"/>
-    </action>
-  </nop>
-  <pause variable="1"/>
+  <pause/>
   <send retrans="500">
     <![CDATA[
       BYE [next_url] SIP/2.0

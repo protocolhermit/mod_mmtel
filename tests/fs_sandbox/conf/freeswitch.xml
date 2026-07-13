@@ -194,7 +194,7 @@
         <condition field="destination_number" expression="^(\+\d+)$">
           <action application="log" data="NOTICE MM_CALLEE got=$1 hi=${sip_history_info} privacy=${sip_Privacy} from_name=${caller_id_name}"/>
           <action application="answer"/>
-          <action application="sleep" data="4000"/>
+          <action application="sleep" data="15000"/>
         </condition>
       </extension>
     </context>

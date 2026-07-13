@@ -144,10 +144,10 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 											   (long)switch_epoch_time_now(NULL));
 			switch_ivr_multi_threaded_bridge(session, peer, NULL, NULL, NULL);
 			switch_core_session_rwunlock(peer);
-			/* A bypass-media signal bridge returns at through-connect, not at hangup, and no
-			 * session/channel/event hook fires at hangup for such a leg. CCR-Terminate is driven
-			 * by the ~1s charging supervision tick (mm_charging_start), which polls the leg and
-			 * sends CCR-T when it detects the channel is down. */
+			/* A bypass-media signal bridge returns at through-connect, not at hangup, and the
+			 * session is destroyed within ms of hangup — so CCR-Terminate is driven by the
+			 * CHANNEL_HANGUP_COMPLETE event handler (mm_charging_on_hangup), which reads the
+			 * needed values from the event headers after the session is gone. */
 			return SWITCH_STATUS_SUCCESS;
 		}
 

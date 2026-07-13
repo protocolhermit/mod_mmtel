@@ -3,9 +3,10 @@
 static long used_seconds(switch_channel_t *channel);
 static void mm_quota_arm(const char *uuid, int seconds);
 
-/* Charging supervision tick (~1s). A bypass-media signal-bridge leg has no working hangup
- * hook, so this poll is what (a) detects the leg is down and sends CCR-Terminate, and
- * (b) sends CCR-Update when the granted credit window (mmtel_quota_expiry) elapses. */
+/* Charging supervision tick (~1s). Issues CCR-Update when the granted credit window
+ * (mmtel_quota_expiry) elapses, and hangs the call up on a 4012/zero-grant cutoff. It does
+ * NOT send CCR-Terminate — that is driven by mm_charging_on_hangup (CHANNEL_HANGUP_COMPLETE);
+ * the tick just stops re-arming once the leg is gone. */
 static void mm_quota_fire(switch_scheduler_task_t *task)
 {
 	const char *uuid = (const char *)task->cmd_arg;
@@ -70,9 +71,9 @@ static void mm_quota_fire(switch_scheduler_task_t *task)
 	switch_core_session_rwunlock(session);
 }
 
-/* ponytail: 1s supervision poll — the only reliable hangup signal for a bypass-media leg in
- * this build. Cost is one lightweight scheduler tick per call-second; upgrade to an event/hook
- * mechanism if CHANNEL_HANGUP_COMPLETE binds start delivering in the target FS deployment. */
+/* ponytail: 1s supervision poll for CCR-Update timing (grant-window expiry). Cost is one
+ * lightweight scheduler tick per call-second; a longer interval would suffice for OCS that
+ * grant coarse windows. CCR-Terminate is event-driven, not part of this poll. */
 static void mm_quota_arm(const char *uuid, int seconds)
 {
 	switch_scheduler_add_task(switch_epoch_time_now(NULL) + seconds, mm_quota_fire,
@@ -135,7 +136,8 @@ void mm_charging_on_hangup(switch_event_t *event)
 	const char *started = switch_event_get_header(event, "variable_mmtel_charging_started");
 	const char *sent = switch_event_get_header(event, "variable_mmtel_ccr_t_sent");
 	const char *epoch = switch_event_get_header(event, "variable_mmtel_answer_epoch");
-	long used = (epoch && *epoch) ? (long)switch_epoch_time_now(NULL) - atol(epoch) : 0;
+	long ans = zstr(epoch) ? 0 : atol(epoch);
+	long used = ans > 0 ? (long)switch_epoch_time_now(NULL) - ans : 0;
 
 	if (!uuid || !switch_true(started) || switch_true(sent)) return;
 	send_ccr_terminate(uuid,
