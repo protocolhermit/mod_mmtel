@@ -1,4 +1,5 @@
 #include "mm_services.h"
+#include "mm_charging.h"
 
 int mm_services_caller_anonymous(switch_channel_t *channel)
 {
@@ -97,6 +98,16 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 	switch_channel_set_variable(channel, "bypass_media", "true");
 	switch_channel_set_variable(channel, "hangup_after_bridge", "true");
 
+	/* Reserve credit once, before ringing any callee, while the caller is still
+	 * unanswered. On OCS denial (4012) the caller is released with 603 Decline and
+	 * no callee is rung. On grant the session-based originate below auto-answers the
+	 * caller on callee answer, preserving end-to-end bypass media. CCR-Terminate is
+	 * sent inline once the bridge returns (mm_charging_stop). */
+	if (mm_charging_start(session, gen) != SWITCH_STATUS_SUCCESS) {
+		switch_channel_hangup(channel, SWITCH_CAUSE_CALL_REJECTED);   /* unanswered -> 603 */
+		return SWITCH_STATUS_FALSE;
+	}
+
 	if (term && p->cfu_active) {
 		mm_divert(session, gen, p, p->cfu_target, 302, &cur, history, sizeof(history), &diversions);
 	}
@@ -131,8 +142,8 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 								 NULL, NULL, NULL, NULL, NULL, SOF_NONE, NULL, NULL) == SWITCH_STATUS_SUCCESS && peer) {
 			switch_channel_set_variable_printf(channel, "mmtel_answer_epoch", "%ld",
 											   (long)switch_epoch_time_now(NULL));
-			/* Task 12 inserts mm_charging_start() here */
 			switch_ivr_multi_threaded_bridge(session, peer, NULL, NULL, NULL);
+			mm_charging_stop(session);   /* bridge returned = hangup: send CCR-T inline */
 			switch_core_session_rwunlock(peer);
 			return SWITCH_STATUS_SUCCESS;
 		}
@@ -150,6 +161,7 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
 						  "MM_ROUTE_FAIL cause=%s diversions=%d\n",
 						  switch_channel_cause2str(cause), diversions);
+		mm_charging_stop(session);   /* close the reservation (CCR-T, used=0) — call never connected */
 		switch_channel_hangup(channel, cause);
 		return SWITCH_STATUS_FALSE;
 	}

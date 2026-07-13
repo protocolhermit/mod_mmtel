@@ -223,7 +223,32 @@ scenario_cdiv() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv"
+scenario_charging() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	run_uac "+911140445001" "+911140445007" 3000 term
+	expect_rc $? "charged call completes"
+	expect_log "MM_CHARGING ccr-i ok granted=60" "CCR-I answered with granted units"
+	expect_peer "Ro CCR type=1 seq=0" "OCS saw CCR-Initial"
+	sleep 2
+	expect_peer "Ro CCR type=3" "OCS saw CCR-Terminate"
+	SID_I=$(grep -oE "Ro CCR type=1 seq=0 session=\S+" "$PEER_LOG" | head -1 | sed 's/.*session=//')
+	if [ -n "$SID_I" ] && grep -q "Ro CCR type=3 .*session=$SID_I" "$PEER_LOG"; then
+		PASS=$((PASS+1)); echo "PASS: CCR-I and CCR-T share pinned Session-Id"
+	else FAIL=$((FAIL+1)); echo "FAIL: Session-Id not pinned (I=$SID_I)"; fi
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_ocs_deny() {
+	gen_dnfile
+	start_redis; start_peer ocs_deny; start_fs
+	run_uac "+911140445001" "+911140445007" 0 term uac_expect_603.xml
+	expect_rc $? "denied call rejected toward caller"
+	expect_log "MM_CHARGING deny 4012 at ccr-i" "CCR-I denial detected"
+	stop_fs; stop_peer; stop_redis
+}
+
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done
