@@ -179,20 +179,20 @@
     <context name="callee">
       <extension name="busy">
         <condition field="destination_number" expression="^\+911140445003$">
-          <action application="log" data="NOTICE MM_CALLEE got=+911140445003 hi=${sip_h_History-Info} privacy=${sip_Privacy}"/>
+          <action application="log" data="NOTICE MM_CALLEE got=+911140445003 hi=${sip_history_info} privacy=${sip_Privacy}"/>
           <action application="respond" data="486 Busy Here"/>
         </condition>
       </extension>
       <extension name="noanswer">
         <condition field="destination_number" expression="^\+911140445006$">
-          <action application="log" data="NOTICE MM_CALLEE got=+911140445006 hi=${sip_h_History-Info}"/>
+          <action application="log" data="NOTICE MM_CALLEE got=+911140445006 hi=${sip_history_info}"/>
           <action application="ring_ready"/>
           <action application="sleep" data="30000"/>
         </condition>
       </extension>
       <extension name="answer_all">
         <condition field="destination_number" expression="^(\+\d+)$">
-          <action application="log" data="NOTICE MM_CALLEE got=$1 hi=${sip_h_History-Info} privacy=${sip_Privacy} from_name=${caller_id_name}"/>
+          <action application="log" data="NOTICE MM_CALLEE got=$1 hi=${sip_history_info} privacy=${sip_Privacy} from_name=${caller_id_name}"/>
           <action application="answer"/>
           <action application="sleep" data="25000"/>
         </condition>

@@ -53,38 +53,104 @@ void mm_services_apply_oir(switch_channel_t *channel, mmtel_session_profile_t *p
 	if (p->oir_active) switch_channel_set_variable(channel, "mmtel_oir", "1");
 }
 
+static int cause_is_busy(switch_call_cause_t c)
+{
+	return c == SWITCH_CAUSE_USER_BUSY;
+}
+
+static int cause_is_noanswer(switch_call_cause_t c)
+{
+	return c == SWITCH_CAUSE_NO_ANSWER || c == SWITCH_CAUSE_NO_USER_RESPONSE ||
+		   c == SWITCH_CAUSE_ALLOTTED_TIMEOUT || c == SWITCH_CAUSE_PROGRESS_TIMEOUT ||
+		   c == SWITCH_CAUSE_ORIGINATOR_CANCEL;
+}
+
+/* re-analyze the diversion target and append an RFC 4458 History-Info entry */
+static void mm_divert(switch_core_session_t *session, mm_cfg_gen_t *gen,
+					  mmtel_session_profile_t *p, const char *target, int hi_cause,
+					  mm_analysis_result_t *cur, char *history, size_t hlen, int *diversions)
+{
+	switch_channel_t *channel = switch_core_session_get_channel(session);
+	const char *pani = switch_channel_get_variable(channel, "mmtel_pani");
+	char entry[MM_TGT + 64];
+
+	if (zstr(pani)) pani = switch_channel_get_variable(channel, "sip_h_P-Access-Network-Info");
+	(*diversions)++;
+	switch_snprintf(entry, sizeof(entry), "%s<sip:%s@%s;cause=%d>;index=1.%d",
+					history[0] ? ", " : "", cur->number,
+					gen->st.default_domain, hi_cause, *diversions);
+	strncat(history, entry, hlen - strlen(history) - 1);
+	mm_analysis_run(gen->analysis, target, 1, p->call_source, pani, cur);
+	switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+					  "MM_DIVERT cause=%d -> %s (diversion %d)\n", hi_cause, cur->number, *diversions);
+}
+
 switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *gen,
 								  mmtel_session_profile_t *p, mm_analysis_result_t *callee,
 								  int term)
 {
 	switch_channel_t *channel = switch_core_session_get_channel(session);
-	switch_core_session_t *peer = NULL;
-	switch_call_cause_t cause = SWITCH_CAUSE_NONE;
-	char dialstr[1024];
-	const char *oir = switch_channel_get_variable(channel, "mmtel_oir");
-	const char *caller_num = switch_channel_get_variable(channel, "mmtel_caller_e164");
-	int timeout = gen->st.no_reply_timer;
+	mm_analysis_result_t cur = *callee;
+	char history[1024] = "";
+	int diversions = 0;
 
-	(void)p; (void)term;
 	switch_channel_set_variable(channel, "bypass_media", "true");
 	switch_channel_set_variable(channel, "hangup_after_bridge", "true");
-	switch_snprintf(dialstr, sizeof(dialstr),
-		"{ignore_early_media=false,origination_caller_id_number=%s%s}sofia/gateway/%s/%s",
-		zstr(caller_num) ? "anonymous" : caller_num,
-		!zstr(oir) ? ",origination_caller_id_name=Anonymous,sip_h_Privacy=id" : "",
-		gen->st.scscf_gateway, callee->number);
-	switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
-					  "MM_ROUTE target=%s category=%s\n", callee->number, callee->category);
-	if (switch_ivr_originate(session, &peer, &cause, dialstr, (uint32_t)timeout,
-							 NULL, NULL, NULL, NULL, NULL, SOF_NONE, NULL, NULL) != SWITCH_STATUS_SUCCESS || !peer) {
+
+	if (term && p->cfu_active) {
+		mm_divert(session, gen, p, p->cfu_target, 302, &cur, history, sizeof(history), &diversions);
+	}
+
+	for (;;) {
+		switch_core_session_t *peer = NULL;
+		switch_call_cause_t cause = SWITCH_CAUSE_NONE;
+		char dialstr[2048];
+		char target[MM_TGT + 16];
+		const char *oir = switch_channel_get_variable(channel, "mmtel_oir");
+		const char *caller_num = switch_channel_get_variable(channel, "mmtel_caller_e164");
+		int timeout = (term && p->cfnr_active && p->cfnr_timer > 0)
+					  ? p->cfnr_timer : gen->st.no_reply_timer;
+
+		/* spec 4.1: npdi preserved on egress so downstream skips re-dipping;
+		 * the target is already the LRN when rn was present */
+		switch_snprintf(target, sizeof(target), "%s%s", cur.number,
+			switch_true(switch_channel_get_variable(channel, "mmtel_npdi")) ? ";npdi=yes" : "");
+		switch_snprintf(dialstr, sizeof(dialstr),
+			"{ignore_early_media=false,origination_caller_id_number=%s%s%s%s%s}sofia/gateway/%s/%s",
+			zstr(caller_num) ? "anonymous" : caller_num,
+			!zstr(oir) ? ",origination_caller_id_name=Anonymous,sip_h_Privacy=id" : "",
+			history[0] ? ",sip_h_History-Info='" : "",
+			history[0] ? history : "",
+			history[0] ? "'" : "",
+			gen->st.scscf_gateway, target);
 		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
-						  "MM_ROUTE_FAIL cause=%s\n", switch_channel_cause2str(cause));
+						  "MM_ROUTE target=%s category=%s diversions=%d\n",
+						  cur.number, cur.category, diversions);
+
+		if (switch_ivr_originate(session, &peer, &cause, dialstr, (uint32_t)timeout,
+								 NULL, NULL, NULL, NULL, NULL, SOF_NONE, NULL, NULL) == SWITCH_STATUS_SUCCESS && peer) {
+			switch_channel_set_variable_printf(channel, "mmtel_answer_epoch", "%ld",
+											   (long)switch_epoch_time_now(NULL));
+			/* Task 12 inserts mm_charging_start() here */
+			switch_ivr_multi_threaded_bridge(session, peer, NULL, NULL, NULL);
+			switch_core_session_rwunlock(peer);
+			return SWITCH_STATUS_SUCCESS;
+		}
+
+		if (term && diversions < gen->st.max_diversions) {
+			if (cause_is_busy(cause) && p->cfb_active) {
+				mm_divert(session, gen, p, p->cfb_target, 486, &cur, history, sizeof(history), &diversions);
+				continue;
+			}
+			if (cause_is_noanswer(cause) && p->cfnr_active) {
+				mm_divert(session, gen, p, p->cfnr_target, 408, &cur, history, sizeof(history), &diversions);
+				continue;
+			}
+		}
+		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+						  "MM_ROUTE_FAIL cause=%s diversions=%d\n",
+						  switch_channel_cause2str(cause), diversions);
 		switch_channel_hangup(channel, cause);
 		return SWITCH_STATUS_FALSE;
 	}
-	switch_channel_set_variable_printf(channel, "mmtel_answer_epoch", "%ld",
-									   (long)switch_epoch_time_now(NULL));
-	switch_ivr_multi_threaded_bridge(session, peer, NULL, NULL, NULL);
-	switch_core_session_rwunlock(peer);
-	return SWITCH_STATUS_SUCCESS;
 }

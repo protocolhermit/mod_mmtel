@@ -204,7 +204,26 @@ scenario_sip_services() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services"
+scenario_cdiv() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# CFU: bob diverts unconditionally to 5050
+	run_uac "+911140445002" "+911140445007" 2000 term
+	expect_rc $? "CFU call completes via forward target"
+	expect_log "MM_CALLEE got=\+911140445050 hi=.*cause=302" "CFU: forward target INVITE has History-Info cause=302"
+	# CFB: carol's leg answers 486, diverts to 5051
+	run_uac "+911140445003" "+911140445007" 2000 term
+	expect_rc $? "CFB call completes"
+	expect_log "MM_CALLEE got=\+911140445003" "first leg hit the busy callee"
+	expect_log "MM_CALLEE got=\+911140445051 hi=.*cause=486" "CFB: diverted after 486 with cause=486"
+	# CFNR: frank rings 6s (profile timer), diverts to 5052
+	run_uac "+911140445006" "+911140445007" 2000 term
+	expect_rc $? "CFNR call completes"
+	expect_log "MM_CALLEE got=\+911140445052 hi=.*cause=408" "CFNR: diverted after ring timeout with cause=408"
+	stop_fs; stop_peer; stop_redis
+}
+
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv"
 mkdir -p /tmp/mm_fs
 for s in ${*:-$ALL}; do "scenario_$s"; done
 echo "== $PASS passed, $FAIL failed"
