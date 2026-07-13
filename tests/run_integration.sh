@@ -9,12 +9,12 @@ VENV="$DIR/../../mod_diameter/tests/peer/venv"
 REDIS_PORT=6390
 PASS=0; FAIL=0; PEER_PID=""; REDIS_PID=""
 
-start_peer() { "$VENV/bin/python" "$DIR/peer/mmtel_peer.py" "$1" >"$PEER_LOG" 2>&1 & PEER_PID=$!; sleep 2; }
+start_peer() { pkill -f mmtel_peer.py 2>/dev/null; sleep 1; "$VENV/bin/python" "$DIR/peer/mmtel_peer.py" "$1" >"$PEER_LOG" 2>&1 & PEER_PID=$!; sleep 2; }
 stop_peer()  { [ -n "$PEER_PID" ] && { kill "$PEER_PID" 2>/dev/null; sleep 2; kill -9 "$PEER_PID" 2>/dev/null; }; wait "$PEER_PID" 2>/dev/null; PEER_PID=""; }
-start_redis() { redis-server --port $REDIS_PORT --save '' --appendonly no >/tmp/mm_fs/redis.log 2>&1 & REDIS_PID=$!; sleep 1; }
+start_redis() { redis-cli -p $REDIS_PORT shutdown nosave 2>/dev/null; sleep 0.5; redis-server --port $REDIS_PORT --save '' --appendonly no >/tmp/mm_fs/redis.log 2>&1 & REDIS_PID=$!; sleep 1; }
 stop_redis()  { [ -n "$REDIS_PID" ] && kill "$REDIS_PID" 2>/dev/null; wait "$REDIS_PID" 2>/dev/null; REDIS_PID=""; }
 rcli()        { redis-cli -p $REDIS_PORT "$@"; }
-start_fs()   { rm -rf /tmp/mm_fs/log; "$DIR/fs_sandbox/start_fs.sh" "${1:-}"; local i;
+start_fs()   { $FS_CLI -x "fsctl shutdown now" >/dev/null 2>&1; rm -rf /tmp/mm_fs/log; "$DIR/fs_sandbox/start_fs.sh" "${1:-}"; local i;
                for i in $(seq 1 30); do $FS_CLI -x "status" 2>/dev/null | grep -q UP && break; sleep 1; done;
                sleep 4; }   # extra seconds for the Diameter peer connection
 stop_fs()    { $FS_CLI -x "fsctl shutdown now" >/dev/null 2>&1; sleep 3; }
@@ -225,6 +225,7 @@ scenario_cdiv() {
 
 ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv"
 mkdir -p /tmp/mm_fs
+pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done
 echo "== $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
