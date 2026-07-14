@@ -1,0 +1,35 @@
+#ifndef MM_PROFILE_H
+#define MM_PROFILE_H
+#include <switch.h>
+#include "mm_config.h"
+
+#define MM_BAR_MAX 8
+#define MM_TGT 256
+
+typedef struct {
+	int anonymous;      /* ACR: rule matches anonymous callers */
+	char match[128];    /* PCRE on peer E.164; "" = unused */
+	char category[64];  /* exact category name; "" = unused */
+} mm_bar_rule_t;
+
+typedef struct mmtel_session_profile {
+	int found;                    /* 0 = empty profile (no services) */
+	char call_source[64];
+	int oir_active;
+	int cfu_active;  char cfu_target[MM_TGT];
+	int cfb_active;  char cfb_target[MM_TGT];
+	int cfnr_active; char cfnr_target[MM_TGT]; int cfnr_timer;   /* 0 = use settings */
+	int in_bar_active;  mm_bar_rule_t in_bar[MM_BAR_MAX];  int in_bar_count;
+	int out_bar_active; mm_bar_rule_t out_bar[MM_BAR_MAX]; int out_bar_count;
+} mmtel_session_profile_t;
+
+void mm_profile_canonicalize_impu(const char *in, char *out, size_t outlen);
+switch_status_t mm_profile_parse(const char *xml_str, mmtel_session_profile_t *out);
+/* Redis -> Sh UDR -> parse; applies on-hss-failure (channel var
+ * mmtel_on_hss_failure overrides per call — test seam). Returns
+ * SWITCH_STATUS_FALSE only when policy is "reject" and fetch failed;
+ * otherwise fills an empty profile and returns SUCCESS. */
+switch_status_t mm_profile_get(switch_core_session_t *session, mm_cfg_gen_t *gen,
+							   const char *impu, mmtel_session_profile_t *out);
+
+#endif

@@ -1,0 +1,114 @@
+"""Scripted HSS/OCS test peer for mod_mmtel integration tests.
+
+Usage: mmtel_peer.py [normal|short_grant|ocs_deny|ocs_deny_update|hss_silent|hss_error]
+"""
+import logging
+import signal
+import sys
+import threading
+
+from diameter.message.constants import (
+    APP_3GPP_SH, APP_DIAMETER_CREDIT_CONTROL_APPLICATION,
+    E_RESULT_CODE_DIAMETER_SUCCESS, VENDOR_TGPP)
+from diameter.message.avp.grouped import GrantedServiceUnit, MultipleServicesCreditControl
+from diameter.node import Node
+from diameter.node.application import SimpleThreadingApplication
+
+logging.basicConfig(level=logging.INFO)
+MODE = sys.argv[1] if len(sys.argv) > 1 else "normal"
+
+
+def simservs(call_source, extra=""):
+    return (f"<simservs><call-source>{call_source}</call-source>{extra}</simservs>").encode()
+
+
+PROFILES = {
+    "sip:+911140445001@ims.test": simservs("csDelhi"),
+    "sip:+911140445002@ims.test": simservs(
+        "csDelhi",
+        '<communication-diversion active="true">'
+        '<rule id="cfu"><conditions/><target>sip:+911140445050@ims.test</target></rule>'
+        '</communication-diversion>'),
+    "sip:+911140445003@ims.test": simservs(
+        "csDelhi",
+        '<communication-diversion active="true">'
+        '<rule id="cfb"><conditions><busy/></conditions><target>sip:+911140445051@ims.test</target></rule>'
+        '</communication-diversion>'),
+    "sip:+911140445006@ims.test": simservs(
+        "csDelhi",
+        '<communication-diversion active="true">'
+        '<rule id="cfnr"><conditions><no-answer/></conditions><target>sip:+911140445052@ims.test</target>'
+        '<no-reply-timer>6</no-reply-timer></rule>'
+        '</communication-diversion>'),
+    "sip:+911140445004@ims.test": simservs(
+        "csDelhi",
+        '<incoming-communication-barring active="true">'
+        '<rule><conditions><anonymous/></conditions></rule>'
+        '<rule><conditions><match>^\\+91120</match></conditions></rule>'
+        '</incoming-communication-barring>'),
+    "sip:+911140445005@ims.test": simservs(
+        "csMumbai",
+        '<originating-identity-presentation-restriction active="true">'
+        '<default-behaviour>presentation-restricted</default-behaviour>'
+        '</originating-identity-presentation-restriction>'
+        '<outgoing-communication-barring active="true">'
+        '<rule><conditions><category>international</category></conditions></rule>'
+        '</outgoing-communication-barring>'),
+}
+
+
+def handle_sh(app, message):
+    impu = ""
+    try:
+        impu = message.user_identity.public_identity
+    except Exception:
+        pass
+    print(f"Sh UDR impu={impu}", flush=True)
+    if MODE == "hss_silent":
+        return None
+    if MODE == "hss_error":
+        return app.generate_answer(message, result_code=5012)
+    answer = app.generate_answer(message, result_code=E_RESULT_CODE_DIAMETER_SUCCESS)
+    answer.user_data = PROFILES.get(impu, simservs("csDelhi"))
+    return answer
+
+
+GRANT = 5 if MODE in ("short_grant", "ocs_deny_update") else 60
+
+
+def handle_ro(app, message):
+    rtype = message.cc_request_type
+    print(f"Ro CCR type={rtype} seq={message.cc_request_number} session={message.session_id}",
+          flush=True)
+    if MODE == "ocs_deny" and rtype == 1:
+        return app.generate_answer(message, result_code=4012)
+    if MODE == "ocs_deny_update" and rtype == 2:
+        return app.generate_answer(message, result_code=4012)
+    answer = app.generate_answer(message, result_code=E_RESULT_CODE_DIAMETER_SUCCESS)
+    answer.cc_request_type = rtype
+    answer.cc_request_number = message.cc_request_number
+    if rtype in (1, 2):
+        answer.multiple_services_credit_control = [
+            MultipleServicesCreditControl(
+                granted_service_unit=GrantedServiceUnit(cc_time=GRANT),
+                result_code=E_RESULT_CODE_DIAMETER_SUCCESS)]
+    return answer
+
+
+node = Node("hss.mmtel.test", "mmtel.test", ip_addresses=["127.0.0.1"],
+            tcp_port=3868, vendor_ids=[VENDOR_TGPP])
+fs_peer = node.add_peer("aaa://fs.mmtel.test", "mmtel.test")
+sh_app = SimpleThreadingApplication(APP_3GPP_SH, is_auth_application=True,
+                                    request_handler=handle_sh)
+ro_app = SimpleThreadingApplication(APP_DIAMETER_CREDIT_CONTROL_APPLICATION,
+                                    is_auth_application=True, request_handler=handle_ro)
+node.add_application(sh_app, [fs_peer])
+node.add_application(ro_app, [fs_peer])
+node.start()
+print(f"mmtel test peer up, mode={MODE}", flush=True)
+
+stop = threading.Event()
+signal.signal(signal.SIGTERM, lambda *a: stop.set())
+signal.signal(signal.SIGINT, lambda *a: stop.set())
+stop.wait()
+node.stop()

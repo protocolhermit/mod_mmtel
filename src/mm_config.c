@@ -1,0 +1,164 @@
+#include "mm_config.h"
+#include "mm_redis.h"
+#include "mm_analysis.h"
+
+static struct {
+	switch_mutex_t *mutex;
+	mm_cfg_gen_t *cur;
+} C;
+
+switch_status_t mm_config_init(switch_memory_pool_t *pool)
+{
+	memset(&C, 0, sizeof(C));
+	switch_mutex_init(&C.mutex, SWITCH_MUTEX_NESTED, pool);
+	return SWITCH_STATUS_SUCCESS;
+}
+
+static void gen_destroy(mm_cfg_gen_t *gen)
+{
+	switch_memory_pool_t *pool = gen->pool;
+	if (gen->analysis) mm_analysis_destroy(gen->analysis);
+	switch_core_destroy_memory_pool(&pool);
+}
+
+mm_cfg_gen_t *mm_config_acquire(void)
+{
+	mm_cfg_gen_t *g;
+	switch_mutex_lock(C.mutex);
+	g = C.cur;
+	if (g) g->refs++;
+	switch_mutex_unlock(C.mutex);
+	return g;
+}
+
+void mm_config_release(mm_cfg_gen_t *gen)
+{
+	int free_it = 0;
+	if (!gen) return;
+	switch_mutex_lock(C.mutex);
+	if (--gen->refs == 0 && gen != C.cur) free_it = 1;
+	switch_mutex_unlock(C.mutex);
+	if (free_it) gen_destroy(gen);
+}
+
+static void parse_settings(switch_xml_t cfg, mm_settings_t *st)
+{
+	switch_xml_t settings, param;
+	st->profile_cache_ttl = 300; st->max_diversions = 5; st->no_reply_timer = 20;
+	switch_set_string(st->on_hss_failure, "continue");
+	switch_set_string(st->on_ocs_failure, "terminate");
+	switch_set_string(st->default_domain, "ims.test");
+	switch_set_string(st->redis_host, "127.0.0.1");
+	st->redis_port = 6379; st->redis_timeout_ms = 100; st->redis_pool_size = 8;
+	switch_set_string(st->redis_prefix, "mmtel");
+	st->scscf_gateway[0] = '\0';
+
+	if ((settings = switch_xml_child(cfg, "settings"))) {
+		for (param = switch_xml_child(settings, "param"); param; param = param->next) {
+			const char *name = switch_xml_attr_soft(param, "name");
+			const char *val = switch_xml_attr_soft(param, "value");
+			if (!strcasecmp(name, "scscf-gateway")) switch_set_string(st->scscf_gateway, val);
+			else if (!strcasecmp(name, "profile-cache-ttl")) st->profile_cache_ttl = atoi(val);
+			else if (!strcasecmp(name, "max-diversions")) st->max_diversions = atoi(val);
+			else if (!strcasecmp(name, "no-reply-timer")) st->no_reply_timer = atoi(val);
+			else if (!strcasecmp(name, "on-hss-failure")) switch_set_string(st->on_hss_failure, val);
+			else if (!strcasecmp(name, "on-ocs-failure")) switch_set_string(st->on_ocs_failure, val);
+			else if (!strcasecmp(name, "default-domain")) switch_set_string(st->default_domain, val);
+			else if (!strcasecmp(name, "redis-host")) switch_set_string(st->redis_host, val);
+			else if (!strcasecmp(name, "redis-port")) st->redis_port = atoi(val);
+			else if (!strcasecmp(name, "redis-timeout-ms")) st->redis_timeout_ms = atoi(val);
+			else if (!strcasecmp(name, "redis-pool-size")) st->redis_pool_size = atoi(val);
+			else if (!strcasecmp(name, "redis-key-prefix")) switch_set_string(st->redis_prefix, val);
+		}
+	}
+}
+
+static switch_status_t build_analysis(switch_xml_t cfg, mm_cfg_gen_t *gen,
+									  char *errbuf, size_t errlen)
+{
+	switch_xml_t na = switch_xml_child(cfg, "number-analysis");
+	gen->analysis = NULL;
+	if (!na) return SWITCH_STATUS_SUCCESS;
+	return mm_analysis_build(na, gen->pool, &gen->analysis, errbuf, errlen);
+}
+
+switch_status_t mm_config_load_and_swap(int startup, char *errbuf, size_t errlen)
+{
+	switch_xml_t xml = NULL, cfg = NULL;
+	char *ser = NULL;
+	char *redis_copy = NULL;
+	const char *source = "xml";
+	switch_memory_pool_t *pool = NULL;
+	mm_cfg_gen_t *gen, *old;
+
+	errbuf[0] = '\0';
+	if ((xml = switch_xml_open_cfg("mmtel.conf", &cfg, NULL))) {
+		ser = switch_xml_toxml(cfg, SWITCH_FALSE);
+	} else if (startup) {
+		char key[128];
+		switch_snprintf(key, sizeof(key), "%s:config:xml", mm_redis_prefix());
+		if (mm_redis_get(key, &redis_copy) == SWITCH_STATUS_SUCCESS) {
+			cfg = switch_xml_parse_str_dynamic(redis_copy, SWITCH_TRUE);
+			switch_safe_free(redis_copy);
+			source = "redis";
+			switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_WARNING,
+							  "mmtel: config source unavailable, loaded last good config from redis cache\n");
+		} else {
+			switch_safe_free(redis_copy);
+		}
+	}
+	if (!cfg) {
+		switch_snprintf(errbuf, errlen, "cannot open mmtel.conf%s",
+						startup ? " and no redis cache" : "");
+		return SWITCH_STATUS_FALSE;
+	}
+
+	/* build fully, then swap: everything below validates into a side generation */
+	switch_core_new_memory_pool(&pool);
+	gen = switch_core_alloc(pool, sizeof(*gen));
+	gen->pool = pool;
+	gen->refs = 1;                    /* the "current" reference */
+	switch_set_string(gen->source, source);
+	parse_settings(cfg, &gen->st);
+	if (zstr(gen->st.scscf_gateway)) {
+		switch_snprintf(errbuf, errlen, "missing required param scscf-gateway");
+		goto fail;
+	}
+	if (build_analysis(cfg, gen, errbuf, errlen) != SWITCH_STATUS_SUCCESS) goto fail;
+
+	/* atomic cutover: single pointer store under the mutex */
+	switch_mutex_lock(C.mutex);
+	old = C.cur;
+	C.cur = gen;
+	switch_mutex_unlock(C.mutex);
+	if (old) mm_config_release(old);
+
+	/* only after the new generation is live: refresh the redis config cache */
+	if (ser) {
+		char key[128];
+		switch_snprintf(key, sizeof(key), "%s:config:xml", mm_redis_prefix());
+		mm_redis_del(key);
+		mm_redis_setex(key, 0, ser);
+	}
+	switch_safe_free(ser);
+	if (xml) switch_xml_free(xml); else switch_xml_free(cfg);
+	return SWITCH_STATUS_SUCCESS;
+
+fail:
+	if (gen && gen->analysis) mm_analysis_destroy(gen->analysis);
+	switch_core_destroy_memory_pool(&pool);
+	switch_safe_free(ser);
+	if (xml) switch_xml_free(xml); else switch_xml_free(cfg);
+	return SWITCH_STATUS_FALSE;
+}
+
+void mm_config_shutdown(void)
+{
+	switch_mutex_lock(C.mutex);
+	if (C.cur) {
+		mm_cfg_gen_t *g = C.cur;
+		C.cur = NULL;
+		if (--g->refs == 0) { switch_mutex_unlock(C.mutex); gen_destroy(g); return; }
+	}
+	switch_mutex_unlock(C.mutex);
+}

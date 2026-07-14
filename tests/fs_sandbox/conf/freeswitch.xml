@@ -1,0 +1,253 @@
+<?xml version="1.0"?>
+<document type="freeswitch/xml">
+  <section name="configuration" description="Configuration">
+    <configuration name="modules.conf" description="Modules">
+      <modules>
+        <load module="mod_console"/>
+        <load module="mod_logfile"/>
+        <load module="mod_event_socket"/>
+        <load module="mod_commands"/>
+        <load module="mod_dptools"/>
+        <load module="mod_dialplan_xml"/>
+        <load module="mod_loopback"/>
+        <load module="mod_sofia"/>
+        <load module="mod_diameter"/>
+        <load module="mod_mmtel"/>
+      </modules>
+    </configuration>
+    <configuration name="console.conf" description="Console Logger">
+      <mappings><map name="all" value="console,debug,info,notice,warning,err,crit,alert"/></mappings>
+    </configuration>
+    <configuration name="logfile.conf" description="File Logging">
+      <profiles>
+        <profile name="default">
+          <settings><param name="rollover" value="10485760"/></settings>
+          <mappings><map name="all" value="debug,info,notice,warning,err,crit,alert"/></mappings>
+        </profile>
+      </profiles>
+    </configuration>
+    <configuration name="event_socket.conf" description="Socket Client">
+      <settings>
+        <param name="listen-ip" value="127.0.0.1"/>
+        <param name="listen-port" value="8021"/>
+        <param name="password" value="ClueCon"/>
+      </settings>
+    </configuration>
+    <configuration name="diameter.conf" description="Diameter Integration">
+      <settings>
+        <param name="freediameter-config" value="/tmp/mm_fs/freeDiameter.conf"/>
+        <param name="default-timeout-ms" value="5000"/>
+      </settings>
+      <dictionary>
+        <define name="User-Identity"   code="700" vendor-id="10415" base-type="grouped"/>
+        <define name="User-Data"       code="606" vendor-id="10415" base-type="octetstring"/>
+        <define name="Data-Reference"  code="703" vendor-id="10415" base-type="integer32"/>
+        <define name="Public-Identity" code="601" vendor-id="10415" base-type="octetstring"/>
+      </dictionary>
+      <applications>
+        <application id="16777217" name="Sh" vendor-id="10415" dest-realm="mmtel.test">
+          <command code="306" name="UDR">
+            <avp name="User-Identity" mandatory="true">
+              <avp name="Public-Identity" source="var" value="mmtel_impu" mandatory="true"/>
+            </avp>
+            <avp name="Data-Reference" source="const" value="0" mandatory="true"/>
+            <avp name="Auth-Session-State" source="const" value="1" mandatory="true"/>
+          </command>
+        </application>
+        <application id="4" name="Ro" dest-realm="mmtel.test">
+          <command code="272" name="CCR">
+            <avp name="Service-Context-Id" source="const" value="32260@3gpp.org" mandatory="true"/>
+            <avp name="CC-Request-Type" source="var" value="cc_request_type" mandatory="true"/>
+            <avp name="CC-Request-Number" source="var" value="cc_request_number" mandatory="true"/>
+            <avp name="Subscription-Id">
+              <avp name="Subscription-Id-Type" source="const" value="0"/>
+              <avp name="Subscription-Id-Data" source="var" value="mmtel_caller_e164"/>
+            </avp>
+            <avp name="Multiple-Services-Credit-Control">
+              <avp name="Requested-Service-Unit">
+                <avp name="CC-Time" source="var" value="cc_requested_time"/>
+              </avp>
+              <avp name="Used-Service-Unit">
+                <avp name="CC-Time" source="var" value="cc_used_time"/>
+              </avp>
+            </avp>
+          </command>
+        </application>
+      </applications>
+    </configuration>
+    <configuration name="sofia.conf" description="SIP">
+      <profiles>
+        <profile name="isc">
+          <settings>
+            <param name="sip-ip" value="127.0.0.1"/>
+            <param name="sip-port" value="5080"/>
+            <param name="rtp-ip" value="127.0.0.1"/>
+            <param name="context" value="isc"/>
+            <param name="dialplan" value="XML"/>
+            <param name="auth-calls" value="false"/>
+            <param name="p-asserted-id-parse" value="verbatim"/>
+            <param name="inbound-bypass-media" value="true"/>
+          </settings>
+          <gateways>
+            <gateway name="scscf">
+              <param name="proxy" value="127.0.0.1:5090"/>
+              <param name="register" value="false"/>
+            </gateway>
+          </gateways>
+        </profile>
+        <profile name="term">
+          <settings>
+            <param name="sip-ip" value="127.0.0.1"/>
+            <param name="sip-port" value="5090"/>
+            <param name="rtp-ip" value="127.0.0.1"/>
+            <param name="context" value="callee"/>
+            <param name="dialplan" value="XML"/>
+            <param name="auth-calls" value="false"/>
+          </settings>
+        </profile>
+      </profiles>
+    </configuration>
+    <configuration name="mmtel.conf" description="MMTel AS">
+      <settings>
+        <param name="scscf-gateway" value="scscf"/>
+        <param name="profile-cache-ttl" value="300"/>
+        <param name="max-diversions" value="5"/>
+        <param name="no-reply-timer" value="20"/>
+        <param name="on-hss-failure" value="continue"/>
+        <param name="on-ocs-failure" value="terminate"/>
+        <param name="default-domain" value="ims.test"/>
+        <param name="redis-host" value="127.0.0.1"/>
+        <param name="redis-port" value="6390"/>
+        <param name="redis-timeout-ms" value="100"/>
+        <param name="redis-pool-size" value="8"/>
+        <param name="redis-key-prefix" value="mmtel"/>
+      </settings>
+      <number-analysis>
+        <location-resolution>
+          <pani-rule access-type="3GPP-E-UTRAN-FDD" param="utran-cell-id-3gpp" match="^(\d{5})" token="$1"/>
+          <combine call-source="csDelhi" token="40587" location="delhi-lte"/>
+          <combine call-source="csDelhi" token="*" location="delhi-any"/>
+          <map location="delhi-lte" dn-set="delhi"/>
+          <map location="delhi-any" dn-set="delhi"/>
+          <map location="csDelhi" dn-set="delhi"/>
+          <map location="csMumbai" dn-set="mumbai"/>
+          <default dn-set="default"/>
+        </location-resolution>
+        <local-dn-sets>
+          <local-dn-set name="delhi" plan="local">
+            <dn prefix="+91114044"/>
+            <dn number="+911140449999"/>
+            <dn range-start="+911140445200" range-end="+911140445299"/>
+            <dn file="/tmp/mm_fs/dn_delhi.txt"/>
+          </local-dn-set>
+          <local-dn-set name="mumbai" plan="local">
+            <dn prefix="+91224044"/>
+          </local-dn-set>
+          <local-dn-set name="default" plan="local">
+            <dn prefix="+91114044"/>
+          </local-dn-set>
+        </local-dn-sets>
+        <plan name="local">
+          <rule direction="called" match="^\+9111\d{8}$" category="local"/>
+          <rule direction="both" match="^\+9122\d{8}$" category="local"/>
+          <rule direction="both" match="^\+91\d{10}$" category="intra-local"/>
+          <rule direction="calling" match="^\+\d+$" category="local"/>
+        </plan>
+        <plan name="global-dn">
+          <rule direction="both" match="^00(\d+)$" replace="+$1" category="international"/>
+          <rule direction="both" match="^0([1-9]\d{9})$" replace="+91$1" category="national"/>
+          <rule direction="called" match="^116\d{2}$" category="helpline"/>
+          <rule direction="called" match="^\+91\d+$" category="national"/>
+          <rule direction="called" match="^\+\d+$" category="international"/>
+        </plan>
+      </number-analysis>
+    </configuration>
+  </section>
+  <section name="dialplan" description="Dialplan">
+    <context name="isc">
+      <extension name="orig">
+        <condition field="${sip_h_X-MMTel-Dir}" expression="^orig$">
+          <action application="mmtel_inbound" data="direction=orig"/>
+        </condition>
+      </extension>
+      <extension name="term">
+        <condition field="destination_number" expression="^\+?\d+$">
+          <action application="mmtel_inbound" data="direction=term"/>
+        </condition>
+      </extension>
+    </context>
+    <context name="callee">
+      <extension name="busy">
+        <condition field="destination_number" expression="^\+911140445003$">
+          <action application="log" data="NOTICE MM_CALLEE got=+911140445003 hi=${sip_history_info} privacy=${sip_Privacy}"/>
+          <action application="respond" data="486 Busy Here"/>
+        </condition>
+      </extension>
+      <extension name="noanswer">
+        <condition field="destination_number" expression="^\+911140445006$">
+          <action application="log" data="NOTICE MM_CALLEE got=+911140445006 hi=${sip_history_info}"/>
+          <action application="ring_ready"/>
+          <action application="sleep" data="30000"/>
+        </condition>
+      </extension>
+      <extension name="answer_all">
+        <condition field="destination_number" expression="^(\+\d+)$">
+          <action application="log" data="NOTICE MM_CALLEE got=$1 hi=${sip_history_info} privacy=${sip_Privacy} from_name=${caller_id_name}"/>
+          <action application="answer"/>
+          <action application="sleep" data="15000"/>
+        </condition>
+      </extension>
+    </context>
+    <context name="default">
+      <extension name="dry_term_bob">
+        <condition field="destination_number" expression="^9101$">
+          <action application="set" data="mmtel_dry_run=true"/>
+          <action application="set" data="mmtel_pai=sip:+911140445001@ims.test"/>
+          <action application="set" data="mmtel_pani=3GPP-E-UTRAN-FDD;utran-cell-id-3gpp=4058740abc"/>
+          <action application="set" data="mmtel_req_uri=sip:+911140445002@ims.test"/>
+          <action application="mmtel_inbound" data="direction=term"/>
+        </condition>
+      </extension>
+      <extension name="dry_acr_anon">
+        <condition field="destination_number" expression="^9102$">
+          <action application="set" data="mmtel_dry_run=true"/>
+          <action application="set" data="mmtel_pai=sip:anonymous@anonymous.invalid"/>
+          <action application="set" data="mmtel_req_uri=sip:+911140445004@ims.test"/>
+          <action application="mmtel_inbound" data="direction=term"/>
+        </condition>
+      </extension>
+      <extension name="dry_bar_caller">
+        <condition field="destination_number" expression="^9103$">
+          <action application="set" data="mmtel_dry_run=true"/>
+          <action application="set" data="mmtel_pai=sip:+911205551234@ims.test"/>
+          <action application="set" data="mmtel_req_uri=sip:+911140445004@ims.test"/>
+          <action application="mmtel_inbound" data="direction=term"/>
+        </condition>
+      </extension>
+      <extension name="dry_bar_intl_out">
+        <condition field="destination_number" expression="^9104$">
+          <action application="set" data="mmtel_dry_run=true"/>
+          <action application="set" data="mmtel_pai=sip:+911140445005@ims.test"/>
+          <action application="set" data="mmtel_req_uri=sip:0016502530000@ims.test"/>
+          <action application="mmtel_inbound" data="direction=orig"/>
+        </condition>
+      </extension>
+      <extension name="dry_oir_allowed">
+        <condition field="destination_number" expression="^9105$">
+          <action application="set" data="mmtel_dry_run=true"/>
+          <action application="set" data="mmtel_pai=sip:+911140445005@ims.test"/>
+          <action application="set" data="mmtel_req_uri=sip:+911140445001@ims.test"/>
+          <action application="mmtel_inbound" data="direction=orig"/>
+        </condition>
+      </extension>
+      <extension name="dry_hss_reject">
+        <condition field="destination_number" expression="^9106$">
+          <action application="set" data="mmtel_on_hss_failure=reject"/>
+          <action application="set" data="mmtel_pai=sip:+911140445001@ims.test"/>
+          <action application="set" data="mmtel_req_uri=sip:+911140445002@ims.test"/>
+          <action application="mmtel_inbound" data="direction=term"/>
+        </condition>
+      </extension>
+    </context>
+  </section>
+</document>

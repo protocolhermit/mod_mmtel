@@ -1,0 +1,203 @@
+#include "mm_charging.h"
+
+static long used_seconds(switch_channel_t *channel);
+static void mm_quota_arm(const char *uuid, int seconds);
+
+/* Charging supervision tick (~1s). Issues CCR-Update when the granted credit window
+ * (mmtel_quota_expiry) elapses, and hangs the call up on a 4012/zero-grant cutoff. It does
+ * NOT send CCR-Terminate — that is driven by mm_charging_on_hangup (CHANNEL_HANGUP_COMPLETE);
+ * the tick just stops re-arming once the leg is gone. */
+static void mm_quota_fire(switch_scheduler_task_t *task)
+{
+	const char *uuid = (const char *)task->cmd_arg;
+	switch_core_session_t *session;
+	switch_channel_t *channel;
+	long now = (long)switch_epoch_time_now(NULL);
+	const char *exp_s;
+	long expiry;
+
+	if (!(session = switch_core_session_locate(uuid))) return;   /* call gone: CCR-T handled by
+																  * the CHANNEL_HANGUP_COMPLETE event */
+	channel = switch_core_session_get_channel(session);
+	if (!switch_channel_up(channel)) {                           /* hanging up: stop, do not re-arm */
+		switch_core_session_rwunlock(session);
+		return;
+	}
+	if (switch_true(switch_channel_get_variable(channel, "mmtel_ccr_t_sent"))) {
+		switch_core_session_rwunlock(session);   /* CCR-T already sent; no CCR-U after terminate */
+		return;
+	}
+
+	exp_s = switch_channel_get_variable(channel, "mmtel_quota_expiry");
+	expiry = zstr(exp_s) ? 0 : atol(exp_s);
+	if (expiry > 0 && now >= expiry) {              /* granted window elapsed: CCR-Update */
+		switch_stream_handle_t stream = { 0 };
+		char args[1024];
+		const char *sid = switch_channel_get_variable(channel, "diameter_session_id");
+		const char *caller = switch_channel_get_variable(channel, "mmtel_caller_e164");
+		const char *seq_s = switch_channel_get_variable(channel, "mmtel_cc_seq");
+		const char *policy = switch_channel_get_variable(channel, "mmtel_on_ocs_failure");
+		int seq = zstr(seq_s) ? 1 : atoi(seq_s);
+		int granted = 0, deny = 0;
+		char *out;
+
+		switch_channel_set_variable_printf(channel, "mmtel_cc_seq", "%d", seq + 1);
+		SWITCH_STANDARD_STREAM(stream);
+		switch_snprintf(args, sizeof(args),
+			"request app=Ro command=CCR avp:diameter_session_id=%s avp:cc_request_type=2 "
+			"avp:cc_request_number=%d avp:cc_requested_time=30 avp:cc_used_time=%ld avp:mmtel_caller_e164=%s",
+			switch_str_nil(sid), seq, used_seconds(channel), switch_str_nil(caller));
+		switch_api_execute("diameter", args, NULL, &stream);
+		out = (char *)stream.data;
+		if (out && strstr(out, "+OK OK")) {
+			char *rc = strstr(out, "AVP-Result-Code: ");
+			char *g = strstr(out, "AVP-Multiple-Services-Credit-Control_Granted-Service-Unit_CC-Time: ");
+			if (rc && atoi(rc + 17) == 4012) deny = 1;
+			if (g) granted = atoi(g + strlen("AVP-Multiple-Services-Credit-Control_Granted-Service-Unit_CC-Time: "));
+		} else if (zstr(policy) || strcasecmp(policy, "continue")) {
+			deny = 1;                              /* OCS unreachable + terminate policy */
+		} else {
+			granted = 30;                          /* OCS unreachable + continue: keep going */
+		}
+		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE,
+						  "MM_QUOTA seq=%d granted=%d deny=%d\n", seq, granted, deny);
+		switch_safe_free(stream.data);
+		if (deny || granted <= 0) {
+			switch_channel_hangup(channel, SWITCH_CAUSE_ALLOTTED_TIMEOUT);
+			mm_charging_stop(session);         /* CCR-T with final used units + cancel tick */
+			switch_core_session_rwunlock(session);
+			return;
+		}
+		switch_channel_set_variable_printf(channel, "mmtel_quota_expiry", "%ld", now + granted);
+	}
+
+	mm_quota_arm(uuid, 1);                          /* poll again in ~1s */
+	switch_core_session_rwunlock(session);
+}
+
+/* ponytail: 1s supervision poll for CCR-Update timing (grant-window expiry). Cost is one
+ * lightweight scheduler tick per call-second; a longer interval would suffice for OCS that
+ * grant coarse windows. CCR-Terminate is event-driven, not part of this poll. */
+static void mm_quota_arm(const char *uuid, int seconds)
+{
+	switch_scheduler_add_task(switch_epoch_time_now(NULL) + seconds, mm_quota_fire,
+							  "mmtel_quota", uuid, 0, strdup(uuid), SSHF_FREE_ARG);
+}
+
+static long used_seconds(switch_channel_t *channel)
+{
+	const char *e = switch_channel_get_variable(channel, "mmtel_answer_epoch");
+	long ans = zstr(e) ? 0 : atol(e);
+	return ans ? (long)switch_epoch_time_now(NULL) - ans : 0;
+}
+
+/* CCR-T via the diameter API command; all values as avp: overrides so no channel/session is
+ * needed (works from the hangup event after the session is destroyed). Cancels the quota tick. */
+static void send_ccr_terminate(const char *uuid, const char *sid, const char *caller,
+							   const char *seq_s, long used)
+{
+	switch_stream_handle_t stream = { 0 };
+	char args[1024];
+
+	if (uuid) switch_scheduler_del_task_group(uuid);
+	SWITCH_STANDARD_STREAM(stream);
+	switch_snprintf(args, sizeof(args),
+		"request app=Ro command=CCR avp:diameter_session_id=%s avp:cc_request_type=3 "
+		"avp:cc_request_number=%s avp:cc_used_time=%ld avp:mmtel_caller_e164=%s",
+		switch_str_nil(sid), zstr(seq_s) ? "1" : seq_s, used, switch_str_nil(caller));
+	switch_api_execute("diameter", args, NULL, &stream);
+	switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE,
+					  "MM_CHARGING ccr-t sent used=%ld\n", used);
+	switch_safe_free(stream.data);
+}
+
+/* Idempotent channel-context CCR-T: the MM_ROUTE_FAIL path (never-connected call) and the
+ * quota-cutoff path call this while the session is still live. Sets mmtel_ccr_t_sent so the
+ * later CHANNEL_HANGUP_COMPLETE event skips a duplicate. */
+void mm_charging_stop(switch_core_session_t *session)
+{
+	switch_channel_t *channel = switch_core_session_get_channel(session);
+
+	if (switch_true(switch_channel_get_variable(channel, "mmtel_charging_started")) &&
+		!switch_true(switch_channel_get_variable(channel, "mmtel_ccr_t_sent"))) {
+		switch_channel_set_variable(channel, "mmtel_ccr_t_sent", "true");
+		send_ccr_terminate(switch_core_session_get_uuid(session),
+						   switch_channel_get_variable(channel, "diameter_session_id"),
+						   switch_channel_get_variable(channel, "mmtel_caller_e164"),
+						   switch_channel_get_variable(channel, "mmtel_cc_seq"),
+						   used_seconds(channel));
+	}
+}
+
+/* CHANNEL_HANGUP_COMPLETE handler — the reliable CCR-T trigger for a connected leg. The
+ * signal bridge returns at through-connect and destroys the session within milliseconds of
+ * hangup, so neither an inline call nor a poll can catch it; the event carries all needed
+ * values as variable_* headers and needs no session. mmtel_ccr_t_sent (set by the inline
+ * paths) suppresses a duplicate. */
+void mm_charging_on_hangup(switch_event_t *event)
+{
+	const char *uuid = switch_event_get_header(event, "Unique-ID");
+	const char *started = switch_event_get_header(event, "variable_mmtel_charging_started");
+	const char *sent = switch_event_get_header(event, "variable_mmtel_ccr_t_sent");
+	const char *epoch = switch_event_get_header(event, "variable_mmtel_answer_epoch");
+	long ans = zstr(epoch) ? 0 : atol(epoch);
+	long used = ans > 0 ? (long)switch_epoch_time_now(NULL) - ans : 0;
+
+	if (!uuid || !switch_true(started) || switch_true(sent)) return;
+	send_ccr_terminate(uuid,
+					   switch_event_get_header(event, "variable_diameter_session_id"),
+					   switch_event_get_header(event, "variable_mmtel_caller_e164"),
+					   switch_event_get_header(event, "variable_mmtel_cc_seq"),
+					   used < 0 ? 0 : used);
+}
+
+
+switch_status_t mm_charging_start(switch_core_session_t *session, mm_cfg_gen_t *gen)
+{
+	switch_channel_t *channel = switch_core_session_get_channel(session);
+	const char *result, *code;
+
+	switch_channel_set_variable(channel, "cc_request_type", "1");
+	switch_channel_set_variable(channel, "cc_request_number", "0");
+	switch_channel_set_variable(channel, "mmtel_cc_seq", "1");
+	switch_channel_set_variable(channel, "cc_requested_time", "30");
+	switch_channel_set_variable(channel, "cc_used_time", NULL);
+	switch_channel_set_variable(channel, "mmtel_on_ocs_failure", gen->st.on_ocs_failure);
+	switch_core_session_execute_application(session, "diameter_request", "app=Ro command=CCR");
+
+	result = switch_channel_get_variable(channel, "diameter_result");
+	code = switch_channel_get_variable(channel, "diameter_result_code");
+	if (zstr(result) || strcmp(result, "OK")) {
+		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_WARNING,
+						  "MM_CHARGING ccr-i failed (result=%s), policy=%s\n",
+						  switch_str_nil(result), gen->st.on_ocs_failure);
+		return strcasecmp(gen->st.on_ocs_failure, "continue")
+			   ? SWITCH_STATUS_FALSE : SWITCH_STATUS_SUCCESS;
+	}
+	if (!zstr(code) && atoi(code) == 4012) {
+		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+						  "MM_CHARGING deny 4012 at ccr-i\n");
+		return SWITCH_STATUS_FALSE;
+	}
+	{
+		const char *sid = switch_channel_get_variable(channel, "diameter_avp_Session-Id");
+		if (!zstr(sid)) switch_channel_set_variable(channel, "diameter_session_id", sid);
+	}
+	switch_channel_set_variable(channel, "mmtel_charging_started", "true");
+	switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+		"MM_CHARGING ccr-i ok granted=%s\n",
+		switch_str_nil(switch_channel_get_variable(channel,
+			"diameter_avp_Multiple-Services-Credit-Control_Granted-Service-Unit_CC-Time")));
+	{
+		/* Arm the supervision tick: it polls for hangup (CCR-T) every ~1s and issues CCR-U
+		 * when the granted credit window elapses. A zero grant means the OCS is not metering
+		 * by time, so no update window — but the tick still runs to catch hangup for CCR-T. */
+		const char *g = switch_channel_get_variable(channel,
+			"diameter_avp_Multiple-Services-Credit-Control_Granted-Service-Unit_CC-Time");
+		int granted = zstr(g) ? 0 : atoi(g);
+		switch_channel_set_variable_printf(channel, "mmtel_quota_expiry", "%ld",
+			granted > 0 ? (long)switch_epoch_time_now(NULL) + granted : 0L);
+		mm_quota_arm(switch_core_session_get_uuid(session), 1);
+	}
+	return SWITCH_STATUS_SUCCESS;
+}

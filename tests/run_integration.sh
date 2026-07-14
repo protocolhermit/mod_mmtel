@@ -1,0 +1,323 @@
+#!/bin/bash
+# Integration suite for mod_mmtel. Usage: run_integration.sh [scenario ...]
+set -u
+FS_CLI=/usr/local/freeswitch/bin/fs_cli
+LOG=/tmp/mm_fs/log/freeswitch.log
+PEER_LOG=/tmp/mm_fs/peer.log
+DIR="$(cd "$(dirname "$0")" && pwd)"
+VENV="$DIR/../../mod_diameter/tests/peer/venv"
+REDIS_PORT=6390
+PASS=0; FAIL=0; PEER_PID=""; REDIS_PID=""
+
+start_peer() { pkill -f mmtel_peer.py 2>/dev/null; sleep 1; "$VENV/bin/python" "$DIR/peer/mmtel_peer.py" "$1" >"$PEER_LOG" 2>&1 & PEER_PID=$!; sleep 2; }
+stop_peer()  { [ -n "$PEER_PID" ] && { kill "$PEER_PID" 2>/dev/null; sleep 2; kill -9 "$PEER_PID" 2>/dev/null; }; wait "$PEER_PID" 2>/dev/null; PEER_PID=""; }
+start_redis() { redis-cli -p $REDIS_PORT shutdown nosave 2>/dev/null; sleep 0.5; redis-server --port $REDIS_PORT --save '' --appendonly no >/tmp/mm_fs/redis.log 2>&1 & REDIS_PID=$!; sleep 1; }
+stop_redis()  { [ -n "$REDIS_PID" ] && kill "$REDIS_PID" 2>/dev/null; wait "$REDIS_PID" 2>/dev/null; REDIS_PID=""; }
+rcli()        { redis-cli -p $REDIS_PORT "$@"; }
+start_fs()   { $FS_CLI -x "fsctl shutdown now" >/dev/null 2>&1; rm -rf /tmp/mm_fs/log; "$DIR/fs_sandbox/start_fs.sh" "${1:-}"; local i;
+               for i in $(seq 1 30); do $FS_CLI -x "status" 2>/dev/null | grep -q UP && break; sleep 1; done;
+               sleep 4; }   # extra seconds for the Diameter peer connection
+stop_fs()    { $FS_CLI -x "fsctl shutdown now" >/dev/null 2>&1; sleep 3; }
+call()       { $FS_CLI -x "originate loopback/$1/default &park()" >/dev/null 2>&1; sleep "${2:-2}"; $FS_CLI -x "hupall" >/dev/null 2>&1; sleep 1; }
+api()        { $FS_CLI -x "$1"; }
+run_uac() { # dest caller pause_ms dir [scenario]
+	local scen="${5:-uac_call.xml}"
+	printf 'SEQUENTIAL\n%s;%s;%s;%s\n' "$1" "$2" "$3" "$4" > /tmp/mm_fs/uac.csv
+	sipp 127.0.0.1:5080 -sf "$DIR/sipp/$scen" -inf /tmp/mm_fs/uac.csv \
+		-m 1 -l 1 -timeout 60s -timeout_error -p 5061 -d "$3" >/dev/null 2>&1
+}
+expect_rc() { if [ "$1" -eq 0 ]; then PASS=$((PASS+1)); echo "PASS: $2";
+              else FAIL=$((FAIL+1)); echo "FAIL: $2 (sipp rc=$1)"; fi; }
+expect_log()  { if grep -qE "$1" "$LOG"; then PASS=$((PASS+1)); echo "PASS: $2";
+                else FAIL=$((FAIL+1)); echo "FAIL: $2 (missing: $1)"; fi; }
+expect_peer() { if grep -qE "$1" "$PEER_LOG"; then PASS=$((PASS+1)); echo "PASS: $2";
+                else FAIL=$((FAIL+1)); echo "FAIL: $2 (missing: $1)"; fi; }
+expect_peer_count() { local c; c=$(grep -cE "$1" "$PEER_LOG");
+                if [ "$c" -eq "$2" ]; then PASS=$((PASS+1)); echo "PASS: $3";
+                else FAIL=$((FAIL+1)); echo "FAIL: $3 (want $2 got $c of: $1)"; fi; }
+expect_api()  { local out; out=$(api "$1"); if echo "$out" | grep -qE "$2"; then PASS=$((PASS+1)); echo "PASS: $3";
+                else FAIL=$((FAIL+1)); echo "FAIL: $3 (cmd: $1, got: $(echo "$out" | head -3))"; fi; }
+
+scenario_load() {
+	start_redis; start_fs
+	expect_api "mmtel status" "mod_mmtel: up" "module loads and answers status"
+	stop_fs; stop_redis
+}
+
+scenario_redis() {
+	start_redis; start_fs
+	expect_api "mmtel status" "redis: connected \(127.0.0.1:6390\)" "status reports redis connected"
+	stop_redis
+	sleep 1
+	expect_api "mmtel status" "redis: down" "status reports redis down after stop"
+	stop_fs
+}
+
+scenario_config() {
+	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
+	start_redis; start_fs
+	expect_api "mmtel status" "config: source=xml scscf-gateway=scscf" "settings parsed from xml"
+	if [ -n "$(rcli GET mmtel:config:xml)" ]; then PASS=$((PASS+1)); echo "PASS: config cached in redis";
+	else FAIL=$((FAIL+1)); echo "FAIL: config cached in redis"; fi
+	expect_api "mmtel reload" "\+OK reloaded" "reload with good config"
+	# broken config (empty scscf-gateway) must be rejected, old config kept
+	cp "$F" "$F.bak"
+	sed -i 's/name="scscf-gateway" value="scscf"/name="scscf-gateway" value=""/' "$F"
+	api "reloadxml" >/dev/null
+	expect_api "mmtel reload" "\-ERR reload failed" "broken reload rejected"
+	expect_api "mmtel status" "scscf-gateway=scscf" "old config still serving after broken reload"
+	mv "$F.bak" "$F"; api "reloadxml" >/dev/null
+	# boot-from-redis fallback: conf variant whose mmtel.conf section is missing
+	stop_fs
+	mkdir -p /tmp/mm_fs/conf_nommtel
+	sed 's/configuration name="mmtel.conf"/configuration name="mmtel-absent.conf"/' "$F" \
+		> /tmp/mm_fs/conf_nommtel/freeswitch.xml
+	start_fs /tmp/mm_fs/conf_nommtel
+	expect_api "mmtel status" "config: source=redis scscf-gateway=scscf" "boot falls back to redis config cache"
+	stop_fs; stop_redis
+}
+
+gen_dnfile() { mkdir -p /tmp/mm_fs; seq 0 99999 | awk '{printf "+91115%07d\n", $1}' > /tmp/mm_fs/dn_delhi.txt; }
+
+scenario_analyze_dnset() {
+	gen_dnfile
+	start_redis; start_fs
+	expect_api "mmtel status" "dn-set delhi: 100003 entries \(plan local\)" "100k+3 entry DN set loaded"
+	expect_api "mmtel analyze +911150042042 called call-source=csDelhi" "dn_set=delhi member=1" "exact DN from 100k file (O(1) hash)"
+	expect_api "mmtel analyze +911140445050 called call-source=csDelhi" "dn_set=delhi member=1" "prefix DN match"
+	expect_api "mmtel analyze +911140445250 called call-source=csDelhi" "dn_set=delhi member=1" "range DN match"
+	expect_api "mmtel analyze +911140449999 called call-source=csDelhi" "dn_set=delhi member=1" "exact single DN match"
+	expect_api "mmtel analyze +911240445000 called call-source=csDelhi" "dn_set=delhi member=0" "non-member number"
+	stop_fs; stop_redis
+}
+
+scenario_location() {
+	gen_dnfile
+	start_redis; start_fs
+	expect_api "mmtel analyze +911150042042 called call-source=csDelhi pani=3GPP-E-UTRAN-FDD;utran-cell-id-3gpp=4058740abc" \
+		"location=delhi-lte dn_set=delhi member=1" "combine: call-source + PANI token"
+	expect_api "mmtel analyze +911150042042 called call-source=csDelhi pani=3GPP-E-UTRAN-FDD;utran-cell-id-3gpp=1234567" \
+		"location=delhi-any dn_set=delhi" "combine wildcard token"
+	expect_api "mmtel analyze +911150042042 called call-source=csDelhi" \
+		"location=csDelhi dn_set=delhi" "fallback: no PANI -> call-source is final"
+	expect_api "mmtel analyze +911150042042 called call-source=csDelhi pani=UNKNOWN-ACCESS;foo=bar" \
+		"location=csDelhi dn_set=delhi" "fallback: unknown access-type -> call-source"
+	expect_api "mmtel analyze +911140445050 called" \
+		"location= dn_set=default member=1" "no call-source -> default dn-set"
+	expect_api "mmtel analyze +912240445000 called call-source=csMumbai" \
+		"location=csMumbai dn_set=mumbai member=1" "second dn-set selected by call-source"
+	stop_fs; stop_redis
+}
+
+scenario_plans() {
+	gen_dnfile
+	start_redis; start_fs
+	expect_api "mmtel analyze +911140445050 called call-source=csDelhi" \
+		"plan=local rule=0 normalized=\+911140445050 category=local" "local plan category"
+	expect_api "mmtel analyze 01140445051 called call-source=csDelhi" \
+		"member=0 plan=global-dn rule=1 normalized=\+911140445051 category=national" "national replacement 0->+91"
+	expect_api "mmtel analyze 0016502530000 called call-source=csDelhi" \
+		"normalized=\+16502530000 category=international" "international replacement 00->+"
+	expect_api "mmtel analyze 11611 called call-source=csDelhi" \
+		"category=helpline" "custom category"
+	expect_api "mmtel analyze +14155550100 called call-source=csDelhi" \
+		"member=0 plan=global-dn rule=4 normalized=\+14155550100 category=international" "foreign number international"
+	expect_api "mmtel analyze tel:+911140440000;rn=+911150042042;npdi=yes called call-source=csDelhi" \
+		"digits=\+911140440000 lrn=\+911150042042 npdi=1 .* member=1 plan=local rule=0 normalized=\+911150042042 category=local" \
+		"LRN drives analysis; original DN preserved"
+	# bad regex must be rejected atomically at reload
+	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
+	cp "$F" "$F.bak"
+	sed -i 's|<rule direction="called" match="[^"]*" category="helpline"/>|<rule direction="called" match="([" category="helpline"/>|' "$F"
+	api "reloadxml" >/dev/null
+	expect_api "mmtel reload" "\-ERR reload failed \(bad regex" "bad regex rejected at reload"
+	expect_api "mmtel analyze 11611 called call-source=csDelhi" "category=helpline" "old plans still serving"
+	mv "$F.bak" "$F"; api "reloadxml" >/dev/null
+	expect_api "mmtel reload" "\+OK reloaded" "reload recovers with fixed config"
+	stop_fs; stop_redis
+}
+
+scenario_profile() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	call 9101 3
+	expect_log "MM_PIPE dir=term impu=sip:\+911140445002@ims.test found=1 cs=csDelhi loc=delhi-lte set=delhi .*cfu=1:sip:\+911140445050@ims.test" "profile fetched, parsed, location resolved (bob CFU)"
+	expect_peer "Sh UDR impu=sip:\+911140445002@ims.test" "UDR carries canonicalized served IMPU"
+	call 9101 3
+	expect_peer_count "Sh UDR impu=sip:\+911140445002@ims.test" 1 "second call served from redis cache (no new UDR)"
+	expect_api "mmtel flush_cache" "\+OK flushed" "flush_cache"
+	call 9101 3
+	expect_peer_count "Sh UDR impu=sip:\+911140445002@ims.test" 2 "post-flush call re-fetches from HSS"
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_hss_failure() {
+	gen_dnfile
+	start_redis; start_peer hss_silent; start_fs
+	call 9101 8
+	expect_log "MM_PIPE dir=term impu=sip:\+911140445002@ims.test found=0" "hss silent + continue -> empty profile"
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_services() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	call 9102 3
+	expect_log "MM_PIPE .*impu=sip:\+911140445004@ims.test .*verdict=433 anon=1" "ACR rejects anonymous caller with 433"
+	call 9103 3
+	expect_log "MM_PIPE .*caller=\+911205551234/.*verdict=603" "incoming barring by caller number pattern"
+	call 9104 3
+	expect_log "MM_PIPE dir=orig impu=sip:\+911140445005@ims.test .*callee=\+16502530000/international .*outbar=1 verdict=603" "outgoing barring by category international"
+	call 9105 3
+	expect_log "MM_PIPE dir=orig impu=sip:\+911140445005@ims.test .*oir=1 .*verdict=allow" "OIR profile allowed call flags oir"
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_routed() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	run_uac "+911140445001" "+911140445007" 3000 term
+	expect_rc $? "plain call end-to-end (alice answers, uac BYE)"
+	expect_log "MM_PIPE dir=term impu=sip:\+911140445001@ims.test .*loc=delhi-lte set=delhi" "PANI from real SIP header drove location"
+	expect_log "MM_ROUTE target=\+911140445001 category=local" "route target from analysis"
+	expect_log "MM_CALLEE got=\+911140445001" "egress INVITE reached callee"
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_sip_services() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# OIR: erin (orig) calls alice; egress leg must carry Privacy: id + anonymized name
+	run_uac "+911140445001" "+911140445005" 2000 orig
+	expect_rc $? "OIR call completes"
+	expect_log "MM_CALLEE got=\+911140445001 .*privacy=id" "OIR sets Privacy: id on egress"
+	expect_log "MM_CALLEE got=\+911140445001 .*from_name=Anonymous" "OIR anonymizes display name"
+	# outgoing category barring: erin (orig) dials international
+	run_uac "0016502530000" "+911140445005" 0 orig uac_expect_603.xml
+	expect_rc $? "international call barred with 603"
+	# ACR: anonymous caller to dave
+	run_uac "+911140445004" "anonymous" 0 term uac_expect_433.xml
+	expect_rc $? "anonymous caller to ACR user rejected 433"
+	# Privacy: id with a NORMAL From must also trigger ACR 433
+	run_uac "+911140445004" "+911140445007" 0 term uac_priv_433.xml
+	expect_rc $? "Privacy: id caller to ACR user rejected 433"
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_cdiv() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# CFU: bob diverts unconditionally to 5050
+	run_uac "+911140445002" "+911140445007" 2000 term
+	expect_rc $? "CFU call completes via forward target"
+	expect_log "MM_CALLEE got=\+911140445050 hi=.*cause=302" "CFU: forward target INVITE has History-Info cause=302"
+	# CFB: carol's leg answers 486, diverts to 5051
+	run_uac "+911140445003" "+911140445007" 2000 term
+	expect_rc $? "CFB call completes"
+	expect_log "MM_CALLEE got=\+911140445003" "first leg hit the busy callee"
+	expect_log "MM_CALLEE got=\+911140445051 hi=.*cause=486" "CFB: diverted after 486 with cause=486"
+	# CFNR: frank rings 6s (profile timer), diverts to 5052
+	run_uac "+911140445006" "+911140445007" 2000 term
+	expect_rc $? "CFNR call completes"
+	expect_log "MM_CALLEE got=\+911140445052 hi=.*cause=408" "CFNR: diverted after ring timeout with cause=408"
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_charging() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	run_uac "+911140445001" "+911140445007" 3000 term
+	expect_rc $? "charged call completes"
+	expect_log "MM_CHARGING ccr-i ok granted=60" "CCR-I answered with granted units"
+	expect_peer "Ro CCR type=1 seq=0" "OCS saw CCR-Initial"
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2   # end the call -> CCR-T on hangup
+	expect_peer "Ro CCR type=3" "OCS saw CCR-Terminate"
+	SID_I=$(grep -oE "Ro CCR type=1 seq=0 session=\S+" "$PEER_LOG" | head -1 | sed 's/.*session=//')
+	if [ -n "$SID_I" ] && grep -q "Ro CCR type=3 .*session=$SID_I" "$PEER_LOG"; then
+		PASS=$((PASS+1)); echo "PASS: CCR-I and CCR-T share pinned Session-Id"
+	else FAIL=$((FAIL+1)); echo "FAIL: Session-Id not pinned (I=$SID_I)"; fi
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_ocs_deny() {
+	gen_dnfile
+	start_redis; start_peer ocs_deny; start_fs
+	run_uac "+911140445001" "+911140445007" 0 term uac_expect_603.xml
+	expect_rc $? "denied call rejected toward caller"
+	expect_log "MM_CHARGING deny 4012 at ccr-i" "CCR-I denial detected"
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_quota() {
+	gen_dnfile
+	start_redis; start_peer short_grant; start_fs
+	run_uac "+911140445001" "+911140445007" 8000 term
+	expect_rc $? "call with quota renewal completes"
+	expect_peer "Ro CCR type=2" "CCR-Update at quota expiry"
+	expect_log "MM_QUOTA .*granted=5 deny=0" "renewal grant applied"
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2
+	# hangup before grant expiry cancels the timer: no further type=2 after a short call
+	C1=$(grep -cE "Ro CCR type=2" "$PEER_LOG")
+	run_uac "+911140445001" "+911140445007" 2000 term
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1
+	sleep 7
+	C2=$(grep -cE "Ro CCR type=2" "$PEER_LOG")
+	if [ "$C2" -eq "$C1" ]; then PASS=$((PASS+1)); echo "PASS: quota timer canceled on hangup";
+	else FAIL=$((FAIL+1)); echo "FAIL: quota timer fired after hangup ($C1 -> $C2)"; fi
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_ocs_cutoff() {
+	gen_dnfile
+	start_redis; start_peer ocs_deny_update; start_fs
+	run_uac "+911140445001" "+911140445007" 0 term uac_expect_bye.xml
+	expect_rc $? "mid-call cutoff: uac receives BYE"
+	expect_log "MM_QUOTA .*deny=1" "CCR-U denied 4012"
+	expect_log "ALLOTTED_TIMEOUT" "hangup cause is allotted timeout"
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_reload_live() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
+	run_uac "+911140445001" "+911140445007" 12000 term &
+	local UACPID=$!
+	sleep 4                                        # call is up, mid-bridge
+	cp "$F" "$F.bak"
+	sed -i 's|category="helpline"|category="hotline"|' "$F"
+	api "reloadxml" >/dev/null
+	expect_api "mmtel reload" "\+OK reloaded" "reload succeeds under live traffic"
+	expect_api "mmtel analyze 11611 called call-source=csDelhi" "category=hotline" "new rules active immediately for next call"
+	wait $UACPID
+	expect_rc $? "in-flight call survived reload and completed"
+	# hupall forces genuine CHANNEL_HANGUP_COMPLETE -> CCR-T (sipp BYE does not tear down the loopback bridge)
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2
+	expect_peer "Ro CCR type=3" "in-flight call charged normally (CCR-T after reload)"
+	mv "$F.bak" "$F"; api "reloadxml" >/dev/null; api "mmtel reload" >/dev/null
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_degraded() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# spec scenario 11: redis dies mid-run; calls still complete with a UDR each
+	stop_redis
+	run_uac "+911140445001" "+911140445007" 2000 term
+	expect_rc $? "call completes with redis down"
+	run_uac "+911140445001" "+911140445007" 2000 term
+	expect_peer_count "Sh UDR impu=sip:\+911140445001@ims.test" 2 "redis down -> per-call UDRs (no cache)"
+	# on-hss-failure=reject releases the call when the HSS fetch fails
+	stop_peer; start_peer hss_silent
+	call 9106 8
+	expect_log "mmtel: Sh fetch failed for sip:\+911140445002@ims.test" "hss failure detected"
+	expect_log "NORMAL_TEMPORARY_FAILURE" "reject policy releases the call"
+	stop_fs; stop_peer
+}
+
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded"
+mkdir -p /tmp/mm_fs
+pkill -f mmtel_peer.py 2>/dev/null; sleep 1
+for s in ${*:-$ALL}; do "scenario_$s"; done
+echo "== $PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]
