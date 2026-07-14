@@ -159,6 +159,7 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 				switch_channel_set_variable_printf(channel, "mmtel_answer_epoch", "%ld", ans);
 				switch_channel_set_variable_printf(channel, "mmtel_used_baseline", "%ld", ans);
 			}
+			mm_aoc_send(session, "aoc-s");   /* AoC-S: tariff at answer */
 			switch_ivr_multi_threaded_bridge(session, peer, NULL, NULL, NULL);
 			switch_core_session_rwunlock(peer);
 			/* A bypass-media signal bridge returns at through-connect, not at hangup, and the

@@ -71,6 +71,7 @@ static void mm_quota_fire(switch_scheduler_task_t *task)
 			return;
 		}
 		switch_channel_set_variable_printf(channel, "mmtel_quota_expiry", "%ld", now + granted);
+		mm_aoc_send(session, "aoc-d");              /* AoC-D: running cost each interval */
 	}
 
 	mm_quota_arm(uuid, 1);                          /* poll again in ~1s */
@@ -117,6 +118,36 @@ static void send_ccr_terminate(const char *uuid, const char *sid, const char *ca
 	switch_safe_free(stream.data);
 }
 
+/* AoC: render the OCS Cost-Information (RFC 4006, surfaced by mod_diameter as
+ * diameter_avp_Cost-Information_*) into an advice-of-charge SIP INFO toward the caller.
+ * The MM_AOC marker is the observable proof the AS consumed the Ro cost; wire delivery via
+ * uuid_send_info is best-effort (this sandbox cannot observe in-dialog INFO on the wire). */
+void mm_aoc_send(switch_core_session_t *session, const char *subtype)
+{
+	switch_channel_t *channel = switch_core_session_get_channel(session);
+	const char *aoc = switch_channel_get_variable(channel, "mmtel_aoc");
+	const char *digits = switch_channel_get_variable(channel, "diameter_avp_Cost-Information_Unit-Value_Value-Digits");
+	const char *exp = switch_channel_get_variable(channel, "diameter_avp_Cost-Information_Unit-Value_Exponent");
+	const char *cur = switch_channel_get_variable(channel, "diameter_avp_Cost-Information_Currency-Code");
+	char body[256], args[512];
+	switch_stream_handle_t stream = { 0 };
+
+	if (zstr(aoc)) return;                                        /* AoC not provisioned */
+	if (strcasecmp(aoc, "all") && !switch_stristr(subtype, aoc)) return;   /* subtype gated off */
+
+	switch_snprintf(body, sizeof(body),
+		"<aoc><type>%s</type><unit-cost digits=\"%s\" exponent=\"%s\" currency=\"%s\"/></aoc>",
+		subtype, switch_str_nil(digits), switch_str_nil(exp), switch_str_nil(cur));
+	SWITCH_STANDARD_STREAM(stream);
+	switch_snprintf(args, sizeof(args), "%s application/vnd.etsi.aoc+xml %s",
+					switch_core_session_get_uuid(session), body);
+	switch_api_execute("uuid_send_info", args, NULL, &stream);
+	switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+					  "MM_AOC sub=%s digits=%s exp=%s cur=%s\n", subtype,
+					  switch_str_nil(digits), switch_str_nil(exp), switch_str_nil(cur));
+	switch_safe_free(stream.data);
+}
+
 /* Idempotent channel-context CCR-T: the MM_ROUTE_FAIL path (never-connected call) and the
  * quota-cutoff path call this while the session is still live. Sets mmtel_ccr_t_sent so the
  * later CHANNEL_HANGUP_COMPLETE event skips a duplicate. */
@@ -127,6 +158,7 @@ void mm_charging_stop(switch_core_session_t *session)
 	if (switch_true(switch_channel_get_variable(channel, "mmtel_charging_started")) &&
 		!switch_true(switch_channel_get_variable(channel, "mmtel_ccr_t_sent"))) {
 		switch_channel_set_variable(channel, "mmtel_ccr_t_sent", "true");
+		mm_aoc_send(session, "aoc-e");   /* AoC-E: final cost (inline teardown; best-effort on hangup event) */
 		send_ccr_terminate(switch_core_session_get_uuid(session),
 						   switch_channel_get_variable(channel, "diameter_session_id"),
 						   switch_channel_get_variable(channel, "mmtel_caller_e164"),

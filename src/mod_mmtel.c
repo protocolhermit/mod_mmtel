@@ -91,6 +91,8 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 	switch_channel_set_variable(channel, "mmtel_original_callee", callee_res.digits);
 	switch_channel_set_variable(channel, "mmtel_user_location", callee_res.location);
 	switch_channel_set_variable(channel, "mmtel_dn_set", callee_res.dn_set);
+	if (profile.aoc_active)   /* AoC provisioned: pass enabled sub-types to mm_aoc_send */
+		switch_channel_set_variable(channel, "mmtel_aoc", profile.aoc_type);
 
 	{
 		int anonymous = mm_services_caller_anonymous(channel);

@@ -40,4 +40,26 @@ leg, ECT is deferred the same way — do not ship a partial transfer.
 
 ## S3 — AoC tariff AVP exposure
 
-Not yet run.
+**Result: RESOLVED without mod_diameter dictionary changes.**
+
+mod_diameter's generic recursive AVP walker (`dm_codec.c walk_avps`) exposes any
+freeDiameter-dictionary AVP as `diameter_avp_<path>`. Rather than add 3GPP
+`AoC-Information` (uncertain dictionary support), the OCS conveys the tariff in
+the RFC 4006 base Credit-Control **`Cost-Information`** AVP (423), which is
+already in the loaded CC dictionary and supported by python-diameter
+(`CostInformation`/`UnitValue`).
+
+mmtel reads:
+- `diameter_avp_Cost-Information_Unit-Value_Value-Digits`
+- `diameter_avp_Cost-Information_Unit-Value_Exponent`
+- `diameter_avp_Cost-Information_Currency-Code`
+
+Verified end-to-end: OCS `aoc` mode returns value_digits=5, exponent=-2,
+currency=826; MM_AOC markers show `digits=5 exp=-2 cur=826` at AoC-S and AoC-D.
+No mod_diameter change required (the §6 enabling change is unnecessary).
+
+AoC-S (answer) and AoC-D (quota tick / CCR-U) are asserted marker-side; SIP INFO
+wire delivery via uuid_send_info is best-effort (this sandbox cannot observe
+in-dialog INFO on the wire). AoC-E is sent from the inline mm_charging_stop path
+(route-fail / quota-cutoff) only — on a normal network hangup the signal-bridge
+session is already destroyed, so AoC-E is best-effort there (documented).

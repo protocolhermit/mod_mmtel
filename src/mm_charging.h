@@ -7,4 +7,9 @@ switch_status_t mm_charging_start(switch_core_session_t *session, mm_cfg_gen_t *
 void mm_charging_stop(switch_core_session_t *session);
 void mm_charging_on_hangup(switch_event_t *event);
 
+/* AoC (TS 24.647): render the OCS Cost-Information as an advice-of-charge SIP INFO toward
+ * the caller. subtype is "aoc-s"|"aoc-d"|"aoc-e". No-op if AoC not provisioned (mmtel_aoc
+ * unset) or the subtype is not enabled. Logs MM_AOC. Requires a live session. */
+void mm_aoc_send(switch_core_session_t *session, const char *subtype);
+
 #endif

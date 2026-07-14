@@ -323,6 +323,22 @@ scenario_conf_config() {
 	stop_fs; stop_redis
 }
 
+scenario_aoc() {
+	gen_dnfile
+	start_redis; start_peer aoc; start_fs
+	# +911140445010 has AoC active (type all); OCS 'aoc' mode returns Cost-Information and a
+	# short GRANT=5 so a CCR-U fires -> AoC-D. Proves S3 (Cost-Information surfaced by
+	# mod_diameter) + AoC-S/-D rendering. INFO wire delivery is best-effort (unobservable here).
+	run_uac "+911140445010" "+911140445007" 9000 term &
+	local UACPID=$!
+	sleep 7
+	expect_log "MM_AOC sub=aoc-s digits=5 exp=-2 cur=826" "AoC-S rendered from OCS Cost-Information at answer"
+	expect_log "MM_AOC sub=aoc-d digits=5" "AoC-D running cost on quota tick (CCR-U)"
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2
+	wait $UACPID 2>/dev/null
+	stop_fs; stop_peer; stop_redis
+}
+
 scenario_mwi() {
 	start_redis; start_fs
 	expect_api "mmtel mwi sip:+911140445001@ims.test messages-waiting=yes voice-new=2 voice-old=0" "\+OK mwi" "mwi command accepted"
@@ -379,7 +395,7 @@ scenario_cw() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi"
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done
