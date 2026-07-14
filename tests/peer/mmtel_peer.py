@@ -10,7 +10,8 @@ import threading
 from diameter.message.constants import (
     APP_3GPP_SH, APP_DIAMETER_CREDIT_CONTROL_APPLICATION,
     E_RESULT_CODE_DIAMETER_SUCCESS, VENDOR_TGPP)
-from diameter.message.avp.grouped import GrantedServiceUnit, MultipleServicesCreditControl
+from diameter.message.avp.grouped import (
+    GrantedServiceUnit, MultipleServicesCreditControl, CostInformation, UnitValue)
 from diameter.node import Node
 from diameter.node.application import SimpleThreadingApplication
 
@@ -54,6 +55,16 @@ PROFILES = {
         '<outgoing-communication-barring active="true">'
         '<rule><conditions><category>international</category></conditions></rule>'
         '</outgoing-communication-barring>'),
+    "sip:+911140445010@ims.test": simservs(
+        "csDelhi",
+        '<communication-waiting active="true"/>'
+        '<advice-of-charge active="true"><type>all</type></advice-of-charge>'),
+    "sip:+911140445011@ims.test": simservs(
+        "csDelhi",
+        '<communication-waiting active="true"/>'
+        '<communication-diversion active="true">'
+        '<rule id="cfb"><conditions><busy/></conditions><target>sip:+911140445051@ims.test</target></rule>'
+        '</communication-diversion>'),
 }
 
 
@@ -73,7 +84,7 @@ def handle_sh(app, message):
     return answer
 
 
-GRANT = 5 if MODE in ("short_grant", "ocs_deny_update") else 60
+GRANT = 5 if MODE in ("short_grant", "ocs_deny_update", "aoc") else 60
 
 
 def handle_ro(app, message):
@@ -92,6 +103,12 @@ def handle_ro(app, message):
             MultipleServicesCreditControl(
                 granted_service_unit=GrantedServiceUnit(cc_time=GRANT),
                 result_code=E_RESULT_CODE_DIAMETER_SUCCESS)]
+    if MODE == "aoc":
+        # RFC 4006 Cost-Information: unit price the AS renders as advice-of-charge.
+        # value_digits=5, exponent=-2, currency 826 (GBP) -> 0.05 per unit.
+        answer.cost_information = CostInformation(
+            unit_value=UnitValue(value_digits=5, exponent=-2),
+            currency_code=826)
     return answer
 
 

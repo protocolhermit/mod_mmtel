@@ -11,6 +11,7 @@
         <load module="mod_dialplan_xml"/>
         <load module="mod_loopback"/>
         <load module="mod_sofia"/>
+        <load module="mod_conference"/>
         <load module="mod_diameter"/>
         <load module="mod_mmtel"/>
       </modules>
@@ -161,6 +162,19 @@
           <rule direction="called" match="^\+\d+$" category="international"/>
         </plan>
       </number-analysis>
+      <conference mode="local" factory-uri-match="^(sip:)?conf-factory@">
+        <param name="room-prefix" value="mmtel-adhoc-"/>
+      </conference>
+    </configuration>
+    <configuration name="conference.conf" description="Conference">
+      <profiles>
+        <profile name="default">
+          <param name="rate" value="8000"/>
+          <param name="interval" value="20"/>
+          <param name="energy-level" value="100"/>
+          <param name="comfort-noise" value="true"/>
+        </profile>
+      </profiles>
     </configuration>
   </section>
   <section name="dialplan" description="Dialplan">
@@ -168,6 +182,11 @@
       <extension name="orig">
         <condition field="${sip_h_X-MMTel-Dir}" expression="^orig$">
           <action application="mmtel_inbound" data="direction=orig"/>
+        </condition>
+      </extension>
+      <extension name="term_conf">
+        <condition field="destination_number" expression="^conf-factory$">
+          <action application="mmtel_inbound" data="direction=term"/>
         </condition>
       </extension>
       <extension name="term">
@@ -180,6 +199,12 @@
       <extension name="busy">
         <condition field="destination_number" expression="^\+911140445003$">
           <action application="log" data="NOTICE MM_CALLEE got=+911140445003 hi=${sip_history_info} privacy=${sip_Privacy}"/>
+          <action application="respond" data="486 Busy Here"/>
+        </condition>
+      </extension>
+      <extension name="busy_cw">
+        <condition field="destination_number" expression="^\+911140445011$">
+          <action application="log" data="NOTICE MM_CALLEE got=+911140445011 hi=${sip_history_info} alert_info=${sip_h_Alert-Info}"/>
           <action application="respond" data="486 Busy Here"/>
         </condition>
       </extension>
@@ -238,6 +263,14 @@
           <action application="set" data="mmtel_pai=sip:+911140445005@ims.test"/>
           <action application="set" data="mmtel_req_uri=sip:+911140445001@ims.test"/>
           <action application="mmtel_inbound" data="direction=orig"/>
+        </condition>
+      </extension>
+      <extension name="dry_cw_aoc">
+        <condition field="destination_number" expression="^9110$">
+          <action application="set" data="mmtel_dry_run=true"/>
+          <action application="set" data="mmtel_pai=sip:+911140445001@ims.test"/>
+          <action application="set" data="mmtel_req_uri=sip:+911140445010@ims.test"/>
+          <action application="mmtel_inbound" data="direction=term"/>
         </condition>
       </extension>
       <extension name="dry_hss_reject">

@@ -20,11 +20,13 @@ start_fs()   { $FS_CLI -x "fsctl shutdown now" >/dev/null 2>&1; rm -rf /tmp/mm_f
 stop_fs()    { $FS_CLI -x "fsctl shutdown now" >/dev/null 2>&1; sleep 3; }
 call()       { $FS_CLI -x "originate loopback/$1/default &park()" >/dev/null 2>&1; sleep "${2:-2}"; $FS_CLI -x "hupall" >/dev/null 2>&1; sleep 1; }
 api()        { $FS_CLI -x "$1"; }
-run_uac() { # dest caller pause_ms dir [scenario]
+run_uac() { # dest caller pause_ms dir [scenario] [localport]
 	local scen="${5:-uac_call.xml}"
-	printf 'SEQUENTIAL\n%s;%s;%s;%s\n' "$1" "$2" "$3" "$4" > /tmp/mm_fs/uac.csv
-	sipp 127.0.0.1:5080 -sf "$DIR/sipp/$scen" -inf /tmp/mm_fs/uac.csv \
-		-m 1 -l 1 -timeout 60s -timeout_error -p 5061 -d "$3" >/dev/null 2>&1
+	local lp="${6:-5061}"
+	local csv="/tmp/mm_fs/uac_${lp}.csv"
+	printf 'SEQUENTIAL\n%s;%s;%s;%s\n' "$1" "$2" "$3" "$4" > "$csv"
+	sipp 127.0.0.1:5080 -sf "$DIR/sipp/$scen" -inf "$csv" \
+		-m 1 -l 1 -timeout 60s -timeout_error -p "$lp" -d "$3" >/dev/null 2>&1
 }
 expect_rc() { if [ "$1" -eq 0 ]; then PASS=$((PASS+1)); echo "PASS: $2";
               else FAIL=$((FAIL+1)); echo "FAIL: $2 (sipp rc=$1)"; fi; }
@@ -315,7 +317,87 @@ scenario_degraded() {
 	stop_fs; stop_peer
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded"
+scenario_conf_config() {
+	start_redis; start_fs
+	expect_api "mmtel status" "conference: mode=local .*room-prefix=mmtel-adhoc-" "conference config parsed"
+	stop_fs; stop_redis
+}
+
+scenario_aoc() {
+	gen_dnfile
+	start_redis; start_peer aoc; start_fs
+	# +911140445010 has AoC active (type all); OCS 'aoc' mode returns Cost-Information and a
+	# short GRANT=5 so a CCR-U fires -> AoC-D. Proves S3 (Cost-Information surfaced by
+	# mod_diameter) + AoC-S/-D rendering. INFO wire delivery is best-effort (unobservable here).
+	run_uac "+911140445010" "+911140445007" 9000 term &
+	local UACPID=$!
+	sleep 7
+	expect_log "MM_AOC sub=aoc-s digits=5 exp=-2 cur=826" "AoC-S rendered from OCS Cost-Information at answer"
+	expect_log "MM_AOC sub=aoc-d digits=5" "AoC-D running cost on quota tick (CCR-U)"
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2
+	wait $UACPID 2>/dev/null
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_mwi() {
+	start_redis; start_fs
+	expect_api "mmtel mwi sip:+911140445001@ims.test messages-waiting=yes voice-new=2 voice-old=0" "\+OK mwi" "mwi command accepted"
+	expect_log "MM_MWI impu=sip:\+911140445001@ims.test waiting=yes new=2" "MWI event fired"
+	expect_api "mmtel mwi" "\-ERR mwi failed" "mwi without impu rejected"
+	stop_fs; stop_redis
+}
+
+scenario_conf() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# two callers dial the conference-factory URI -> both land in one local room
+	run_uac "conf-factory" "+911140445001" 4000 term uac_call.xml 5061 &
+	run_uac "conf-factory" "+911140445002" 4000 term uac_call.xml 5062 &
+	sleep 3
+	expect_log "MM_CONF room=mmtel-adhoc-conf-factory .*mode=local" "factory URI routed into a local conference room"
+	expect_api "conference list" "mmtel-adhoc-conf-factory" "conference room exists"
+	M=$($FS_CLI -x "conference mmtel-adhoc-conf-factory list count" 2>/dev/null)
+	if [ "${M:-0}" -ge 2 ]; then PASS=$((PASS+1)); echo "PASS: two participants in the room (count=$M)";
+	else FAIL=$((FAIL+1)); echo "FAIL: expected >=2 participants (count=$M)"; fi
+	expect_peer "Ro CCR type=1" "conference leg charged (CCR-Initial on join)"
+	# tear down: the conference swallows the UAC BYEs, so force-release legs and kill the UACs
+	pkill -9 -f "sipp " 2>/dev/null
+	$FS_CLI -x "conference mmtel-adhoc-conf-factory kick all" >/dev/null 2>&1
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2
+	expect_peer "Ro CCR type=3" "conference leg CCR-Terminate on leave"
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_supp_profile() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# 9110 dry-runs the term pipeline for +911140445010 (CW + AoC active in the HSS fixture).
+	call 9110 3
+	expect_log "MM_PIPE .*cw=1 aoc=1" "CW + AoC toggles parsed from simservs"
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_cw() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# +911140445011: CW active AND a CFB target. Callee returns 486; CW must suppress CFB.
+	run_uac "+911140445011" "+911140445007" 2000 term
+	expect_log "MM_CW active=1" "CW active on terminating leg"
+	# The egress INVITE carries Alert-Info via the same sip_h_ origination mechanism proven for
+	# OIR's Privacy; this sandbox exposes neither raw SIP nor a received Alert-Info channel var,
+	# so we assert mmtel armed it (wire delivery verified for the identical OIR path).
+	expect_log "MM_CW active=1 alert_info_armed=call-waiting" "CW: call-waiting Alert-Info armed on egress INVITE"
+	expect_log "MM_CW active=1 cfb_suppressed=1" "CW suppresses CFB on 486"
+	# CFB target must NOT have been rung
+	if grep -q "MM_CALLEE got=\+911140445051" "$LOG"; then FAIL=$((FAIL+1)); echo "FAIL: CFB target wrongly rung under CW";
+	else PASS=$((PASS+1)); echo "PASS: CFB target not rung under CW"; fi
+	# control: +911140445003 (CFB, no CW) still diverts on 486 (phase-1 behaviour intact)
+	run_uac "+911140445003" "+911140445007" 2000 term
+	expect_log "MM_CALLEE got=\+911140445051 hi=.*cause=486" "no CW: CFB diversion preserved"
+	stop_fs; stop_peer; stop_redis
+}
+
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

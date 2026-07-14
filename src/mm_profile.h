@@ -21,6 +21,8 @@ typedef struct mmtel_session_profile {
 	int cfnr_active; char cfnr_target[MM_TGT]; int cfnr_timer;   /* 0 = use settings */
 	int in_bar_active;  mm_bar_rule_t in_bar[MM_BAR_MAX];  int in_bar_count;
 	int out_bar_active; mm_bar_rule_t out_bar[MM_BAR_MAX]; int out_bar_count;
+	int cw_active;                      /* TS 24.615 communication waiting */
+	int aoc_active; char aoc_type[16];  /* TS 24.647 advice of charge; type: aoc-s|aoc-d|aoc-e|all */
 } mmtel_session_profile_t;
 
 void mm_profile_canonicalize_impu(const char *in, char *out, size_t outlen);

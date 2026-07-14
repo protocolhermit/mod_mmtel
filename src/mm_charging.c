@@ -1,5 +1,11 @@
 #include "mm_charging.h"
 
+/* All quota supervision tasks share one scheduler group so mm_charging_shutdown() can cancel
+ * every pending mm_quota_fire before the module unloads (a pending task firing after unload
+ * dereferences an unmapped function pointer -> SIGSEGV). Per-call cancellation is unnecessary:
+ * mm_quota_fire self-terminates (session-gone / channel-down / ccr-t-sent guards below). */
+#define MM_QUOTA_GROUP "mmtel_quota"
+
 static long used_seconds(switch_channel_t *channel);
 static void mm_quota_arm(const char *uuid, int seconds);
 
@@ -39,14 +45,16 @@ static void mm_quota_fire(switch_scheduler_task_t *task)
 		const char *policy = switch_channel_get_variable(channel, "mmtel_on_ocs_failure");
 		int seq = zstr(seq_s) ? 1 : atoi(seq_s);
 		int granted = 0, deny = 0;
+		long used = used_seconds(channel);   /* consumed in this interval, before advancing the window */
 		char *out;
 
 		switch_channel_set_variable_printf(channel, "mmtel_cc_seq", "%d", seq + 1);
+		switch_channel_set_variable_printf(channel, "mmtel_used_baseline", "%ld", now);  /* next interval starts now */
 		SWITCH_STANDARD_STREAM(stream);
 		switch_snprintf(args, sizeof(args),
 			"request app=Ro command=CCR avp:diameter_session_id=%s avp:cc_request_type=2 "
 			"avp:cc_request_number=%d avp:cc_requested_time=30 avp:cc_used_time=%ld avp:mmtel_caller_e164=%s",
-			switch_str_nil(sid), seq, used_seconds(channel), switch_str_nil(caller));
+			switch_str_nil(sid), seq, used, switch_str_nil(caller));
 		switch_api_execute("diameter", args, NULL, &stream);
 		out = (char *)stream.data;
 		if (out && strstr(out, "+OK OK")) {
@@ -69,6 +77,7 @@ static void mm_quota_fire(switch_scheduler_task_t *task)
 			return;
 		}
 		switch_channel_set_variable_printf(channel, "mmtel_quota_expiry", "%ld", now + granted);
+		mm_aoc_send(session, "aoc-d");              /* AoC-D: running cost each interval */
 	}
 
 	mm_quota_arm(uuid, 1);                          /* poll again in ~1s */
@@ -81,25 +90,35 @@ static void mm_quota_fire(switch_scheduler_task_t *task)
 static void mm_quota_arm(const char *uuid, int seconds)
 {
 	switch_scheduler_add_task(switch_epoch_time_now(NULL) + seconds, mm_quota_fire,
-							  "mmtel_quota", uuid, 0, strdup(uuid), SSHF_FREE_ARG);
+							  "mmtel_quota", MM_QUOTA_GROUP, 0, strdup(uuid), SSHF_FREE_ARG);
 }
 
+/* Cancel every pending quota task at module shutdown, before the .so unmaps. */
+void mm_charging_shutdown(void)
+{
+	switch_scheduler_del_task_group(MM_QUOTA_GROUP);
+}
+
+/* Used-Service-Unit is reported per-interval (RFC 4006): the CC-Time consumed since the
+ * last report, not cumulative since answer. mmtel_used_baseline holds the start of the
+ * current reporting window (answer time initially, advanced after each CCR-Update). */
 static long used_seconds(switch_channel_t *channel)
 {
-	const char *e = switch_channel_get_variable(channel, "mmtel_answer_epoch");
-	long ans = zstr(e) ? 0 : atol(e);
-	return ans ? (long)switch_epoch_time_now(NULL) - ans : 0;
+	const char *b = switch_channel_get_variable(channel, "mmtel_used_baseline");
+	if (zstr(b)) b = switch_channel_get_variable(channel, "mmtel_answer_epoch");
+	long base = zstr(b) ? 0 : atol(b);
+	return base ? (long)switch_epoch_time_now(NULL) - base : 0;
 }
 
 /* CCR-T via the diameter API command; all values as avp: overrides so no channel/session is
- * needed (works from the hangup event after the session is destroyed). Cancels the quota tick. */
-static void send_ccr_terminate(const char *uuid, const char *sid, const char *caller,
+ * needed (works from the hangup event after the session is destroyed). The pending quota tick
+ * is not cancelled here — it self-terminates on its next fire (the guards in mm_quota_fire). */
+static void send_ccr_terminate(const char *sid, const char *caller,
 							   const char *seq_s, long used)
 {
 	switch_stream_handle_t stream = { 0 };
 	char args[1024];
 
-	if (uuid) switch_scheduler_del_task_group(uuid);
 	SWITCH_STANDARD_STREAM(stream);
 	switch_snprintf(args, sizeof(args),
 		"request app=Ro command=CCR avp:diameter_session_id=%s avp:cc_request_type=3 "
@@ -108,6 +127,36 @@ static void send_ccr_terminate(const char *uuid, const char *sid, const char *ca
 	switch_api_execute("diameter", args, NULL, &stream);
 	switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE,
 					  "MM_CHARGING ccr-t sent used=%ld\n", used);
+	switch_safe_free(stream.data);
+}
+
+/* AoC: render the OCS Cost-Information (RFC 4006, surfaced by mod_diameter as
+ * diameter_avp_Cost-Information_*) into an advice-of-charge SIP INFO toward the caller.
+ * The MM_AOC marker is the observable proof the AS consumed the Ro cost; wire delivery via
+ * uuid_send_info is best-effort (this sandbox cannot observe in-dialog INFO on the wire). */
+void mm_aoc_send(switch_core_session_t *session, const char *subtype)
+{
+	switch_channel_t *channel = switch_core_session_get_channel(session);
+	const char *aoc = switch_channel_get_variable(channel, "mmtel_aoc");
+	const char *digits = switch_channel_get_variable(channel, "diameter_avp_Cost-Information_Unit-Value_Value-Digits");
+	const char *exp = switch_channel_get_variable(channel, "diameter_avp_Cost-Information_Unit-Value_Exponent");
+	const char *cur = switch_channel_get_variable(channel, "diameter_avp_Cost-Information_Currency-Code");
+	char body[256], args[512];
+	switch_stream_handle_t stream = { 0 };
+
+	if (zstr(aoc)) return;                                        /* AoC not provisioned */
+	if (strcasecmp(aoc, "all") && !switch_stristr(subtype, aoc)) return;   /* subtype gated off */
+
+	switch_snprintf(body, sizeof(body),
+		"<aoc><type>%s</type><unit-cost digits=\"%s\" exponent=\"%s\" currency=\"%s\"/></aoc>",
+		subtype, switch_str_nil(digits), switch_str_nil(exp), switch_str_nil(cur));
+	SWITCH_STANDARD_STREAM(stream);
+	switch_snprintf(args, sizeof(args), "%s application/vnd.etsi.aoc+xml %s",
+					switch_core_session_get_uuid(session), body);
+	switch_api_execute("uuid_send_info", args, NULL, &stream);
+	switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+					  "MM_AOC sub=%s digits=%s exp=%s cur=%s\n", subtype,
+					  switch_str_nil(digits), switch_str_nil(exp), switch_str_nil(cur));
 	switch_safe_free(stream.data);
 }
 
@@ -121,8 +170,8 @@ void mm_charging_stop(switch_core_session_t *session)
 	if (switch_true(switch_channel_get_variable(channel, "mmtel_charging_started")) &&
 		!switch_true(switch_channel_get_variable(channel, "mmtel_ccr_t_sent"))) {
 		switch_channel_set_variable(channel, "mmtel_ccr_t_sent", "true");
-		send_ccr_terminate(switch_core_session_get_uuid(session),
-						   switch_channel_get_variable(channel, "diameter_session_id"),
+		mm_aoc_send(session, "aoc-e");   /* AoC-E: final cost (inline teardown; best-effort on hangup event) */
+		send_ccr_terminate(switch_channel_get_variable(channel, "diameter_session_id"),
 						   switch_channel_get_variable(channel, "mmtel_caller_e164"),
 						   switch_channel_get_variable(channel, "mmtel_cc_seq"),
 						   used_seconds(channel));
@@ -139,13 +188,14 @@ void mm_charging_on_hangup(switch_event_t *event)
 	const char *uuid = switch_event_get_header(event, "Unique-ID");
 	const char *started = switch_event_get_header(event, "variable_mmtel_charging_started");
 	const char *sent = switch_event_get_header(event, "variable_mmtel_ccr_t_sent");
-	const char *epoch = switch_event_get_header(event, "variable_mmtel_answer_epoch");
-	long ans = zstr(epoch) ? 0 : atol(epoch);
-	long used = ans > 0 ? (long)switch_epoch_time_now(NULL) - ans : 0;
+	const char *base = switch_event_get_header(event, "variable_mmtel_used_baseline");
+	long b, used;
+	if (zstr(base)) base = switch_event_get_header(event, "variable_mmtel_answer_epoch");
+	b = zstr(base) ? 0 : atol(base);
+	used = b > 0 ? (long)switch_epoch_time_now(NULL) - b : 0;   /* final interval only, not cumulative */
 
 	if (!uuid || !switch_true(started) || switch_true(sent)) return;
-	send_ccr_terminate(uuid,
-					   switch_event_get_header(event, "variable_diameter_session_id"),
+	send_ccr_terminate(switch_event_get_header(event, "variable_diameter_session_id"),
 					   switch_event_get_header(event, "variable_mmtel_caller_e164"),
 					   switch_event_get_header(event, "variable_mmtel_cc_seq"),
 					   used < 0 ? 0 : used);

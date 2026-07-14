@@ -5,6 +5,7 @@
 #include "mm_profile.h"
 #include "mm_services.h"
 #include "mm_charging.h"
+#include "mm_supp.h"
 
 SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load);
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown);
@@ -82,6 +83,8 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 	switch_channel_set_variable(channel, "mmtel_original_callee", callee_res.digits);
 	switch_channel_set_variable(channel, "mmtel_user_location", callee_res.location);
 	switch_channel_set_variable(channel, "mmtel_dn_set", callee_res.dn_set);
+	if (profile.aoc_active)   /* AoC provisioned: pass enabled sub-types to mm_aoc_send */
+		switch_channel_set_variable(channel, "mmtel_aoc", profile.aoc_type);
 
 	{
 		int anonymous = mm_services_caller_anonymous(channel);
@@ -92,14 +95,14 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 		mm_services_apply_oir(channel, &profile);
 
 		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
-			"MM_PIPE dir=%s impu=%s found=%d cs=%s loc=%s set=%s caller=%s/%s callee=%s/%s cfu=%d:%s cfb=%d cfnr=%d oir=%d inbar=%d outbar=%d verdict=%s anon=%d\n",
+			"MM_PIPE dir=%s impu=%s found=%d cs=%s loc=%s set=%s caller=%s/%s callee=%s/%s cfu=%d:%s cfb=%d cfnr=%d oir=%d inbar=%d outbar=%d verdict=%s anon=%d cw=%d aoc=%d\n",
 			term ? "term" : "orig", impu, profile.found, profile.call_source,
 			callee_res.location, callee_res.dn_set,
 			caller_res.number, caller_res.category, callee_res.number, callee_res.category,
 			profile.cfu_active, profile.cfu_target, profile.cfb_active, profile.cfnr_active,
 			profile.oir_active, profile.in_bar_active, profile.out_bar_active,
 			verdict == MM_SVC_ALLOW ? "allow" : (verdict == MM_SVC_REJECT_433 ? "433" : "603"),
-			anonymous);
+			anonymous, profile.cw_active, profile.aoc_active);   /* cw/aoc appended to MM_PIPE fmt */
 
 		if (verdict != MM_SVC_ALLOW) {
 			if (!dry_run) {
@@ -117,6 +120,15 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 		return;
 	}
 
+	/* CONF (TS 24.605): a call to the conference-factory URI joins a local mod_conference room
+	 * instead of the normal route — dispatched here so barring/ACR still gate it and the leg is
+	 * charged like a normal call leg. */
+	if (mm_supp_is_conf(gen, callee_raw)) {
+		mm_supp_conf_route(session, gen, callee_raw);
+		mm_config_release(gen);
+		return;
+	}
+
 	mm_services_route(session, gen, &profile, &callee_res, term);
 	mm_config_release(gen);
 }
@@ -127,7 +139,7 @@ SWITCH_STANDARD_API(mmtel_api_function)
 	int argc;
 
 	if (zstr(cmd)) {
-		stream->write_function(stream, "-ERR usage: mmtel status|reload|flush_cache|analyze\n");
+		stream->write_function(stream, "-ERR usage: mmtel status|reload|flush_cache|analyze|mwi\n");
 		return SWITCH_STATUS_SUCCESS;
 	}
 	mydata = strdup(cmd);
@@ -145,6 +157,8 @@ SWITCH_STANDARD_API(mmtel_api_function)
 				gen->source, gen->st.scscf_gateway, gen->st.profile_cache_ttl,
 				gen->st.max_diversions, gen->st.no_reply_timer,
 				gen->st.on_hss_failure, gen->st.on_ocs_failure, gen->st.default_domain);
+			stream->write_function(stream, "conference: mode=%s factory-match=%s room-prefix=%s\n",
+				gen->st.conf_mode, gen->st.conf_factory_match, gen->st.conf_room_prefix);
 			if (gen->analysis) mm_analysis_status(gen->analysis, stream);
 			mm_config_release(gen);
 		} else {
@@ -195,6 +209,19 @@ SWITCH_STANDARD_API(mmtel_api_function)
 		} else {
 			stream->write_function(stream, "-ERR reload failed (%s), kept previous config\n", err);
 		}
+	} else if (!strcasecmp(argv[0], "mwi")) {
+		const char *impu = argv[1], *waiting = NULL, *vnew = NULL, *vold = NULL, *acct = NULL;
+		int i;
+		for (i = 2; i < argc; i++) {
+			if (!strncasecmp(argv[i], "messages-waiting=", 17)) waiting = argv[i] + 17;
+			else if (!strncasecmp(argv[i], "voice-new=", 10)) vnew = argv[i] + 10;
+			else if (!strncasecmp(argv[i], "voice-old=", 10)) vold = argv[i] + 10;
+			else if (!strncasecmp(argv[i], "account=", 8)) acct = argv[i] + 8;
+		}
+		if (mm_supp_mwi(impu, waiting, vnew, vold, acct) == SWITCH_STATUS_SUCCESS)
+			stream->write_function(stream, "+OK mwi %s\n", switch_str_nil(impu));
+		else
+			stream->write_function(stream, "-ERR mwi failed (need impu)\n");
 	} else {
 		stream->write_function(stream, "-ERR unknown subcommand\n");
 	}
@@ -253,7 +280,7 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load)
 				   "Run the MMTel service pipeline on an ISC leg",
 				   mmtel_inbound_function, "direction=orig|term", SAF_SUPPORT_NOMEDIA);
 	SWITCH_ADD_API(api_interface, "mmtel", "MMTel AS API", mmtel_api_function,
-				   "status|reload|flush_cache [impu]|analyze <number> [calling|called] [call-source=<cs>] [pani=<hdr>]");
+				   "status|reload|flush_cache [impu]|analyze <number> [calling|called] [call-source=<cs>] [pani=<hdr>]|mwi <impu> messages-waiting=yes|no [voice-new=N voice-old=N account=<uri>]");
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_charging_on_hangup, NULL);
 	switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE, "mmtel: module loaded\n");
 	return SWITCH_STATUS_SUCCESS;
@@ -262,6 +289,7 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load)
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown)
 {
 	switch_event_unbind_callback(mm_charging_on_hangup);
+	mm_charging_shutdown();   /* cancel pending quota tasks before this .so unmaps */
 	mm_config_shutdown();
 	mm_redis_shutdown();
 	switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE, "mmtel: shutdown complete\n");
