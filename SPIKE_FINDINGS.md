@@ -156,3 +156,98 @@ dependent design (event-bus-driven REFER interception on a proxy_media signal
 bridge) needs to be replaced with a real B2BUA leg model before SRVCC/ECT work
 proceeds — flag to the controller/human.**
 
+
+## S0b — does a FULL-MEDIA anchor grant signaling ownership? (follow-up to S0)
+
+**Result: YES. A full-media anchor gives mod_mmtel mid-dialog signaling
+ownership for anchor-eligible calls. All three S0 checks now pass.**
+
+Setup: keep the existing `mm_services_route` originate + `switch_ivr_multi_
+threaded_bridge`, but set `bypass_media=false` **and** `proxy_media=false`
+(full media). isc profile needs `inbound-bypass-media=false` and
+`fire-transfer-events=true`. Same corrected sipp scenario as S0 (fixed:
+illegal optional-recv-before-pause, empty `[next_url]` → explicit in-dialog
+R-URI, and — new this round — a **double `To:` bug**: sipp's `[last_To:]`
+already emits the header name, so `To: [last_To:]` produced `To: To: <...>`
+and FS answered the REFER `400 Bad To Header`; the template line must be bare
+`[last_To:]`).
+
+### Channel state: active bridge, NOT hibernate
+Under full media the anchored legs are a **real audio_bridge**:
+```
+switch_ivr_bridge.c:1791 (sofia/isc/<callee>) State Change CS_CONSUME_MEDIA -> CS_EXCHANGE_MEDIA
+show channels: <callee-leg> state=CS_EXCHANGE_MEDIA ; <caller-leg> CS_EXECUTE running bridge thread
+Hangup <callee-leg> [CS_EXCHANGE_MEDIA]
+```
+Contrast S0/bypass, where BOTH legs were `application=signal_bridge` /
+`CS_HIBERNATE`. Full media anchors RTP through FS and keeps both legs awake, so
+FS owns each dialog's signaling.
+
+### (a) REFER visibility on the event bus — **TRUE**
+With `fire-transfer-events=true`, a mid-dialog blind REFER fires
+`CUSTOM / sofia::transferor` to the module `switch_event_bind`:
+```
+mod_mmtel.c MM_SPIKE_S0B refer_seen=1 uuid=41fac921-... 
+sofia.c:9012 Process REFER to [+911140445050@ims.test]
+```
+FS replies `202 Accepted` to the REFER (vs S0/bypass, where it was never
+dispatched). Notes for the real implementation:
+- The event name/subclass is `SWITCH_EVENT_CUSTOM` / **`sofia::transferor`**
+  (brief's guess confirmed); `sofia::transferee` / `sofia::intercepted` /
+  `sofia::replaced` also exist. The Refer-To target is NOT in a `Refer-To`
+  header on the event (my probe logged `refer_to=(null)`); read it from the
+  event's transfer headers (FS logs it at `sofia.c:9012 Process REFER to [..]`).
+- By default FS **also auto-executes** the REFER as a blind transfer
+  (`switch_ivr.c:2303 Transfer <callee-leg> to XML[+911140445050@isc]`). To
+  intercept instead of auto-transfer, the AS must additionally set
+  `disable-transfer=true` (which alone makes FS answer REFER `405` — so the AS
+  then owns the REFER response + drives the transfer itself via `uuid_*`), or
+  use `proxy-refer` to relay it. Visibility (the S0b(a) question) is TRUE either
+  way; interception policy is an implementation choice for the ECT task.
+
+### (b) backward 200 OK connected-identity ownership — **TRUE**
+`sip_rh_Privacy=id` + `sip_rh_P-Asserted-Identity=<sip:anonymous@anonymous.invalid>`
+set on the **a-leg** before the bridge **reach the 200 OK the caller receives**:
+```
+(200 OK received by UAC)  Privacy: id
+                          P-Asserted-Identity: <sip:anonymous@anonymous.invalid>
+```
+This is exactly what phase-2 **S1 could NOT do under bypass_media** (the
+signal_bridge owned the response path). Full media hands the backward-200-OK
+path to mod_mmtel — **TIP/TIR (S1) is unblocked by the same mechanism.**
+(Caveat: FS emits both the original callee PAI and the injected one; a real
+impl strips/replaces via `sip_h_` removal — cosmetic, not a blocker.)
+
+### (c) re-INVITE via `uuid_*` — **TRUE and reliable**
+Full-media legs are media-owning sessions (not hibernating), so `uuid_media
+off/on <uuid>` emits a re-INVITE on the anchored leg reliably
+(`sofia_glue.c:1659 sending invite`), unlike S0's "fragile in hibernate".
+(`-ERR Operation failed` only occurs if fired mid-transfer/teardown — a timing
+artifact, not a capability limit.)
+
+### Bottom line — which anchor mechanism the plan should adopt
+**Adopt a full-media anchor; do NOT hand-roll a two-leg B2BUA.** The fix is a
+**modest, localized change**, not a re-architecture:
+1. In `mm_services_route`, for anchor-eligible subscribers set
+   `bypass_media=false` + `proxy_media=false` (full media) instead of
+   `bypass_media=true`. Non-anchor subs keep bypass (media stays off-box).
+   Keep the existing `switch_ivr_multi_threaded_bridge` — under full media it is
+   an active audio_bridge, which is all S0b needs.
+2. isc sofia profile: `inbound-bypass-media=false` (so the inbound leg can be
+   full media) + `fire-transfer-events=true` (so REFER surfaces as
+   `sofia::transferor`). Add `disable-transfer=true` only for the ECT task when
+   the AS wants to intercept rather than let FS auto-transfer.
+3. CCR-Terminate: the leg no longer hibernates, so hangup detection can stay on
+   the existing `CHANNEL_HANGUP_COMPLETE` event bind (unchanged), but a normal
+   in-bridge BYE now advances the leg to `CS_HANGUP` cleanly (better than the
+   bypass signal_bridge, which was the phase-1 Task 13 pain).
+
+Milestones 2–5 (SRVCC/TIP-TIR/ECT) are therefore **viable on the existing
+architecture with media anchored only for anchor-eligible subscribers** — no
+custom B2BUA leg model required. Trade-off: full media means FS transcodes/
+relays RTP for anchored calls (CPU + it must be in the media path), so anchoring
+should be gated to subscribers that actually need mid-dialog control (SRVCC/ECT/
+TIR-eligible), leaving the bulk of traffic on bypass. This **supersedes the S0
+"architecture invalidated" conclusion**: S0 was invalidated only for
+*proxy_media*; *full media* restores signaling ownership.
+
