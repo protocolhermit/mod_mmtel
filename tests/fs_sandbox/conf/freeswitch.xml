@@ -161,6 +161,9 @@
           <rule direction="called" match="^\+\d+$" category="international"/>
         </plan>
       </number-analysis>
+      <conference mode="local" factory-uri-match="^(sip:)?conf-factory@">
+        <param name="room-prefix" value="mmtel-adhoc-"/>
+      </conference>
     </configuration>
   </section>
   <section name="dialplan" description="Dialplan">

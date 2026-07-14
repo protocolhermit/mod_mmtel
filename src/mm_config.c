@@ -52,6 +52,9 @@ static void parse_settings(switch_xml_t cfg, mm_settings_t *st)
 	st->redis_port = 6379; st->redis_timeout_ms = 100; st->redis_pool_size = 8;
 	switch_set_string(st->redis_prefix, "mmtel");
 	st->scscf_gateway[0] = '\0';
+	switch_set_string(st->conf_mode, "local");
+	switch_set_string(st->conf_room_prefix, "mmtel-adhoc-");
+	st->conf_factory_match[0] = '\0';
 
 	if ((settings = switch_xml_child(cfg, "settings"))) {
 		for (param = switch_xml_child(settings, "param"); param; param = param->next) {
@@ -69,6 +72,20 @@ static void parse_settings(switch_xml_t cfg, mm_settings_t *st)
 			else if (!strcasecmp(name, "redis-timeout-ms")) st->redis_timeout_ms = atoi(val);
 			else if (!strcasecmp(name, "redis-pool-size")) st->redis_pool_size = atoi(val);
 			else if (!strcasecmp(name, "redis-key-prefix")) switch_set_string(st->redis_prefix, val);
+		}
+	}
+
+	{
+		switch_xml_t conf = switch_xml_child(cfg, "conference"), p;
+		if (conf) {
+			const char *m = switch_xml_attr_soft(conf, "mode");
+			const char *f = switch_xml_attr_soft(conf, "factory-uri-match");
+			if (!zstr(m)) switch_set_string(st->conf_mode, m);
+			if (!zstr(f)) switch_set_string(st->conf_factory_match, f);
+			for (p = switch_xml_child(conf, "param"); p; p = p->next) {
+				if (!strcasecmp(switch_xml_attr_soft(p, "name"), "room-prefix"))
+					switch_set_string(st->conf_room_prefix, switch_xml_attr_soft(p, "value"));
+			}
 		}
 	}
 }

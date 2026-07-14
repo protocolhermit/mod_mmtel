@@ -315,6 +315,12 @@ scenario_degraded() {
 	stop_fs; stop_peer
 }
 
+scenario_conf_config() {
+	start_redis; start_fs
+	expect_api "mmtel status" "conference: mode=local .*room-prefix=mmtel-adhoc-" "conference config parsed"
+	stop_fs; stop_redis
+}
+
 scenario_supp_profile() {
 	gen_dnfile
 	start_redis; start_peer normal; start_fs
@@ -344,7 +350,7 @@ scenario_cw() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw"
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done
