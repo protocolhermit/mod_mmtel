@@ -42,26 +42,25 @@ static void set_up(int up)
 /* slot index or -1; on success *out holds a live connection */
 static int acquire(redisContext **out)
 {
-	int i;
+	int i, tried_connect = 0;
 	switch_mutex_lock(R.mutex);
 	for (i = 0; i < R.pool_size; i++) {
-		if (!R.in_use[i]) {
-			R.in_use[i] = 1;
-			switch_mutex_unlock(R.mutex);
-			if (!R.conns[i]) R.conns[i] = rconnect();
-			if (!R.conns[i]) {
-				switch_mutex_lock(R.mutex);
-				R.in_use[i] = 0;
-				switch_mutex_unlock(R.mutex);
-				set_up(0);
-				return -1;
-			}
+		if (R.in_use[i]) continue;
+		R.in_use[i] = 1;
+		switch_mutex_unlock(R.mutex);
+		if (!R.conns[i]) { tried_connect = 1; R.conns[i] = rconnect(); }
+		if (R.conns[i]) {
 			*out = R.conns[i];
 			return i;
 		}
+		/* this slot's connect failed; free it and try the next free slot */
+		switch_mutex_lock(R.mutex);
+		R.in_use[i] = 0;
 	}
 	switch_mutex_unlock(R.mutex);
-	return -1;                     /* pool exhausted: treat as down for this op */
+	/* only a real connect failure means down; all-busy just means this op skips the cache */
+	if (tried_connect) set_up(0);
+	return -1;
 }
 
 static void release(int slot, int broken)

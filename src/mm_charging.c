@@ -39,14 +39,16 @@ static void mm_quota_fire(switch_scheduler_task_t *task)
 		const char *policy = switch_channel_get_variable(channel, "mmtel_on_ocs_failure");
 		int seq = zstr(seq_s) ? 1 : atoi(seq_s);
 		int granted = 0, deny = 0;
+		long used = used_seconds(channel);   /* consumed in this interval, before advancing the window */
 		char *out;
 
 		switch_channel_set_variable_printf(channel, "mmtel_cc_seq", "%d", seq + 1);
+		switch_channel_set_variable_printf(channel, "mmtel_used_baseline", "%ld", now);  /* next interval starts now */
 		SWITCH_STANDARD_STREAM(stream);
 		switch_snprintf(args, sizeof(args),
 			"request app=Ro command=CCR avp:diameter_session_id=%s avp:cc_request_type=2 "
 			"avp:cc_request_number=%d avp:cc_requested_time=30 avp:cc_used_time=%ld avp:mmtel_caller_e164=%s",
-			switch_str_nil(sid), seq, used_seconds(channel), switch_str_nil(caller));
+			switch_str_nil(sid), seq, used, switch_str_nil(caller));
 		switch_api_execute("diameter", args, NULL, &stream);
 		out = (char *)stream.data;
 		if (out && strstr(out, "+OK OK")) {
@@ -84,11 +86,15 @@ static void mm_quota_arm(const char *uuid, int seconds)
 							  "mmtel_quota", uuid, 0, strdup(uuid), SSHF_FREE_ARG);
 }
 
+/* Used-Service-Unit is reported per-interval (RFC 4006): the CC-Time consumed since the
+ * last report, not cumulative since answer. mmtel_used_baseline holds the start of the
+ * current reporting window (answer time initially, advanced after each CCR-Update). */
 static long used_seconds(switch_channel_t *channel)
 {
-	const char *e = switch_channel_get_variable(channel, "mmtel_answer_epoch");
-	long ans = zstr(e) ? 0 : atol(e);
-	return ans ? (long)switch_epoch_time_now(NULL) - ans : 0;
+	const char *b = switch_channel_get_variable(channel, "mmtel_used_baseline");
+	if (zstr(b)) b = switch_channel_get_variable(channel, "mmtel_answer_epoch");
+	long base = zstr(b) ? 0 : atol(b);
+	return base ? (long)switch_epoch_time_now(NULL) - base : 0;
 }
 
 /* CCR-T via the diameter API command; all values as avp: overrides so no channel/session is
@@ -139,9 +145,11 @@ void mm_charging_on_hangup(switch_event_t *event)
 	const char *uuid = switch_event_get_header(event, "Unique-ID");
 	const char *started = switch_event_get_header(event, "variable_mmtel_charging_started");
 	const char *sent = switch_event_get_header(event, "variable_mmtel_ccr_t_sent");
-	const char *epoch = switch_event_get_header(event, "variable_mmtel_answer_epoch");
-	long ans = zstr(epoch) ? 0 : atol(epoch);
-	long used = ans > 0 ? (long)switch_epoch_time_now(NULL) - ans : 0;
+	const char *base = switch_event_get_header(event, "variable_mmtel_used_baseline");
+	long b, used;
+	if (zstr(base)) base = switch_event_get_header(event, "variable_mmtel_answer_epoch");
+	b = zstr(base) ? 0 : atol(base);
+	used = b > 0 ? (long)switch_epoch_time_now(NULL) - b : 0;   /* final interval only, not cumulative */
 
 	if (!uuid || !switch_true(started) || switch_true(sent)) return;
 	send_ccr_terminate(uuid,

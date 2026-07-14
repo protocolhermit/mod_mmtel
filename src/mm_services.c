@@ -148,8 +148,11 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 
 		if (switch_ivr_originate(session, &peer, &cause, dialstr, (uint32_t)timeout,
 								 NULL, NULL, NULL, NULL, NULL, SOF_NONE, NULL, NULL) == SWITCH_STATUS_SUCCESS && peer) {
-			switch_channel_set_variable_printf(channel, "mmtel_answer_epoch", "%ld",
-											   (long)switch_epoch_time_now(NULL));
+			{
+				long ans = (long)switch_epoch_time_now(NULL);
+				switch_channel_set_variable_printf(channel, "mmtel_answer_epoch", "%ld", ans);
+				switch_channel_set_variable_printf(channel, "mmtel_used_baseline", "%ld", ans);
+			}
 			switch_ivr_multi_threaded_bridge(session, peer, NULL, NULL, NULL);
 			switch_core_session_rwunlock(peer);
 			/* A bypass-media signal bridge returns at through-connect, not at hangup, and the
