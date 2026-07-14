@@ -277,7 +277,45 @@ scenario_ocs_cutoff() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff"
+scenario_reload_live() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
+	run_uac "+911140445001" "+911140445007" 12000 term &
+	local UACPID=$!
+	sleep 4                                        # call is up, mid-bridge
+	cp "$F" "$F.bak"
+	sed -i 's|category="helpline"|category="hotline"|' "$F"
+	api "reloadxml" >/dev/null
+	expect_api "mmtel reload" "\+OK reloaded" "reload succeeds under live traffic"
+	expect_api "mmtel analyze 11611 called call-source=csDelhi" "category=hotline" "new rules active immediately for next call"
+	wait $UACPID
+	expect_rc $? "in-flight call survived reload and completed"
+	# hupall forces genuine CHANNEL_HANGUP_COMPLETE -> CCR-T (sipp BYE does not tear down the loopback bridge)
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2
+	expect_peer "Ro CCR type=3" "in-flight call charged normally (CCR-T after reload)"
+	mv "$F.bak" "$F"; api "reloadxml" >/dev/null; api "mmtel reload" >/dev/null
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_degraded() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# spec scenario 11: redis dies mid-run; calls still complete with a UDR each
+	stop_redis
+	run_uac "+911140445001" "+911140445007" 2000 term
+	expect_rc $? "call completes with redis down"
+	run_uac "+911140445001" "+911140445007" 2000 term
+	expect_peer_count "Sh UDR impu=sip:\+911140445001@ims.test" 2 "redis down -> per-call UDRs (no cache)"
+	# on-hss-failure=reject releases the call when the HSS fetch fails
+	stop_peer; start_peer hss_silent
+	call 9106 8
+	expect_log "mmtel: Sh fetch failed for sip:\+911140445002@ims.test" "hss failure detected"
+	expect_log "NORMAL_TEMPORARY_FAILURE" "reject policy releases the call"
+	stop_fs; stop_peer
+}
+
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

@@ -240,6 +240,14 @@
           <action application="mmtel_inbound" data="direction=orig"/>
         </condition>
       </extension>
+      <extension name="dry_hss_reject">
+        <condition field="destination_number" expression="^9106$">
+          <action application="set" data="mmtel_on_hss_failure=reject"/>
+          <action application="set" data="mmtel_pai=sip:+911140445001@ims.test"/>
+          <action application="set" data="mmtel_req_uri=sip:+911140445002@ims.test"/>
+          <action application="mmtel_inbound" data="direction=term"/>
+        </condition>
+      </extension>
     </context>
   </section>
 </document>
