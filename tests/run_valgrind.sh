@@ -33,6 +33,10 @@ printf 'SEQUENTIAL\n+911140445001;+911140445007;4000;term\n' > /tmp/mm_fs/uac.cs
 sipp 127.0.0.1:5080 -sf "$DIR/sipp/uac_call.xml" -inf /tmp/mm_fs/uac.csv \
 	-m 1 -l 1 -timeout 120s -p 5061 >/dev/null 2>&1
 sleep 4
+# Unload mod_mmtel cleanly first so mod_mmtel_shutdown -> mm_redis_shutdown (redisFree) frees
+# the pooled hiredis connection buffers; otherwise a plain "shutdown now" force-kills FS before
+# module shutdown and those fixed connection sds buffers show as leaked under our own frames.
+$FS_CLI -x "unload mod_mmtel"; sleep 2
 $FS_CLI -x "fsctl shutdown now"
 wait $FS
 kill "$PEER" 2>/dev/null; sleep 2; kill -9 "$PEER" 2>/dev/null; wait "$PEER" 2>/dev/null || true
@@ -41,8 +45,8 @@ kill "$REDIS" 2>/dev/null
 OFFENDING=$(awk '
 /are (definitely|indirectly) lost/ { inrec = 1; rec = $0; next }
 inrec && /(at|by) 0x/ { rec = rec "\n" $0; next }
-inrec { if (rec !~ /fd_dict_new|os0dup_int|gnutls|hiredis/ && rec ~ /mm_config|mm_redis|mm_analysis|mm_profile|mm_services|mm_charging|mod_mmtel/) print rec "\n"; inrec = 0; rec = "" }
-END { if (inrec && rec !~ /fd_dict_new|os0dup_int|gnutls|hiredis/ && rec ~ /mm_config|mm_redis|mm_analysis|mm_profile|mm_services|mm_charging|mod_mmtel/) print rec }
+inrec { if (rec !~ /fd_dict_new|os0dup_int|gnutls/ && rec ~ /mm_config|mm_redis|mm_analysis|mm_profile|mm_services|mm_charging|mod_mmtel/) print rec "\n"; inrec = 0; rec = "" }
+END { if (inrec && rec !~ /fd_dict_new|os0dup_int|gnutls/ && rec ~ /mm_config|mm_redis|mm_analysis|mm_profile|mm_services|mm_charging|mod_mmtel/) print rec }
 ' "$VLOG")
 if [ -n "$OFFENDING" ]; then
 	echo "FAIL: leaks traced to mod_mmtel frames — see $VLOG"
