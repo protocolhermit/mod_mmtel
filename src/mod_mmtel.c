@@ -136,7 +136,7 @@ SWITCH_STANDARD_API(mmtel_api_function)
 	int argc;
 
 	if (zstr(cmd)) {
-		stream->write_function(stream, "-ERR usage: mmtel status|reload|flush_cache|analyze\n");
+		stream->write_function(stream, "-ERR usage: mmtel status|reload|flush_cache|analyze|mwi\n");
 		return SWITCH_STATUS_SUCCESS;
 	}
 	mydata = strdup(cmd);
@@ -206,6 +206,19 @@ SWITCH_STANDARD_API(mmtel_api_function)
 		} else {
 			stream->write_function(stream, "-ERR reload failed (%s), kept previous config\n", err);
 		}
+	} else if (!strcasecmp(argv[0], "mwi")) {
+		const char *impu = argv[1], *waiting = NULL, *vnew = NULL, *vold = NULL, *acct = NULL;
+		int i;
+		for (i = 2; i < argc; i++) {
+			if (!strncasecmp(argv[i], "messages-waiting=", 17)) waiting = argv[i] + 17;
+			else if (!strncasecmp(argv[i], "voice-new=", 10)) vnew = argv[i] + 10;
+			else if (!strncasecmp(argv[i], "voice-old=", 10)) vold = argv[i] + 10;
+			else if (!strncasecmp(argv[i], "account=", 8)) acct = argv[i] + 8;
+		}
+		if (mm_supp_mwi(impu, waiting, vnew, vold, acct) == SWITCH_STATUS_SUCCESS)
+			stream->write_function(stream, "+OK mwi %s\n", switch_str_nil(impu));
+		else
+			stream->write_function(stream, "-ERR mwi failed (need impu)\n");
 	} else {
 		stream->write_function(stream, "-ERR unknown subcommand\n");
 	}
@@ -264,7 +277,7 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load)
 				   "Run the MMTel service pipeline on an ISC leg",
 				   mmtel_inbound_function, "direction=orig|term", SAF_SUPPORT_NOMEDIA);
 	SWITCH_ADD_API(api_interface, "mmtel", "MMTel AS API", mmtel_api_function,
-				   "status|reload|flush_cache [impu]|analyze <number> [calling|called] [call-source=<cs>] [pani=<hdr>]");
+				   "status|reload|flush_cache [impu]|analyze <number> [calling|called] [call-source=<cs>] [pani=<hdr>]|mwi <impu> messages-waiting=yes|no [voice-new=N voice-old=N account=<uri>]");
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_charging_on_hangup, NULL);
 	switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE, "mmtel: module loaded\n");
 	return SWITCH_STATUS_SUCCESS;

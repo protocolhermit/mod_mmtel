@@ -12,4 +12,11 @@ int mm_supp_is_conf(mm_cfg_gen_t *gen, const char *req_uri);
 switch_status_t mm_supp_conf_route(switch_core_session_t *session, mm_cfg_gen_t *gen,
 								   const char *callee_raw);
 
+/* MWI (TS 24.606): fire a MESSAGE_WAITING event -> mod_sofia emits the out-of-dialog NOTIFY
+ * (application/simple-message-summary) toward the served-user IMPU. Returns FALSE if impu is
+ * empty. waiting is "yes"/"no" (switch_true parsed); vnew/vold default "0"; account defaults
+ * to impu. */
+switch_status_t mm_supp_mwi(const char *impu, const char *waiting, const char *vnew,
+							const char *vold, const char *account);
+
 #endif

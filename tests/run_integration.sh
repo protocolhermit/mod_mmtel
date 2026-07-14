@@ -323,6 +323,14 @@ scenario_conf_config() {
 	stop_fs; stop_redis
 }
 
+scenario_mwi() {
+	start_redis; start_fs
+	expect_api "mmtel mwi sip:+911140445001@ims.test messages-waiting=yes voice-new=2 voice-old=0" "\+OK mwi" "mwi command accepted"
+	expect_log "MM_MWI impu=sip:\+911140445001@ims.test waiting=yes new=2" "MWI event fired"
+	expect_api "mmtel mwi" "\-ERR mwi failed" "mwi without impu rejected"
+	stop_fs; stop_redis
+}
+
 scenario_conf() {
 	gen_dnfile
 	start_redis; start_peer normal; start_fs
@@ -371,7 +379,7 @@ scenario_cw() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf"
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

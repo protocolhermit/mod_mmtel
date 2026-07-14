@@ -42,3 +42,24 @@ switch_status_t mm_supp_conf_route(switch_core_session_t *session, mm_cfg_gen_t 
 	switch_channel_hangup(channel, SWITCH_CAUSE_FACILITY_NOT_IMPLEMENTED);
 	return SWITCH_STATUS_FALSE;
 }
+
+switch_status_t mm_supp_mwi(const char *impu, const char *waiting, const char *vnew,
+							const char *vold, const char *account)
+{
+	switch_event_t *event;
+	int on = waiting && switch_true(waiting);
+
+	if (zstr(impu)) return SWITCH_STATUS_FALSE;
+	if (switch_event_create(&event, SWITCH_EVENT_MESSAGE_WAITING) != SWITCH_STATUS_SUCCESS)
+		return SWITCH_STATUS_FALSE;
+	switch_event_add_header_string(event, SWITCH_STACK_BOTTOM, "MWI-Messages-Waiting", on ? "yes" : "no");
+	switch_event_add_header(event, SWITCH_STACK_BOTTOM, "MWI-Voice-Message", "%s/%s (0/0)",
+							zstr(vnew) ? "0" : vnew, zstr(vold) ? "0" : vold);
+	switch_event_add_header_string(event, SWITCH_STACK_BOTTOM, "MWI-Message-Account",
+								   zstr(account) ? impu : account);
+	switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE,
+					  "MM_MWI impu=%s waiting=%s new=%s old=%s\n", impu, on ? "yes" : "no",
+					  zstr(vnew) ? "0" : vnew, zstr(vold) ? "0" : vold);
+	switch_event_fire(&event);
+	return SWITCH_STATUS_SUCCESS;
+}
