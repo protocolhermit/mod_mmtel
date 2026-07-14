@@ -26,6 +26,18 @@ switch_status_t mm_supp_conf_route(switch_core_session_t *session, mm_cfg_gen_t 
 	if (!strncasecmp(p, "sip:", 4)) p += 4;
 	at = strchr(p, '@');
 	switch_snprintf(user, sizeof(user), "%.*s", at ? (int)(at - p) : (int)strlen(p), p);
+	/* Sanitize the factory user-part before it reaches the conference app arg: a loose
+	 * factory-uri-match plus a crafted URI could otherwise inject app-arg separators
+	 * (@, whitespace) and mis-target the room/profile. Keep only [A-Za-z0-9._-]. */
+	{
+		char *q;
+		for (q = user; *q; q++) {
+			char c = *q;
+			if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+				  (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'))
+				*q = '_';
+		}
+	}
 	switch_snprintf(room, sizeof(room), "%s%s", gen->st.conf_room_prefix, user);
 
 	switch_channel_set_variable(channel, "bypass_media", "false");   /* CONF anchors media */
