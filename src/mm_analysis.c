@@ -163,12 +163,17 @@ static switch_status_t build_dnsets(mm_analysis_t *an, switch_xml_t sets_xml,
 			if (rs && re_ && dnset_add(s, an->pool, "range", rs, re_, errbuf, errlen) != SWITCH_STATUS_SUCCESS) return SWITCH_STATUS_FALSE;
 			if (file) {
 				FILE *f = fopen(file, "r");
-				char line[64];
+				char line[256];
 				if (!f) {
 					switch_snprintf(errbuf, errlen, "cannot open dn file %s", file);
 					return SWITCH_STATUS_FALSE;
 				}
 				while (fgets(line, sizeof(line), f)) {
+					/* skip over-long lines (truncated DN would be a wrong exact-match key) */
+					if (strlen(line) == sizeof(line) - 1 && !strchr(line, '\n')) {
+						int c; while ((c = fgetc(f)) != EOF && c != '\n') ; /* drain remainder */
+						continue;
+					}
 					char *nl = strpbrk(line, "\r\n");
 					if (nl) *nl = '\0';
 					if (line[0]) {

@@ -101,6 +101,7 @@ switch_status_t mm_profile_get(switch_core_session_t *session, mm_cfg_gen_t *gen
 							  "mmtel: profile cache hit %s\n", impu);
 			return SWITCH_STATUS_SUCCESS;
 		}
+		mm_redis_del(key);   /* evict corrupt/malformed cached XML so next call goes to Sh */
 	}
 	switch_channel_set_variable(channel, "mmtel_impu", impu);
 	switch_core_session_execute_application(session, "diameter_request", "app=Sh command=UDR");

@@ -23,6 +23,10 @@ static void mm_quota_fire(switch_scheduler_task_t *task)
 		switch_core_session_rwunlock(session);
 		return;
 	}
+	if (switch_true(switch_channel_get_variable(channel, "mmtel_ccr_t_sent"))) {
+		switch_core_session_rwunlock(session);   /* CCR-T already sent; no CCR-U after terminate */
+		return;
+	}
 
 	exp_s = switch_channel_get_variable(channel, "mmtel_quota_expiry");
 	expiry = zstr(exp_s) ? 0 : atol(exp_s);

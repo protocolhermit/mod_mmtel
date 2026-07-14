@@ -9,7 +9,15 @@ int mm_services_caller_anonymous(switch_channel_t *channel)
 	const char *cid = switch_channel_get_variable(channel, "caller_id_number");
 	const char *pai = switch_channel_get_variable(channel, "mmtel_pai");
 
-	if (!zstr(privacy) && switch_stristr("id", privacy)) return 1;
+	/* RFC 3323 Privacy tokens indicating the caller wants identity withheld */
+	if (!zstr(privacy)) {
+		char pbuf[256];
+		char *tok, *save = NULL;
+		switch_snprintf(pbuf, sizeof(pbuf), "%s", privacy);
+		for (tok = strtok_r(pbuf, "; \t", &save); tok; tok = strtok_r(NULL, "; \t", &save)) {
+			if (!strcasecmp(tok, "id") || !strcasecmp(tok, "header") || !strcasecmp(tok, "user")) return 1;
+		}
+	}
 	if (!zstr(from) && switch_stristr("anonymous", from)) return 1;
 	if (!zstr(cid) && switch_stristr("anonymous", cid)) return 1;
 	if (!zstr(pai) && switch_stristr("anonymous", pai)) return 1;
