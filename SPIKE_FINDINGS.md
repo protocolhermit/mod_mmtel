@@ -33,10 +33,27 @@ future sub-project that picks TIP/TIR back up.
 
 ## S2 — ECT REFER interception
 
-Not yet run. NOTE the S1 lesson: mid-dialog/response interception fights the
-bypass-media signal-bridge. If S2 shows the transferor's REFER cannot be
-caught by a module event bind (or driven via `uuid_*`) on a signal-bridged
-leg, ECT is deferred the same way — do not ship a partial transfer.
+**Result: ECT DEFERRED to the B2BUA sub-project (with TIP/TIR).**
+
+mod_sofia does raise transfer custom events (`sofia::transferor`,
+`sofia::transferee`, `sofia::intercepted`) — REFER interception is not
+categorically impossible. But the probe could not be validated: a blind-REFER
+sipp UAC (`tests/sipp/uac_refer_blind.xml`, kept for the future) established no
+call through the sandbox harness (`MM_PIPE=0`, while the identical harness works
+with `uac_call.xml`) — an unresolved harness/sipp interaction, not an ECT result.
+No REFER surfaced to the probe's module event binds in either run.
+
+Decision (user-approved): defer ECT rather than build it blind. Rationale:
+(1) S1 established that this `bypass_media` signal-bridge architecture cannot own
+the mid-dialog/response SIP path via channel vars or module event binds — the
+core requirement for ECT; (2) ECT (blind + attended, preserving the charging
+session and History-Info per TS 24.629) is B2BUA-grade and belongs with the
+SCC-AS/MRFP sub-project where mod_mmtel is a full B2BUA — the same home as the
+deferred TIP/TIR. The plan's Tasks 10-11 are dropped from this sub-project.
+
+Follow-up for that sub-project: root-cause the REFER harness establishment
+first, then evaluate `sofia::transferor` interception + `uuid_*` transfer driving
+on a non-signal-bridge (held-leg B2BUA) leg.
 
 ## S3 — AoC tariff AVP exposure
 
