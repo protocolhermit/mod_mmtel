@@ -397,7 +397,16 @@ scenario_cw() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc"
+scenario_anchor_profile() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# +911140445020 provisioned SRVCC-eligible + TIR + ECT in the peer fixture
+	run_uac "+911140445020" "+911140445005" 1500 term
+	expect_log "MM_PIPE .*srvcc=1 tir=1 tip=0 ect=1" "profile flags parsed for anchor-eligible subscriber"
+	stop_fs; stop_peer; stop_redis
+}
+
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc anchor_profile"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

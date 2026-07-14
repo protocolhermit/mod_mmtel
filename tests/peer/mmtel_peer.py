@@ -65,6 +65,13 @@ PROFILES = {
         '<communication-diversion active="true">'
         '<rule id="cfb"><conditions><busy/></conditions><target>sip:+911140445051@ims.test</target></rule>'
         '</communication-diversion>'),
+    "sip:+911140445020@ims.test": simservs(
+        "csDelhi",
+        '<srvcc active="true"/>'
+        '<terminating-identity-presentation-restriction active="true">'
+        '<default-behaviour>presentation-restricted</default-behaviour>'
+        '</terminating-identity-presentation-restriction>'
+        '<explicit-communication-transfer active="true"/>'),
 }
 
 

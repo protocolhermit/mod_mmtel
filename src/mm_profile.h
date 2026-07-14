@@ -23,6 +23,10 @@ typedef struct mmtel_session_profile {
 	int out_bar_active; mm_bar_rule_t out_bar[MM_BAR_MAX]; int out_bar_count;
 	int cw_active;                      /* TS 24.615 communication waiting */
 	int aoc_active; char aoc_type[16];  /* TS 24.647 advice of charge; type: aoc-s|aoc-d|aoc-e|all */
+	int srvcc_eligible;   /* TS 23.237: anchor for SRVCC handover */
+	int tir_active;       /* TS 24.608: restrict connected identity on the 200 OK */
+	int tip_subscribed;   /* TS 24.608: caller subscribed to see connected identity */
+	int ect_allowed;      /* TS 24.629: transferor may invoke ECT */
 } mmtel_session_profile_t;
 
 void mm_profile_canonicalize_impu(const char *in, char *out, size_t outlen);

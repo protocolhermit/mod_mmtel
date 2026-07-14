@@ -87,6 +87,14 @@ switch_status_t mm_profile_parse(const char *xml_str, mmtel_session_profile_t *o
 		out->aoc_active = 1;
 		switch_set_string(out->aoc_type, (t && !zstr(t->txt)) ? t->txt : "all");
 	}
+	if ((node = switch_xml_child(root, "srvcc")) &&
+		switch_true(switch_xml_attr_soft(node, "active"))) out->srvcc_eligible = 1;
+	if ((node = switch_xml_child(root, "terminating-identity-presentation-restriction")) &&
+		switch_true(switch_xml_attr_soft(node, "active"))) out->tir_active = 1;
+	if ((node = switch_xml_child(root, "terminating-identity-presentation")) &&
+		switch_true(switch_xml_attr_soft(node, "active"))) out->tip_subscribed = 1;
+	if ((node = switch_xml_child(root, "explicit-communication-transfer")) &&
+		switch_true(switch_xml_attr_soft(node, "active"))) out->ect_allowed = 1;
 	switch_xml_free(root);
 	return SWITCH_STATUS_SUCCESS;
 }

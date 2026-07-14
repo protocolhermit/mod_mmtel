@@ -20,6 +20,9 @@ typedef struct mm_settings {
 	char conf_mode[16];            /* CONF (TS 24.605): local | mrfp */
 	char conf_factory_match[128];  /* PCRE matched against the Request-URI */
 	char conf_room_prefix[64];
+	char stn_sr[128];              /* SRVCC: Request-URI the MSC targets */
+	char node_id[64];              /* identity for the Redis anchor owner-pointer */
+	char anchor_media_mode[16];    /* "proxy" (this sub-project) | "full" (future) */
 } mm_settings_t;
 
 typedef struct mm_cfg_gen {
