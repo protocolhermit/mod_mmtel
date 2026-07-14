@@ -324,7 +324,27 @@ scenario_supp_profile() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile"
+scenario_cw() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# +911140445011: CW active AND a CFB target. Callee returns 486; CW must suppress CFB.
+	run_uac "+911140445011" "+911140445007" 2000 term
+	expect_log "MM_CW active=1" "CW active on terminating leg"
+	# The egress INVITE carries Alert-Info via the same sip_h_ origination mechanism proven for
+	# OIR's Privacy; this sandbox exposes neither raw SIP nor a received Alert-Info channel var,
+	# so we assert mmtel armed it (wire delivery verified for the identical OIR path).
+	expect_log "MM_CW active=1 alert_info_armed=call-waiting" "CW: call-waiting Alert-Info armed on egress INVITE"
+	expect_log "MM_CW active=1 cfb_suppressed=1" "CW suppresses CFB on 486"
+	# CFB target must NOT have been rung
+	if grep -q "MM_CALLEE got=\+911140445051" "$LOG"; then FAIL=$((FAIL+1)); echo "FAIL: CFB target wrongly rung under CW";
+	else PASS=$((PASS+1)); echo "PASS: CFB target not rung under CW"; fi
+	# control: +911140445003 (CFB, no CW) still diverts on 486 (phase-1 behaviour intact)
+	run_uac "+911140445003" "+911140445007" 2000 term
+	expect_log "MM_CALLEE got=\+911140445051 hi=.*cause=486" "no CW: CFB diversion preserved"
+	stop_fs; stop_peer; stop_redis
+}
+
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

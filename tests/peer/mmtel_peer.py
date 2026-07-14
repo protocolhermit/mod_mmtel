@@ -58,6 +58,12 @@ PROFILES = {
         "csDelhi",
         '<communication-waiting active="true"/>'
         '<advice-of-charge active="true"><type>all</type></advice-of-charge>'),
+    "sip:+911140445011@ims.test": simservs(
+        "csDelhi",
+        '<communication-waiting active="true"/>'
+        '<communication-diversion active="true">'
+        '<rule id="cfb"><conditions><busy/></conditions><target>sip:+911140445051@ims.test</target></rule>'
+        '</communication-diversion>'),
 }
 
 

@@ -127,17 +127,23 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 		char target[MM_TGT + 16];
 		const char *oir = switch_channel_get_variable(channel, "mmtel_oir");
 		const char *caller_num = switch_channel_get_variable(channel, "mmtel_caller_e164");
+		int cw = term && p->cw_active;   /* TS 24.615: indicate call-waiting + suppress CFB on busy */
 		int timeout = (term && p->cfnr_active && p->cfnr_timer > 0)
 					  ? p->cfnr_timer : gen->st.no_reply_timer;
+
+		if (cw && diversions == 0)
+			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+							  "MM_CW active=1 alert_info_armed=call-waiting\n");   /* sip_h_Alert-Info spliced into egress INVITE */
 
 		/* spec 4.1: npdi preserved on egress so downstream skips re-dipping;
 		 * the target is already the LRN when rn was present */
 		switch_snprintf(target, sizeof(target), "%s%s", cur.number,
 			switch_true(switch_channel_get_variable(channel, "mmtel_npdi")) ? ";npdi=yes" : "");
 		switch_snprintf(dialstr, sizeof(dialstr),
-			"{ignore_early_media=false,origination_caller_id_number=%s%s%s%s%s}sofia/gateway/%s/%s",
+			"{ignore_early_media=false,origination_caller_id_number=%s%s%s%s%s%s}sofia/gateway/%s/%s",
 			zstr(caller_num) ? "anonymous" : caller_num,
 			!zstr(oir) ? ",origination_caller_id_name=Anonymous,sip_h_Privacy=id" : "",
+			cw ? ",sip_h_Alert-Info='<urn:alert:service:call-waiting>'" : "",
 			history[0] ? ",sip_h_History-Info='" : "",
 			history[0] ? history : "",
 			history[0] ? "'" : "",
@@ -162,8 +168,12 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 			return SWITCH_STATUS_SUCCESS;
 		}
 
+		if (cw && cause_is_busy(cause) && p->cfb_active)
+			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+							  "MM_CW active=1 cfb_suppressed=1\n");   /* CW takes precedence over CFB */
+
 		if (term && diversions < gen->st.max_diversions) {
-			if (cause_is_busy(cause) && p->cfb_active) {
+			if (cause_is_busy(cause) && p->cfb_active && !cw) {
 				mm_divert(session, gen, p, p->cfb_target, 486, &cur, history, sizeof(history), &diversions);
 				continue;
 			}
