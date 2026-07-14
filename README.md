@@ -54,3 +54,28 @@ originate loop via the `scscf-gateway` -> Ro CCR-I/U/T charging.
 
 The Diameter test peer reuses mod_diameter's Python venv
 (`../mod_diameter/tests/peer/setup_venv.sh` to create it).
+
+The integration suite drives an on-box SIP loopback (sipp → isc profile → `scscf`
+gateway → term profile → callee). A UAC `BYE` does not propagate across the on-box
+gateway hop, so the charging scenarios end calls with `hupall` (a genuine hangup that
+fires `CHANNEL_HANGUP_COMPLETE`). This is a sandbox-loopback artifact, not a product
+teardown path: `mm_services_route` sets `hangup_after_bridge=true`, so a real caller
+`BYE` on the access leg releases the call normally. Add a two-party (non-loopback)
+integration test to cover BYE-driven teardown end to end.
+
+## Operational notes / known limitations
+
+- **`on-ocs-failure=continue` is fail-open by design.** When a CCR-Initial cannot be
+  confirmed and the policy is `continue`, the call proceeds *without* an active charging
+  session (`mmtel_charging_started` stays unset), so no CCR-Terminate is sent. If the OCS
+  actually opened a session for that CCR-I, it is left to the OCS's own timeout to reclaim
+  — an accepted operator tradeoff of the fail-open policy. Use `terminate` (default) to
+  release calls the OCS cannot authorize.
+- **`max-diversions` bounds CFB/CFNR only.** Unconditional forwarding (CFU) is applied once
+  before the diversion loop and is not counted against `max-diversions`; `max-diversions=0`
+  therefore still honors CFU.
+- **Ro charging assumes bypass-media signalling.** CCR-Terminate is driven by the
+  `CHANNEL_HANGUP_COMPLETE` event (the signal-bridge leg is torn down before an inline hook
+  could run); do not disable the event binding.
+- **Changing `redis-*` settings needs a module reload/restart** — `mmtel reload` swaps the
+  config generation but keeps the existing Redis connection pool.
