@@ -80,3 +80,79 @@ wire delivery via uuid_send_info is best-effort (this sandbox cannot observe
 in-dialog INFO on the wire). AoC-E is sent from the inline mm_charging_stop path
 (route-fail / quota-cutoff) only — on a normal network hangup the signal-bridge
 session is already destroyed, so AoC-E is best-effort there (documented).
+
+# Sub-project 3 (SCC-AS / B2BUA) spike findings
+
+## S0 — does `proxy_media` grant mid-dialog signaling ownership? (GATES EVERYTHING)
+
+**Result: PARTIAL / NEGATIVE for the gating requirement.**
+`proxy_media` puts FreeSWITCH back in the **media** path but NOT in the
+**mid-dialog signaling** path when the leg is joined with
+`switch_ivr_multi_threaded_bridge` (the phase-1 model). The gating hypothesis —
+that swapping `bypass_media=true` for `proxy_media=true` lets mod_mmtel observe a
+mid-dialog REFER on the event bus — is **FALSE** under the phase-1 bridge model.
+
+Verdict per the three S0 sub-questions:
+- **(a) REFER visibility on the event bus — FALSE.** No `sofia::transferor`
+  (nor any REFER activity) is dispatched. Proven both by the module marker
+  (`MM_SPIKE_S0 refer_seen=1` **never logged** across every run) and by an
+  independent `mod_event_socket` subscription to
+  `CUSTOM sofia::transferor sofia::transferee sofia::intercepted` — **zero
+  events** while the UAC blind-REFERs the anchored dialog. The in-dialog REFER
+  reaches FS on :5080 but nta silently drops it (no 202; the UAC retransmits the
+  REFER to timeout) because the anchored leg is parked in **`CS_HIBERNATE`
+  inside `signal_bridge`**, where `sofia_handle_sip_i_refer` is never reached.
+- **(b) re-INVITE via `uuid_*` — TRUE (but fragile in this state).** During a
+  live anchored call, `uuid_media off <uuid>` **did emit a re-INVITE** on the
+  anchored leg (`sofia_glue.c:1659 ... sending invite`). So FS *can* drive a
+  re-INVITE down a proxy_media leg via `uuid_*`. Caveat: with the leg in
+  `CS_HIBERNATE`/`signal_bridge`, the re-INVITE handshake is brittle — the test
+  UAC's non-answer left the leg `[CS_HIBERNATE] [MANDATORY_IE_MISSING]` and it
+  hung up. A real B2BUA (module owns both legs, no signal_bridge) would not hit
+  this.
+- **(c) phase-1 "app thread returns at through-connect, event bus drives the
+  rest" model still holds — TRUE, and that is exactly the problem.**
+  `switch_ivr_multi_threaded_bridge` returns at through-connect as before, and
+  the anchored leg goes `CS_EXECUTE -> CS_HIBERNATE` (`show channels` reports
+  `application=signal_bridge`, `state=CS_HIBERNATE`). `proxy_media` changes only
+  the media plane (`switch_core_media.c:8726 PROXY AUDIO RTP`, leg reaches
+  `CS_EXCHANGE_MEDIA`); the signaling plane is still owned by the hibernating
+  signal_bridge, so mid-dialog requests (REFER) are not surfaced to module
+  binds — the same root cause as phase-2 S1/S2 and phase-1 Task 13.
+
+**(d) sofia-profile setting required:** the isc profile carries
+`inbound-bypass-media=true`, which forces the *inbound* leg to bypass regardless
+of the channel var. The probe had to set the profile param to **`false`** for
+`proxy_media=true` on the channel to take effect at all. Even with that fixed,
+(a) stays FALSE — the profile param is necessary but not sufficient. The
+brief's guess of the REFER event name is **correct**: mod_sofia's REFER
+subclasses are `sofia::transferor`, `sofia::transferee`, `sofia::intercepted`,
+`sofia::replaced` (confirmed in the installed `mod_sofia.so`); the transferor's
+REFER would arrive as `CUSTOM / sofia::transferor` — but it is never raised for
+a hibernating signal_bridge leg.
+
+**Also cleared: the phase-2 `MM_PIPE=0` REFER-harness blocker was a sipp-scenario
+bug, not an FS behaviour.** The kept oracle `tests/sipp/uac_refer_blind.xml` has
+two defects: (1) an illegal `<recv optional="true">`-only element immediately
+before a `<pause>` (sipp aborts at scenario load), and (2) it relies on
+`[next_url]`, which resolves empty here, so ACK/REFER/BYE go out with an empty
+Request-URI and FS drops them. The probe scenario `uac_refer_spike.xml` fixed
+both (mandatory recvs; explicit in-dialog R-URI `sip:<callee>@127.0.0.1:5080`)
+and the call now establishes cleanly under proxy_media — confirming the earlier
+"no REFER surfaced" was NOT a harness artifact but the real signal_bridge
+behaviour above.
+
+**Architectural implication (ACTION REQUIRED):** the sub-project-3 hypothesis
+"keep the phase-1 `switch_ivr_multi_threaded_bridge` model, just swap
+bypass→proxy media, and drive transfers off the event bus" is **invalidated**.
+proxy_media alone does not give signaling ownership. To observe/intercept a
+mid-dialog REFER and drive ECT/SRVCC transfers, mod_mmtel must hold **both legs
+as a true B2BUA without a hibernating signal_bridge** — e.g. originate both legs
+and use `uuid_bridge`/manual media relay so the module owns each dialog's
+signaling, OR intercept REFER before the bridge. This matches the deferral
+already recorded for TIP/TIR (S1) and ECT (S2): those need full B2BUA response-
+path ownership, which the signal_bridge cannot provide. **The downstream S0-
+dependent design (event-bus-driven REFER interception on a proxy_media signal
+bridge) needs to be replaced with a real B2BUA leg model before SRVCC/ECT work
+proceeds — flag to the controller/human.**
+
