@@ -1,4 +1,5 @@
 #include "mm_supp.h"
+#include "mm_charging.h"
 
 int mm_supp_is_conf(mm_cfg_gen_t *gen, const char *req_uri)
 {
@@ -31,16 +32,24 @@ switch_status_t mm_supp_conf_route(switch_core_session_t *session, mm_cfg_gen_t 
 	switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
 					  "MM_CONF room=%s user=%s mode=%s\n", room, user, gen->st.conf_mode);
 
-	if (!strcasecmp(gen->st.conf_mode, "local")) {
-		switch_snprintf(app, sizeof(app), "%s@default", room);
-		switch_core_session_execute_application(session, "conference", app);
-		return SWITCH_STATUS_SUCCESS;
+	if (strcasecmp(gen->st.conf_mode, "local")) {
+		/* mode=mrfp: external MRFP routing lands here in the MRFP sub-project */
+		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_WARNING,
+						  "MM_CONF mode=mrfp not available yet\n");
+		switch_channel_hangup(channel, SWITCH_CAUSE_FACILITY_NOT_IMPLEMENTED);
+		return SWITCH_STATUS_FALSE;
 	}
-	/* mode=mrfp: external MRFP routing lands here in the MRFP sub-project */
-	switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_WARNING,
-					  "MM_CONF mode=mrfp not available yet\n");
-	switch_channel_hangup(channel, SWITCH_CAUSE_FACILITY_NOT_IMPLEMENTED);
-	return SWITCH_STATUS_FALSE;
+
+	/* Charge the conference leg like a normal call leg: CCR-Initial on join (reject on OCS
+	 * denial), CCR-Terminate on leave via the CHANNEL_HANGUP_COMPLETE handler. */
+	if (mm_charging_start(session, gen) != SWITCH_STATUS_SUCCESS) {
+		switch_channel_hangup(channel, SWITCH_CAUSE_CALL_REJECTED);
+		return SWITCH_STATUS_FALSE;
+	}
+
+	switch_snprintf(app, sizeof(app), "%s@default", room);
+	switch_core_session_execute_application(session, "conference", app);
+	return SWITCH_STATUS_SUCCESS;
 }
 
 switch_status_t mm_supp_mwi(const char *impu, const char *waiting, const char *vnew,

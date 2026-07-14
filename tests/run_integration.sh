@@ -359,10 +359,12 @@ scenario_conf() {
 	M=$($FS_CLI -x "conference mmtel-adhoc-conf-factory list count" 2>/dev/null)
 	if [ "${M:-0}" -ge 2 ]; then PASS=$((PASS+1)); echo "PASS: two participants in the room (count=$M)";
 	else FAIL=$((FAIL+1)); echo "FAIL: expected >=2 participants (count=$M)"; fi
+	expect_peer "Ro CCR type=1" "conference leg charged (CCR-Initial on join)"
 	# tear down: the conference swallows the UAC BYEs, so force-release legs and kill the UACs
 	pkill -9 -f "sipp " 2>/dev/null
 	$FS_CLI -x "conference mmtel-adhoc-conf-factory kick all" >/dev/null 2>&1
-	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 1
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2
+	expect_peer "Ro CCR type=3" "conference leg CCR-Terminate on leave"
 	stop_fs; stop_peer; stop_redis
 }
 

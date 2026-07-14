@@ -52,14 +52,6 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 	if (zstr(caller_raw)) caller_raw = "anonymous";
 	if (zstr(callee_raw)) callee_raw = "";
 
-	/* CONF (TS 24.605): a call to the conference-factory URI steps out of bypass and joins a
-	 * local mod_conference room, before any profile/analysis/charging for a normal call. */
-	if (!dry_run && mm_supp_is_conf(gen, callee_raw)) {
-		mm_supp_conf_route(session, gen, callee_raw);
-		mm_config_release(gen);
-		return;
-	}
-
 	/* served user: term -> Request-URI, orig -> P-Asserted-Identity */
 	{
 		char tmp[256];
@@ -124,6 +116,15 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 	}
 
 	if (dry_run) {
+		mm_config_release(gen);
+		return;
+	}
+
+	/* CONF (TS 24.605): a call to the conference-factory URI joins a local mod_conference room
+	 * instead of the normal route — dispatched here so barring/ACR still gate it and the leg is
+	 * charged like a normal call leg. */
+	if (mm_supp_is_conf(gen, callee_raw)) {
+		mm_supp_conf_route(session, gen, callee_raw);
 		mm_config_release(gen);
 		return;
 	}
