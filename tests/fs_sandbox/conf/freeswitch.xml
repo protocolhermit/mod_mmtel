@@ -11,6 +11,7 @@
         <load module="mod_dialplan_xml"/>
         <load module="mod_loopback"/>
         <load module="mod_sofia"/>
+        <load module="mod_conference"/>
         <load module="mod_diameter"/>
         <load module="mod_mmtel"/>
       </modules>
@@ -165,12 +166,27 @@
         <param name="room-prefix" value="mmtel-adhoc-"/>
       </conference>
     </configuration>
+    <configuration name="conference.conf" description="Conference">
+      <profiles>
+        <profile name="default">
+          <param name="rate" value="8000"/>
+          <param name="interval" value="20"/>
+          <param name="energy-level" value="100"/>
+          <param name="comfort-noise" value="true"/>
+        </profile>
+      </profiles>
+    </configuration>
   </section>
   <section name="dialplan" description="Dialplan">
     <context name="isc">
       <extension name="orig">
         <condition field="${sip_h_X-MMTel-Dir}" expression="^orig$">
           <action application="mmtel_inbound" data="direction=orig"/>
+        </condition>
+      </extension>
+      <extension name="term_conf">
+        <condition field="destination_number" expression="^conf-factory$">
+          <action application="mmtel_inbound" data="direction=term"/>
         </condition>
       </extension>
       <extension name="term">

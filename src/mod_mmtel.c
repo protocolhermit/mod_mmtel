@@ -5,6 +5,7 @@
 #include "mm_profile.h"
 #include "mm_services.h"
 #include "mm_charging.h"
+#include "mm_supp.h"
 
 SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load);
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown);
@@ -50,6 +51,14 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 	if (zstr(callee_raw)) callee_raw = switch_channel_get_variable(channel, "destination_number");
 	if (zstr(caller_raw)) caller_raw = "anonymous";
 	if (zstr(callee_raw)) callee_raw = "";
+
+	/* CONF (TS 24.605): a call to the conference-factory URI steps out of bypass and joins a
+	 * local mod_conference room, before any profile/analysis/charging for a normal call. */
+	if (!dry_run && mm_supp_is_conf(gen, callee_raw)) {
+		mm_supp_conf_route(session, gen, callee_raw);
+		mm_config_release(gen);
+		return;
+	}
 
 	/* served user: term -> Request-URI, orig -> P-Asserted-Identity */
 	{

@@ -20,11 +20,13 @@ start_fs()   { $FS_CLI -x "fsctl shutdown now" >/dev/null 2>&1; rm -rf /tmp/mm_f
 stop_fs()    { $FS_CLI -x "fsctl shutdown now" >/dev/null 2>&1; sleep 3; }
 call()       { $FS_CLI -x "originate loopback/$1/default &park()" >/dev/null 2>&1; sleep "${2:-2}"; $FS_CLI -x "hupall" >/dev/null 2>&1; sleep 1; }
 api()        { $FS_CLI -x "$1"; }
-run_uac() { # dest caller pause_ms dir [scenario]
+run_uac() { # dest caller pause_ms dir [scenario] [localport]
 	local scen="${5:-uac_call.xml}"
-	printf 'SEQUENTIAL\n%s;%s;%s;%s\n' "$1" "$2" "$3" "$4" > /tmp/mm_fs/uac.csv
-	sipp 127.0.0.1:5080 -sf "$DIR/sipp/$scen" -inf /tmp/mm_fs/uac.csv \
-		-m 1 -l 1 -timeout 60s -timeout_error -p 5061 -d "$3" >/dev/null 2>&1
+	local lp="${6:-5061}"
+	local csv="/tmp/mm_fs/uac_${lp}.csv"
+	printf 'SEQUENTIAL\n%s;%s;%s;%s\n' "$1" "$2" "$3" "$4" > "$csv"
+	sipp 127.0.0.1:5080 -sf "$DIR/sipp/$scen" -inf "$csv" \
+		-m 1 -l 1 -timeout 60s -timeout_error -p "$lp" -d "$3" >/dev/null 2>&1
 }
 expect_rc() { if [ "$1" -eq 0 ]; then PASS=$((PASS+1)); echo "PASS: $2";
               else FAIL=$((FAIL+1)); echo "FAIL: $2 (sipp rc=$1)"; fi; }
@@ -321,6 +323,25 @@ scenario_conf_config() {
 	stop_fs; stop_redis
 }
 
+scenario_conf() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# two callers dial the conference-factory URI -> both land in one local room
+	run_uac "conf-factory" "+911140445001" 4000 term uac_call.xml 5061 &
+	run_uac "conf-factory" "+911140445002" 4000 term uac_call.xml 5062 &
+	sleep 3
+	expect_log "MM_CONF room=mmtel-adhoc-conf-factory .*mode=local" "factory URI routed into a local conference room"
+	expect_api "conference list" "mmtel-adhoc-conf-factory" "conference room exists"
+	M=$($FS_CLI -x "conference mmtel-adhoc-conf-factory list count" 2>/dev/null)
+	if [ "${M:-0}" -ge 2 ]; then PASS=$((PASS+1)); echo "PASS: two participants in the room (count=$M)";
+	else FAIL=$((FAIL+1)); echo "FAIL: expected >=2 participants (count=$M)"; fi
+	# tear down: the conference swallows the UAC BYEs, so force-release legs and kill the UACs
+	pkill -9 -f "sipp " 2>/dev/null
+	$FS_CLI -x "conference mmtel-adhoc-conf-factory kick all" >/dev/null 2>&1
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 1
+	stop_fs; stop_peer; stop_redis
+}
+
 scenario_supp_profile() {
 	gen_dnfile
 	start_redis; start_peer normal; start_fs
@@ -350,7 +371,7 @@ scenario_cw() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config"
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done
