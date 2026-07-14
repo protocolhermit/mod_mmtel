@@ -315,7 +315,16 @@ scenario_degraded() {
 	stop_fs; stop_peer
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded"
+scenario_supp_profile() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# 9110 dry-runs the term pipeline for +911140445010 (CW + AoC active in the HSS fixture).
+	call 9110 3
+	expect_log "MM_PIPE .*cw=1 aoc=1" "CW + AoC toggles parsed from simservs"
+	stop_fs; stop_peer; stop_redis
+}
+
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

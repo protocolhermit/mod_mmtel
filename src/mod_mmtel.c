@@ -92,14 +92,14 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 		mm_services_apply_oir(channel, &profile);
 
 		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
-			"MM_PIPE dir=%s impu=%s found=%d cs=%s loc=%s set=%s caller=%s/%s callee=%s/%s cfu=%d:%s cfb=%d cfnr=%d oir=%d inbar=%d outbar=%d verdict=%s anon=%d\n",
+			"MM_PIPE dir=%s impu=%s found=%d cs=%s loc=%s set=%s caller=%s/%s callee=%s/%s cfu=%d:%s cfb=%d cfnr=%d oir=%d inbar=%d outbar=%d verdict=%s anon=%d cw=%d aoc=%d\n",
 			term ? "term" : "orig", impu, profile.found, profile.call_source,
 			callee_res.location, callee_res.dn_set,
 			caller_res.number, caller_res.category, callee_res.number, callee_res.category,
 			profile.cfu_active, profile.cfu_target, profile.cfb_active, profile.cfnr_active,
 			profile.oir_active, profile.in_bar_active, profile.out_bar_active,
 			verdict == MM_SVC_ALLOW ? "allow" : (verdict == MM_SVC_REJECT_433 ? "433" : "603"),
-			anonymous);
+			anonymous, profile.cw_active, profile.aoc_active);   /* cw/aoc appended to MM_PIPE fmt */
 
 		if (verdict != MM_SVC_ALLOW) {
 			if (!dry_run) {

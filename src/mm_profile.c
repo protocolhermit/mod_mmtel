@@ -77,6 +77,16 @@ switch_status_t mm_profile_parse(const char *xml_str, mmtel_session_profile_t *o
 		out->out_bar_active = 1;
 		parse_bar_rules(node, out->out_bar, &out->out_bar_count, MM_BAR_MAX);
 	}
+	if ((node = switch_xml_child(root, "communication-waiting")) &&
+		switch_true(switch_xml_attr_soft(node, "active"))) {
+		out->cw_active = 1;
+	}
+	if ((node = switch_xml_child(root, "advice-of-charge")) &&
+		switch_true(switch_xml_attr_soft(node, "active"))) {
+		switch_xml_t t = switch_xml_child(node, "type");
+		out->aoc_active = 1;
+		switch_set_string(out->aoc_type, (t && !zstr(t->txt)) ? t->txt : "all");
+	}
 	switch_xml_free(root);
 	return SWITCH_STATUS_SUCCESS;
 }
