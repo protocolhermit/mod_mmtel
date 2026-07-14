@@ -6,6 +6,7 @@
 #include "mm_services.h"
 #include "mm_charging.h"
 #include "mm_supp.h"
+#include "mm_anchor.h"
 
 SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load);
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown);
@@ -240,6 +241,7 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load)
 	mm_globals.pool = pool;
 
 	mm_config_init(pool);
+	mm_anchor_init(pool);
 	{
 		/* bootstrap: redis params come from the same XML; if the XML is down
 		 * at boot, defaults let us still reach redis for the config fallback */
@@ -291,6 +293,7 @@ SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown)
 {
 	switch_event_unbind_callback(mm_charging_on_hangup);
 	mm_charging_shutdown();   /* cancel pending quota tasks before this .so unmaps */
+	mm_anchor_shutdown();
 	mm_config_shutdown();
 	mm_redis_shutdown();
 	switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE, "mmtel: shutdown complete\n");
