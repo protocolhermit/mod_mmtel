@@ -1,5 +1,11 @@
 #include "mm_charging.h"
 
+/* All quota supervision tasks share one scheduler group so mm_charging_shutdown() can cancel
+ * every pending mm_quota_fire before the module unloads (a pending task firing after unload
+ * dereferences an unmapped function pointer -> SIGSEGV). Per-call cancellation is unnecessary:
+ * mm_quota_fire self-terminates (session-gone / channel-down / ccr-t-sent guards below). */
+#define MM_QUOTA_GROUP "mmtel_quota"
+
 static long used_seconds(switch_channel_t *channel);
 static void mm_quota_arm(const char *uuid, int seconds);
 
@@ -84,7 +90,13 @@ static void mm_quota_fire(switch_scheduler_task_t *task)
 static void mm_quota_arm(const char *uuid, int seconds)
 {
 	switch_scheduler_add_task(switch_epoch_time_now(NULL) + seconds, mm_quota_fire,
-							  "mmtel_quota", uuid, 0, strdup(uuid), SSHF_FREE_ARG);
+							  "mmtel_quota", MM_QUOTA_GROUP, 0, strdup(uuid), SSHF_FREE_ARG);
+}
+
+/* Cancel every pending quota task at module shutdown, before the .so unmaps. */
+void mm_charging_shutdown(void)
+{
+	switch_scheduler_del_task_group(MM_QUOTA_GROUP);
 }
 
 /* Used-Service-Unit is reported per-interval (RFC 4006): the CC-Time consumed since the
@@ -99,14 +111,14 @@ static long used_seconds(switch_channel_t *channel)
 }
 
 /* CCR-T via the diameter API command; all values as avp: overrides so no channel/session is
- * needed (works from the hangup event after the session is destroyed). Cancels the quota tick. */
-static void send_ccr_terminate(const char *uuid, const char *sid, const char *caller,
+ * needed (works from the hangup event after the session is destroyed). The pending quota tick
+ * is not cancelled here — it self-terminates on its next fire (the guards in mm_quota_fire). */
+static void send_ccr_terminate(const char *sid, const char *caller,
 							   const char *seq_s, long used)
 {
 	switch_stream_handle_t stream = { 0 };
 	char args[1024];
 
-	if (uuid) switch_scheduler_del_task_group(uuid);
 	SWITCH_STANDARD_STREAM(stream);
 	switch_snprintf(args, sizeof(args),
 		"request app=Ro command=CCR avp:diameter_session_id=%s avp:cc_request_type=3 "
@@ -159,8 +171,7 @@ void mm_charging_stop(switch_core_session_t *session)
 		!switch_true(switch_channel_get_variable(channel, "mmtel_ccr_t_sent"))) {
 		switch_channel_set_variable(channel, "mmtel_ccr_t_sent", "true");
 		mm_aoc_send(session, "aoc-e");   /* AoC-E: final cost (inline teardown; best-effort on hangup event) */
-		send_ccr_terminate(switch_core_session_get_uuid(session),
-						   switch_channel_get_variable(channel, "diameter_session_id"),
+		send_ccr_terminate(switch_channel_get_variable(channel, "diameter_session_id"),
 						   switch_channel_get_variable(channel, "mmtel_caller_e164"),
 						   switch_channel_get_variable(channel, "mmtel_cc_seq"),
 						   used_seconds(channel));
@@ -184,8 +195,7 @@ void mm_charging_on_hangup(switch_event_t *event)
 	used = b > 0 ? (long)switch_epoch_time_now(NULL) - b : 0;   /* final interval only, not cumulative */
 
 	if (!uuid || !switch_true(started) || switch_true(sent)) return;
-	send_ccr_terminate(uuid,
-					   switch_event_get_header(event, "variable_diameter_session_id"),
+	send_ccr_terminate(switch_event_get_header(event, "variable_diameter_session_id"),
 					   switch_event_get_header(event, "variable_mmtel_caller_e164"),
 					   switch_event_get_header(event, "variable_mmtel_cc_seq"),
 					   used < 0 ? 0 : used);
