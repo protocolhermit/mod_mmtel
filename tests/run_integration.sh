@@ -323,6 +323,16 @@ scenario_conf_config() {
 	stop_fs; stop_redis
 }
 
+scenario_media_config() {
+	gen_dnfile
+	start_redis; start_fs
+	expect_api "mmtel media test barred" "media announce id=barred -> .* exists=1" "announce id resolves to a configured clip"
+	expect_api "mmtel media test prbt:tone_stream://%\(400,600,425\)" "media prbt code=tone_stream.* exists=1" "prbt uri resolves"
+	expect_api "mmtel media test nope" "exists=0" "unknown announce id reports not found"
+	expect_api "mmtel status" "media: .*announce=" "status prints media counters"
+	stop_fs; stop_redis
+}
+
 scenario_aoc() {
 	gen_dnfile
 	start_redis; start_peer aoc; start_fs
@@ -533,7 +543,7 @@ scenario_ect_blind() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended"
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

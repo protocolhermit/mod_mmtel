@@ -58,6 +58,11 @@ static void parse_settings(switch_xml_t cfg, mm_settings_t *st)
 	st->stn_sr[0] = '\0';
 	switch_set_string(st->node_id, "fs-node-1");
 	switch_set_string(st->anchor_media_mode, "full");
+	switch_set_string(st->media_mode, "local");
+	st->mrfp_gateway[0] = '\0';
+	switch_set_string(st->prbt_media_dir, "/opt/mmtel/prbt");
+	st->ringback_tone[0] = '\0';
+	st->announce_count = 0;
 
 	if ((settings = switch_xml_child(cfg, "settings"))) {
 		for (param = switch_xml_child(settings, "param"); param; param = param->next) {
@@ -92,6 +97,30 @@ static void parse_settings(switch_xml_t cfg, mm_settings_t *st)
 				if (!strcasecmp(switch_xml_attr_soft(p, "name"), "room-prefix"))
 					switch_set_string(st->conf_room_prefix, switch_xml_attr_soft(p, "value"));
 			}
+		}
+	}
+	{
+		switch_xml_t media = switch_xml_child(cfg, "media"), a, rb, p;
+		if (media) {
+			const char *m = switch_xml_attr_soft(media, "mode");
+			if (!zstr(m)) switch_set_string(st->media_mode, m);
+			for (p = switch_xml_child(media, "param"); p; p = p->next) {
+				const char *n = switch_xml_attr_soft(p, "name");
+				const char *v = switch_xml_attr_soft(p, "value");
+				if (!strcasecmp(n, "mrfp-gateway")) switch_set_string(st->mrfp_gateway, v);
+				else if (!strcasecmp(n, "prbt-media-dir")) switch_set_string(st->prbt_media_dir, v);
+			}
+			{
+				switch_xml_t anns = switch_xml_child(media, "announcements");
+				if (anns)
+					for (a = switch_xml_child(anns, "announce"); a && st->announce_count < 8; a = a->next) {
+						switch_set_string(st->announce[st->announce_count].id, switch_xml_attr_soft(a, "id"));
+						switch_set_string(st->announce[st->announce_count].file, switch_xml_attr_soft(a, "file"));
+						st->announce_count++;
+					}
+			}
+			if ((rb = switch_xml_child(media, "ringback")))
+				switch_set_string(st->ringback_tone, switch_xml_attr_soft(rb, "tone"));
 		}
 	}
 }

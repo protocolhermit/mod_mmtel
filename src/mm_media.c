@@ -1,0 +1,61 @@
+#include "mm_media.h"
+
+/* ponytail: plain counters for a debug line; benign races, no lock worth taking. */
+static volatile unsigned int g_ann, g_rbt, g_prbt;
+
+const char *mm_media_mode(mm_cfg_gen_t *gen)
+{
+	return gen->st.media_mode;
+}
+
+static const char *announce_file(mm_cfg_gen_t *gen, const char *id)
+{
+	int i;
+	if (zstr(id)) return NULL;
+	for (i = 0; i < gen->st.announce_count; i++)
+		if (!strcasecmp(gen->st.announce[i].id, id)) return gen->st.announce[i].file;
+	return NULL;
+}
+
+static int file_ok(const char *p)
+{
+	if (zstr(p)) return 0;
+	if (strstr(p, "://")) return 1;   /* tone_stream/file_string: FS resolves at play time */
+	return switch_file_exists(p, NULL) == SWITCH_STATUS_SUCCESS;
+}
+
+switch_status_t mm_media_announce(switch_core_session_t *session, mm_cfg_gen_t *gen, const char *id)
+{
+	(void)session; (void)gen; (void)id;
+	return SWITCH_STATUS_FALSE;   /* Task 3 */
+}
+
+void mm_media_arm_ringback(switch_core_session_t *session, mm_cfg_gen_t *gen)
+{
+	(void)session; (void)gen;     /* Task 4 */
+}
+
+void mm_media_test(mm_cfg_gen_t *gen, const char *arg, switch_stream_handle_t *stream)
+{
+	if (!strncasecmp(arg, "prbt:", 5)) {
+		const char *code = arg + 5;
+		char path[320];
+		if (strstr(code, "://")) switch_copy_string(path, code, sizeof(path));
+		else switch_snprintf(path, sizeof(path), "%s/%s.wav", gen->st.prbt_media_dir, code);
+		stream->write_function(stream, "media prbt code=%s -> %s exists=%d\n", code, path, file_ok(path));
+	} else {
+		const char *f = announce_file(gen, arg);
+		stream->write_function(stream, "media announce id=%s -> %s exists=%d\n",
+							   arg, switch_str_nil(f), file_ok(f));
+	}
+}
+
+void mm_media_status(switch_stream_handle_t *stream)
+{
+	stream->write_function(stream, "media: announce=%u rbt=%u prbt=%u\n", g_ann, g_rbt, g_prbt);
+}
+
+/* internal counter hooks used by Tasks 3/4 */
+void mm_media__count_ann(void)  { g_ann++; }
+void mm_media__count_rbt(void)  { g_rbt++; }
+void mm_media__count_prbt(void) { g_prbt++; }

@@ -8,6 +8,7 @@
 #include "mm_supp.h"
 #include "mm_anchor.h"
 #include "mm_transfer.h"
+#include "mm_media.h"
 
 SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load);
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown);
@@ -199,6 +200,7 @@ SWITCH_STANDARD_API(mmtel_api_function)
 			stream->write_function(stream, "config: none\n");
 		}
 		mm_anchor_status(stream);
+		mm_media_status(stream);
 	} else if (!strcasecmp(argv[0], "anchors")) {
 		mm_anchor_status(stream);
 	} else if (!strcasecmp(argv[0], "analyze")) {
@@ -259,6 +261,14 @@ SWITCH_STANDARD_API(mmtel_api_function)
 			stream->write_function(stream, "+OK mwi %s\n", switch_str_nil(impu));
 		else
 			stream->write_function(stream, "-ERR mwi failed (need impu)\n");
+	} else if (!strcasecmp(argv[0], "media")) {
+		mm_cfg_gen_t *gen = mm_config_acquire();
+		if (gen && argv[1] && !strcasecmp(argv[1], "test") && argv[2]) {
+			mm_media_test(gen, argv[2], stream);
+		} else {
+			stream->write_function(stream, "-ERR usage: mmtel media test <id|prbt:code>\n");
+		}
+		if (gen) mm_config_release(gen);
 	} else {
 		stream->write_function(stream, "-ERR unknown subcommand\n");
 	}
