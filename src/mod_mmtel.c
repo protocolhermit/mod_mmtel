@@ -65,15 +65,15 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 			switch_copy_string(stn_user, u, sizeof(stn_user));
 			if ((at = strchr(stn_user, '@'))) stn_user[at - stn_user] = '\0';
 		}
-	if (!zstr(stn_user) && !zstr(callee_raw) && switch_stristr(stn_user, callee_raw)) {
-		const char *pai = mm_var2(channel, "mmtel_pai", "sip_P-Asserted-Identity");
-		char simpu[256];
-		mm_profile_canonicalize_impu(zstr(pai) ? "" : pai, simpu, sizeof(simpu));
-		if (mm_anchor_srvcc(session, gen, simpu) != SWITCH_STATUS_SUCCESS)
-			switch_channel_hangup(channel, SWITCH_CAUSE_NO_ROUTE_DESTINATION);   /* 404 */
-		mm_config_release(gen);
-		return;
-	}
+		if (!zstr(stn_user) && !zstr(callee_raw) && switch_stristr(stn_user, callee_raw)) {
+			const char *pai = mm_var2(channel, "mmtel_pai", "sip_P-Asserted-Identity");
+			char simpu[256];
+			mm_profile_canonicalize_impu(zstr(pai) ? "" : pai, simpu, sizeof(simpu));
+			if (mm_anchor_srvcc(session, gen, simpu) != SWITCH_STATUS_SUCCESS)
+				switch_channel_hangup(channel, SWITCH_CAUSE_NO_ROUTE_DESTINATION);   /* 404 */
+			mm_config_release(gen);
+			return;
+		}
 	}
 
 	/* served user: term -> Request-URI, orig -> P-Asserted-Identity */
