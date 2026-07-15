@@ -99,3 +99,10 @@ integration test to cover BYE-driven teardown end to end.
   decision to the log (`MM_ECT reject reason=barred`) and relies on the S-CSCF to re-apply
   barring when the transfer INVITE re-traverses it in real IMS. Use `disable-transfer=true`
   on the profile to silence the sofia event and rely wholly on S-CSCF enforcement.
+
+- **Party-change CCR-Updates (SRVCC/ECT) require a pinned Session-Id.** They are emitted on the
+  leg that carries `diameter_session_id` (the anchored access leg for ECT; the STN-SR leg after
+  the SRVCC context-carry). A CCR-Update with no Session-Id is protocol-invalid and is
+  deliberately **not** sent — you will see `MM_CHARGING ccr-u skipped … no-session-id` in the log
+  instead. That marker is benign (e.g. a transfer of a call whose CCR-Initial never established a
+  session), not an error.
