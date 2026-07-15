@@ -144,6 +144,16 @@ static void send_ccr_update(switch_channel_t *channel, const char *reason)
 	int seq = zstr(seq_s) ? 1 : atoi(seq_s);
 	long used = used_seconds(channel);
 
+	/* A CCR-Update is meaningless without a pinned Session-Id (RFC 6733/4006) — never emit an
+	 * empty-session CCR-U. Reachable when a party-change (SRVCC/ECT) targets a leg with no
+	 * charging context: e.g. the SRVCC race where the old access leg is destroyed before its
+	 * Session-Id can be carried onto the STN-SR leg, or a leg whose CCR-I never established. */
+	if (zstr(sid)) {
+		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_WARNING,
+		    "MM_CHARGING ccr-u skipped reason=%s no-session-id\n", switch_str_nil(reason));
+		return;
+	}
+
 	switch_channel_set_variable_printf(channel, "mmtel_cc_seq", "%d", seq + 1);
 	switch_channel_set_variable_printf(channel, "mmtel_used_baseline", "%ld",
 	                                   (long)switch_epoch_time_now(NULL));

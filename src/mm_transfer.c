@@ -195,10 +195,15 @@ void mm_transfer_on_refer(switch_event_t *event)
 			switch_safe_free(s.data);
 		}
 
-		/* Keep the pinned Ro session going (party-change CCR-U). */
+		/* Keep the pinned Ro session going (party-change CCR-U). The Session-Id lives on the
+		 * anchored call's access leg (where mm_charging_start ran), NOT on remote_uuid
+		 * (variable_transfer_to) — resolve it from the anchor table, same as the attended path. */
 		{
-			switch_core_session_t *rs = switch_core_session_locate(remote_uuid);
-			if (rs) { mm_charging_ccr_update(rs, "ect"); switch_core_session_rwunlock(rs); }
+			char acc[64] = "", rem2[64] = "";
+			if (mm_anchor_lookup(served, acc, rem2, sizeof(acc)) == SWITCH_STATUS_SUCCESS && !zstr(acc)) {
+				switch_core_session_t *as = switch_core_session_locate(acc);
+				if (as) { mm_charging_ccr_update(as, "ect"); switch_core_session_rwunlock(as); }
+			}
 		}
 
 		/* Release the transferor's access leg (it dropped out of the call on the REFER). */
