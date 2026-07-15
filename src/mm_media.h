@@ -4,6 +4,7 @@
 #include "mm_config.h"
 
 /* Shared media mode (announcements, RBT/PRBT, CONF): "local" (FS renders) | "mrfp" (external, stub). */
+/* Returned pointer is valid only while the caller holds gen (between mm_config_acquire/mm_config_release). */
 const char *mm_media_mode(mm_cfg_gen_t *gen);
 
 /* Announce-then-continue: establish early media on THIS leg and play the configured announcement

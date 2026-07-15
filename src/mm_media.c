@@ -1,6 +1,6 @@
 #include "mm_media.h"
 
-/* ponytail: plain counters for a debug line; benign races, no lock worth taking. */
+/* ponytail: plain counters for a debug line; benign races, no lock worth taking. Incremented via mm_media__count_* hooks called by Tasks 3/4. */
 static volatile unsigned int g_ann, g_rbt, g_prbt;
 
 const char *mm_media_mode(mm_cfg_gen_t *gen)
@@ -37,9 +37,10 @@ void mm_media_arm_ringback(switch_core_session_t *session, mm_cfg_gen_t *gen)
 
 void mm_media_test(mm_cfg_gen_t *gen, const char *arg, switch_stream_handle_t *stream)
 {
+	if (zstr(arg)) return;
 	if (!strncasecmp(arg, "prbt:", 5)) {
 		const char *code = arg + 5;
-		char path[320];
+		char path[512];
 		if (strstr(code, "://")) switch_copy_string(path, code, sizeof(path));
 		else switch_snprintf(path, sizeof(path), "%s/%s.wav", gen->st.prbt_media_dir, code);
 		stream->write_function(stream, "media prbt code=%s -> %s exists=%d\n", code, path, file_ok(path));
