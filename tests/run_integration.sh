@@ -484,9 +484,15 @@ scenario_ect_blind() {
 	expect_log "MM_ECT bridged transferor_released=1" "ECT blind: transferee bridged, transferor released"
 	expect_peer "CCR .*type=2" "ECT: CCR-U observed on transfer"
 	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 1
-	# Barred target: REFER to internationally-barred +16502530000 -> MM_ECT reject, original stays.
+	# Barred target: REFER to internationally-barred +16502530000. The AS logs the barring
+	# DECISION and returns without driving uuid_transfer. KNOWN LIMITATION: this does NOT
+	# prevent the transfer in this FS version — fire-transfer-events fires the event but FS
+	# also auto-executes the REFER concurrently, and disable-transfer=true silences the event
+	# entirely (so the AS can't own it). Media-plane enforcement is therefore deferred to the
+	# S-CSCF re-applying barring when the transfer INVITE re-traverses it in real IMS. We assert
+	# only the barring decision fired, NOT that the barred call was blocked.
 	run_uac "+911140445020" "+911140445007" 4000 term uac_refer_barred.xml 5062
-	expect_log "MM_ECT reject reason=barred" "ECT: barred target rejected, original call stays"
+	expect_log "MM_ECT reject reason=barred" "ECT barring decision logged (enforcement deferred to S-CSCF — see limitation)"
 	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 1
 	stop_fs; stop_peer; stop_redis
 }

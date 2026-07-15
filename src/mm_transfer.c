@@ -106,6 +106,12 @@ void mm_transfer_on_refer(switch_event_t *event)
 				switch_core_session_rwunlock(xs); mm_config_release(gen); return;
 			}
 			if (mm_services_check_barring(&p, 0, tgt.number, tgt.category, 0) != MM_SVC_ALLOW) {
+				/* LIMITATION: returning without uuid_transfer expresses the AS barring
+				 * decision but does NOT prevent the transfer — with fire-transfer-events
+				 * FS auto-executes the REFER concurrently (the double-transfer race), and
+				 * disable-transfer=true silences the event so the AS can't own it in this
+				 * FS version. Media-plane enforcement is deferred to the S-CSCF re-applying
+				 * barring on the transfer INVITE (see task-10-report.md / spec 4.4, 7). */
 				switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_WARNING,
 				    "MM_ECT reject reason=barred target=%s\n", tgt.number);
 				switch_core_session_rwunlock(xs); mm_config_release(gen); return;
