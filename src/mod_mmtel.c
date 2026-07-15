@@ -153,6 +153,10 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 		/* Export call_source so the REFER handler can re-analyse the transfer target
 		 * (ponytail: stored on channel, available as event header variable_mmtel_call_source). */
 		switch_channel_set_variable(channel, "mmtel_call_source", profile.call_source);
+		if (profile.prbt_active && !zstr(profile.prbt_code))
+			switch_channel_set_variable(channel, "mmtel_prbt", profile.prbt_code);
+		else if (profile.network_ringback)
+			switch_channel_set_variable(channel, "mmtel_rbt", "1");
 	}
 
 	/* CONF (TS 24.605): a call to the conference-factory URI joins a local mod_conference room

@@ -95,6 +95,14 @@ switch_status_t mm_profile_parse(const char *xml_str, mmtel_session_profile_t *o
 		switch_true(switch_xml_attr_soft(node, "active"))) out->tip_subscribed = 1;
 	if ((node = switch_xml_child(root, "explicit-communication-transfer")) &&
 		switch_true(switch_xml_attr_soft(node, "active"))) out->ect_allowed = 1;
+	if ((node = switch_xml_child(root, "personal-ringback")) &&
+		switch_true(switch_xml_attr_soft(node, "active"))) {
+		switch_xml_t code = switch_xml_child(node, "media-code");
+		out->prbt_active = 1;
+		if (code && !zstr(code->txt)) switch_set_string(out->prbt_code, code->txt);
+	}
+	if ((node = switch_xml_child(root, "network-ringback")) &&
+		switch_true(switch_xml_attr_soft(node, "active"))) out->network_ringback = 1;
 	switch_xml_free(root);
 	return SWITCH_STATUS_SUCCESS;
 }

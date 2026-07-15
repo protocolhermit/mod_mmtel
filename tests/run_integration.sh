@@ -543,7 +543,19 @@ scenario_ect_blind() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config"
+scenario_media_anchor() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# +911140445030: PRBT subscriber -> call is anchored -> shows in `mmtel anchors`
+	run_uac "+911140445030" "+911140445007" 1500 term uac_call.xml &
+	sleep 1
+	expect_api "mmtel anchors" "impu=sip:\+911140445030@ims.test" "PRBT subscriber is anchored"
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; wait
+	expect_log "MM_PIPE dir=term impu=sip:\+911140445030@ims.test .*srvcc=0 tir=0 tip=0 ect=0" "PRBT anchor is not an SRVCC/TIR/TIP/ECT trigger"
+	stop_fs; stop_peer; stop_redis
+}
+
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done
