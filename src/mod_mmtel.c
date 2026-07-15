@@ -133,8 +133,11 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 
 		if (verdict != MM_SVC_ALLOW) {
 			if (!dry_run) {
-				switch_core_session_execute_application(session, "respond",
-					verdict == MM_SVC_REJECT_433 ? "433 Anonymity Disallowed" : "603 Decline");
+				const char *id = (verdict == MM_SVC_REJECT_433) ? "acr" : "barred";
+				const char *resp = (verdict == MM_SVC_REJECT_433)
+					? "433 Anonymity Disallowed" : "603 Decline";
+				mm_media_announce(session, gen, id);   /* early-media announcement if configured */
+				switch_core_session_execute_application(session, "respond", resp);
 				switch_channel_hangup(channel, SWITCH_CAUSE_CALL_REJECTED);
 			}
 			mm_config_release(gen);

@@ -26,8 +26,18 @@ static int file_ok(const char *p)
 
 switch_status_t mm_media_announce(switch_core_session_t *session, mm_cfg_gen_t *gen, const char *id)
 {
-	(void)session; (void)gen; (void)id;
-	return SWITCH_STATUS_FALSE;   /* Task 3 */
+	switch_channel_t *channel = switch_core_session_get_channel(session);
+	const char *file = announce_file(gen, id);
+
+	if (strcasecmp(mm_media_mode(gen), "local") || zstr(file)) return SWITCH_STATUS_FALSE;
+
+	switch_channel_pre_answer(channel);   /* 183 Session Progress: early media toward the caller */
+	switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+					  "MM_ANNOUNCE id=%s file=%s\n", id, file);
+	mm_media__count_ann();
+	if (switch_ivr_play_file(session, NULL, file, NULL) != SWITCH_STATUS_SUCCESS)
+		return SWITCH_STATUS_FALSE;
+	return SWITCH_STATUS_SUCCESS;
 }
 
 void mm_media_arm_ringback(switch_core_session_t *session, mm_cfg_gen_t *gen)

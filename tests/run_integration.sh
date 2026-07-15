@@ -555,7 +555,21 @@ scenario_media_anchor() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor"
+scenario_media_announce() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# +911140445005 (csMumbai): OCB bars category=international; dial an international number.
+	run_uac "0016502530000" "+911140445005" 0 orig uac_expect_603_ann.xml
+	expect_rc $? "barred international call rejected 603 after announcement"
+	expect_log "MM_ANNOUNCE id=barred" "barring plays the barred announcement"
+	# +911140445004: ACR bars anonymous; anonymous caller.
+	run_uac "+911140445004" "anonymous" 0 term uac_expect_433_ann.xml
+	expect_rc $? "anonymous caller rejected 433 after announcement"
+	expect_log "MM_ANNOUNCE id=acr" "ACR plays the anonymous-rejection announcement"
+	stop_fs; stop_peer; stop_redis
+}
+
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

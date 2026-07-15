@@ -27,5 +27,6 @@
     ]]>
   </send>
   <recv response="100" optional="true"/>
+  <recv response="183" optional="true"/>
   <recv response="433"/>
 </scenario>
