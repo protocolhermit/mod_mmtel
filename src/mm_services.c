@@ -145,6 +145,22 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 		int cw = term && p->cw_active;   /* TS 24.615: indicate call-waiting + suppress CFB on busy */
 		int timeout = (term && p->cfnr_active && p->cfnr_timer > 0)
 					  ? p->cfnr_timer : gen->st.no_reply_timer;
+		int tir = anchored && p->tir_active;
+		int tip_withhold = anchored && !p->tip_subscribed;
+
+		if (tir)
+			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+			                  "MM_TIR active=1 privacy=id\n");
+		if (tip_withhold || tir)
+			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+			                  "MM_TIP subscribed=%d withheld=1\n", p->tip_subscribed);
+		else if (anchored && p->tip_subscribed)
+			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+			                  "MM_TIP subscribed=1\n");
+		if (tir || tip_withhold) {
+			switch_channel_set_variable(channel, "sip_rh_Privacy", "id");
+			switch_channel_set_variable(channel, "sip_rh_P-Asserted-Identity", "<sip:anonymous@anonymous.invalid>");
+		}
 
 		if (cw && diversions == 0)
 			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,

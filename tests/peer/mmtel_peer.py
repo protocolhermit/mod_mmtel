@@ -72,6 +72,13 @@ PROFILES = {
         '<default-behaviour>presentation-restricted</default-behaviour>'
         '</terminating-identity-presentation-restriction>'
         '<explicit-communication-transfer active="true"/>'),
+    # +911140445021: TIR inactive, TIP subscribed (caller can see connected identity).
+    # Used as TIP control: subscribed+unrestricted -> identity passes through (no withheld).
+    "sip:+911140445021@ims.test": simservs(
+        "csDelhi",
+        '<srvcc active="true"/>'
+        '<terminating-identity-presentation active="true"/>'
+        '<explicit-communication-transfer active="true"/>'),
 }
 
 

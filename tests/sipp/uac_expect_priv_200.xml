@@ -31,28 +31,30 @@
   <recv response="183" optional="true"/>
   <recv response="200" rtd="true">
     <action>
+      <!-- S0b fix: assign_to must be referenced in message body or sipp 3.7.5 aborts at load -->
       <ereg regexp="Privacy:[ ]*id" search_in="msg" check_it="true" assign_to="1"/>
     </action>
   </recv>
   <send>
     <![CDATA[
-      ACK [next_url] SIP/2.0
+      ACK sip:[field0]@127.0.0.1:5080 SIP/2.0
       Via: SIP/2.0/UDP [local_ip]:[local_port];branch=[branch]
       From: <sip:[field1]@ims.test>;tag=[pid]SIPpTag00[call_number]
-      To: [last_To:]
+      [last_To:]
       Call-ID: [call_id]
       CSeq: 1 ACK
+      X-Privacy-Ok: [$1]
       Max-Forwards: 70
       Content-Length: 0
     ]]>
   </send>
-  <pause/>
+  <pause milliseconds="1000"/>
   <send retrans="500">
     <![CDATA[
-      BYE [next_url] SIP/2.0
+      BYE sip:[field0]@127.0.0.1:5080 SIP/2.0
       Via: SIP/2.0/UDP [local_ip]:[local_port];branch=[branch]
       From: <sip:[field1]@ims.test>;tag=[pid]SIPpTag00[call_number]
-      To: [last_To:]
+      [last_To:]
       Call-ID: [call_id]
       CSeq: 2 BYE
       Max-Forwards: 70

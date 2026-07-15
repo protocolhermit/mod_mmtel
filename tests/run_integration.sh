@@ -453,7 +453,23 @@ scenario_srvcc() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc"
+scenario_tiptir() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# TIR: +911140445020 has TIR active; the 200 OK to the caller must carry Privacy: id
+	run_uac "+911140445020" "+911140445005" 2000 term uac_expect_priv_200.xml
+	expect_rc $? "TIR: 200 OK to caller carries Privacy: id"
+	expect_log "MM_TIR active=1 privacy=id" "TIR armed on anchored egress"
+	# TIP control: +911140445021 has TIP subscribed (TIR inactive); identity passes through
+	run_uac "+911140445021" "+911140445005" 2000 term
+	expect_log "MM_TIP subscribed=1" "TIP: subscribed=1 logged for TIP-active subscriber"
+	if grep -q "MM_TIP.*withheld=1.*911140445021\|911140445021.*MM_TIP.*withheld=1" "$LOG"; then
+		FAIL=$((FAIL+1)); echo "FAIL: TIP subscribed call wrongly withheld"
+	else PASS=$((PASS+1)); echo "PASS: TIP subscribed call not withheld"; fi
+	stop_fs; stop_peer; stop_redis
+}
+
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done
