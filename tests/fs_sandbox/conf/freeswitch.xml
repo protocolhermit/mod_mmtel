@@ -193,6 +193,11 @@
           <action application="mmtel_inbound" data="direction=term"/>
         </condition>
       </extension>
+      <extension name="stn_sr">
+        <condition field="destination_number" expression="^\+99SRVCC$">
+          <action application="mmtel_inbound" data="direction=term"/>
+        </condition>
+      </extension>
       <extension name="term">
         <condition field="destination_number" expression="^\+?\d+$">
           <action application="mmtel_inbound" data="direction=term"/>

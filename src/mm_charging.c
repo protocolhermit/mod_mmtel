@@ -130,6 +130,40 @@ static void send_ccr_terminate(const char *sid, const char *caller,
 	switch_safe_free(stream.data);
 }
 
+/* Immediate CCR-Update on the pinned Session-Id, driven by a mid-dialog party change
+ * (e.g. SRVCC leg swap) rather than the quota grant-window timer. Shares the diameter API
+ * shape with mm_quota_fire's inline CCR-U but is a distinct entry point: it does not touch
+ * mmtel_quota_expiry, so it never perturbs the credit-window supervision. */
+static void send_ccr_update(switch_channel_t *channel, const char *reason)
+{
+	switch_stream_handle_t stream = { 0 };
+	char args[1024];
+	const char *sid = switch_channel_get_variable(channel, "diameter_session_id");
+	const char *caller = switch_channel_get_variable(channel, "mmtel_caller_e164");
+	const char *seq_s = switch_channel_get_variable(channel, "mmtel_cc_seq");
+	int seq = zstr(seq_s) ? 1 : atoi(seq_s);
+	long used = used_seconds(channel);
+
+	switch_channel_set_variable_printf(channel, "mmtel_cc_seq", "%d", seq + 1);
+	switch_channel_set_variable_printf(channel, "mmtel_used_baseline", "%ld",
+	                                   (long)switch_epoch_time_now(NULL));
+	SWITCH_STANDARD_STREAM(stream);
+	switch_snprintf(args, sizeof(args),
+		"request app=Ro command=CCR avp:diameter_session_id=%s avp:cc_request_type=2 "
+		"avp:cc_request_number=%d avp:cc_requested_time=30 avp:cc_used_time=%ld avp:mmtel_caller_e164=%s",
+		switch_str_nil(sid), seq, used, switch_str_nil(caller));
+	switch_api_execute("diameter", args, NULL, &stream);
+	switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE,
+	                  "MM_CHARGING ccr-u reason=%s seq=%d used=%ld\n",
+	                  switch_str_nil(reason), seq, used);
+	switch_safe_free(stream.data);
+}
+
+void mm_charging_ccr_update(switch_core_session_t *session, const char *reason)
+{
+	send_ccr_update(switch_core_session_get_channel(session), reason);
+}
+
 /* AoC: render the OCS Cost-Information (RFC 4006, surfaced by mod_diameter as
  * diameter_avp_Cost-Information_*) into an advice-of-charge SIP INFO toward the caller.
  * The MM_AOC marker is the observable proof the AS consumed the Ro cost; wire delivery via

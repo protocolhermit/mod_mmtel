@@ -420,7 +420,40 @@ scenario_anchor_decision() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision"
+scenario_srvcc() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# warm-up: prime the Sh peer connection + cache the +911140445020 profile in redis, so the
+	# real anchor call below reliably gets srvcc_eligible (avoids a Sh 3002 race right after boot)
+	run_uac "+911140445020" "+911140445005" 500 term
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 1
+	# anchor a long call for +911140445020 in the background
+	run_uac "+911140445020" "+911140445005" 8000 term &
+	local uac_bg=$!
+	# poll until the anchored call is actually registered (not a fixed sleep): the STN-SR must
+	# arrive after the leg is answered, bridged, and in the anchor table, or the lookup misses
+	local i anchored=0
+	for i in $(seq 1 20); do
+		if $FS_CLI -x "mmtel anchors" 2>/dev/null | grep -q "911140445020"; then anchored=1; break; fi
+		sleep 0.5
+	done
+	if [ "$anchored" -eq 1 ]; then PASS=$((PASS+1)); echo "PASS: anchored call registered before STN-SR";
+	else FAIL=$((FAIL+1)); echo "FAIL: anchor never registered (STN-SR race)"; fi
+	# inject the STN-SR INVITE from a 2nd UAC
+	run_uac "" "" 0 term uac_srvcc_stnsr.xml 5062
+	expect_log "MM_SRVCC swap impu=.*911140445020.*old_bye=1" "SRVCC leg swap executed + old access BYE"
+	expect_peer "CCR .*type=2" "CCR-U observed at OCS on handover"
+	# the swap already BYE'd the background call's access leg; hupall clears any residue and the
+	# backgrounded sipp exits on its own recv teardown — reap it so the run does not stall
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 1
+	kill "$uac_bg" 2>/dev/null; wait "$uac_bg" 2>/dev/null
+	# STN-SR for a subscriber with no anchored call -> 404 reject
+	run_uac "" "" 0 term uac_srvcc_stnsr_unknown.xml 5063
+	expect_log "MM_SRVCC reject reason=no-call" "STN-SR with no active call rejected"
+	stop_fs; stop_peer; stop_redis
+}
+
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

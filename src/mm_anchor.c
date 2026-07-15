@@ -1,5 +1,6 @@
 #include "mm_anchor.h"
 #include "mm_redis.h"
+#include "mm_charging.h"
 
 /* Node-local table of anchored calls. The two legs are FS sessions living in this node's
  * core RAM, so the table is inherently node-local; a Redis owner-pointer lets the cluster
@@ -103,6 +104,70 @@ void mm_anchor_evict(const char *impu)
 	redis_key(impu, key, sizeof(key));
 	mm_redis_del(key);
 	switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE, "MM_ANCHOR evict impu=%s\n", impu);
+}
+
+/* SRVCC handover: correlate the STN-SR leg to the live anchored call for served_impu and
+ * swap the access leg to the CS-domain leg. On a hit: uuid_bridge re-INVITEs the surviving
+ * remote party toward the CS-MGW media in this INVITE's SDP (S3'), then uuid_kill BYEs the
+ * old 4G access leg. Returns SUCCESS when swapped; FALSE when rejected (caller responds
+ * 305 if another node owns the call, 404 if no call exists). */
+switch_status_t mm_anchor_srvcc(switch_core_session_t *session, mm_cfg_gen_t *gen,
+                                const char *served_impu)
+{
+	char access[64] = "", remote[64] = "";
+	const char *new_leg = switch_core_session_get_uuid(session);
+	char key[384], *owner = NULL;
+	switch_stream_handle_t s1 = { 0 }, s2 = { 0 };
+	(void)gen;
+
+	if (mm_anchor_lookup(served_impu, access, remote, sizeof(access)) != SWITCH_STATUS_SUCCESS) {
+		redis_key(served_impu, key, sizeof(key));
+		if (mm_redis_get(key, &owner) == SWITCH_STATUS_SUCCESS && !zstr(owner)) {
+			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_WARNING,
+			    "MM_SRVCC reject reason=wrong-node impu=%s owner=%s\n", served_impu, owner);
+			switch_safe_free(owner);
+			return SWITCH_STATUS_FALSE;   /* caller answers 305 */
+		}
+		switch_safe_free(owner);
+		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_WARNING,
+		    "MM_SRVCC reject reason=no-call impu=%s\n", served_impu);
+		return SWITCH_STATUS_FALSE;       /* caller answers 404 */
+	}
+
+	/* Carry the pinned charging context (Session-Id, caller, seq, used-baseline) from the old
+	 * access leg onto this STN-SR leg so the party-change CCR-U continues the SAME Ro session
+	 * rather than opening a new one. Must run before uuid_kill destroys the access session. */
+	{
+		switch_core_session_t *old = switch_core_session_locate(access);
+		if (old) {
+			switch_channel_t *oc = switch_core_session_get_channel(old);
+			switch_channel_t *nc = switch_core_session_get_channel(session);
+			const char *vars[] = { "diameter_session_id", "mmtel_caller_e164",
+			                       "mmtel_cc_seq", "mmtel_used_baseline", "mmtel_charging_started" };
+			size_t i;
+			for (i = 0; i < sizeof(vars)/sizeof(vars[0]); i++)
+				switch_channel_set_variable(nc, vars[i], switch_channel_get_variable(oc, vars[i]));
+			switch_core_session_rwunlock(old);
+		}
+	}
+
+	/* Re-bridge the surviving remote leg to this new STN-SR leg: remote party gets a
+	 * re-INVITE toward the CS-MGW media in this INVITE's SDP (S3'). */
+	SWITCH_STANDARD_STREAM(s1);
+	{ char a[160]; switch_snprintf(a, sizeof(a), "%s %s", remote, new_leg);
+	  switch_api_execute("uuid_bridge", a, NULL, &s1); }
+	switch_safe_free(s1.data);
+
+	/* Tear down the old 4G access leg. */
+	SWITCH_STANDARD_STREAM(s2);
+	switch_api_execute("uuid_kill", access, NULL, &s2);
+	switch_safe_free(s2.data);
+
+	mm_anchor_update_access(served_impu, new_leg);
+	mm_charging_ccr_update(session, "srvcc");
+	switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+	    "MM_SRVCC swap impu=%s remote=%s new_access=%s old_bye=1\n", served_impu, remote, new_leg);
+	return SWITCH_STATUS_SUCCESS;
 }
 
 void mm_anchor_status(switch_stream_handle_t *stream)

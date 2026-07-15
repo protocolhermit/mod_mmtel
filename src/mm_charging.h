@@ -6,6 +6,8 @@
 switch_status_t mm_charging_start(switch_core_session_t *session, mm_cfg_gen_t *gen);
 void mm_charging_stop(switch_core_session_t *session);
 void mm_charging_on_hangup(switch_event_t *event);
+/* Immediate CCR-Update (party change, e.g. SRVCC) on the pinned diameter_session_id. */
+void mm_charging_ccr_update(switch_core_session_t *session, const char *reason);
 /* Cancel all pending quota supervision tasks; call from module shutdown before unload. */
 void mm_charging_shutdown(void);
 
