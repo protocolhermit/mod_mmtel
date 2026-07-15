@@ -406,7 +406,21 @@ scenario_anchor_profile() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc anchor_profile"
+scenario_anchor_decision() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# anchored subscriber -> full-media route, registered
+	run_uac "+911140445020" "+911140445005" 2000 term
+	expect_log "MM_ANCHOR mode=full" "anchor-eligible call routed with full-media anchor"
+	expect_log "MM_ANCHOR register impu=.*911140445020" "anchored call registered in table"
+	# non-anchored subscriber -> bypass path unchanged
+	run_uac "+911140445006" "+911140445005" 2000 term
+	expect_log "MM_ROUTE target=\+911140445006" "non-anchor call took bypass route"
+	if grep -q "MM_ANCHOR mode=full.*911140445006" "$LOG"; then FAIL=$((FAIL+1)); echo "FAIL: non-anchor call wrongly anchored"; else PASS=$((PASS+1)); echo "PASS: non-anchor call not anchored"; fi
+	stop_fs; stop_peer; stop_redis
+}
+
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

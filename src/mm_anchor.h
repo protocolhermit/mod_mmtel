@@ -12,6 +12,7 @@ switch_status_t mm_anchor_lookup(const char *impu, char *access_uuid,
                                  char *remote_uuid, size_t len);
 void mm_anchor_update_access(const char *impu, const char *new_access_uuid);
 void mm_anchor_evict(const char *impu);
+void mm_anchor_on_hangup(switch_event_t *event);
 void mm_anchor_status(switch_stream_handle_t *stream);
 
 #endif

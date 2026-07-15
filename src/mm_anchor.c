@@ -80,10 +80,17 @@ switch_status_t mm_anchor_lookup(const char *impu, char *access_uuid,
 void mm_anchor_update_access(const char *impu, const char *new_access_uuid)
 {
 	mm_anchor_ent_t *e;
+	if (zstr(impu)) return;
 	switch_mutex_lock(g.mx);
 	if ((e = switch_core_hash_find(g.tbl, impu)))
 		switch_set_string(e->access_uuid, switch_str_nil(new_access_uuid));
 	switch_mutex_unlock(g.mx);
+}
+
+void mm_anchor_on_hangup(switch_event_t *event)
+{
+	if (switch_true(switch_event_get_header(event, "variable_mmtel_anchor")))
+		mm_anchor_evict(switch_event_get_header(event, "variable_mmtel_served_impu"));
 }
 
 void mm_anchor_evict(const char *impu)

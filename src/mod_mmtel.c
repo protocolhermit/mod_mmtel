@@ -122,6 +122,11 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 		return;
 	}
 
+	if (mm_anchor_needs(&profile)) {
+		switch_channel_set_variable(channel, "mmtel_anchor", "1");
+		switch_channel_set_variable(channel, "mmtel_served_impu", impu);
+	}
+
 	/* CONF (TS 24.605): a call to the conference-factory URI joins a local mod_conference room
 	 * instead of the normal route — dispatched here so barring/ACR still gate it and the leg is
 	 * charged like a normal call leg. */
@@ -141,7 +146,7 @@ SWITCH_STANDARD_API(mmtel_api_function)
 	int argc;
 
 	if (zstr(cmd)) {
-		stream->write_function(stream, "-ERR usage: mmtel status|reload|flush_cache|analyze|mwi\n");
+		stream->write_function(stream, "-ERR usage: mmtel status|anchors|reload|flush_cache|analyze|mwi\n");
 		return SWITCH_STATUS_SUCCESS;
 	}
 	mydata = strdup(cmd);
@@ -166,6 +171,9 @@ SWITCH_STANDARD_API(mmtel_api_function)
 		} else {
 			stream->write_function(stream, "config: none\n");
 		}
+		mm_anchor_status(stream);
+	} else if (!strcasecmp(argv[0], "anchors")) {
+		mm_anchor_status(stream);
 	} else if (!strcasecmp(argv[0], "analyze")) {
 		mm_cfg_gen_t *gen = mm_config_acquire();
 		const char *number = argv[1];
@@ -283,8 +291,9 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load)
 				   "Run the MMTel service pipeline on an ISC leg",
 				   mmtel_inbound_function, "direction=orig|term", SAF_SUPPORT_NOMEDIA);
 	SWITCH_ADD_API(api_interface, "mmtel", "MMTel AS API", mmtel_api_function,
-				   "status|reload|flush_cache [impu]|analyze <number> [calling|called] [call-source=<cs>] [pani=<hdr>]|mwi <impu> messages-waiting=yes|no [voice-new=N voice-old=N account=<uri>]");
+				   "status|anchors|reload|flush_cache [impu]|analyze <number> [calling|called] [call-source=<cs>] [pani=<hdr>]|mwi <impu> messages-waiting=yes|no [voice-new=N voice-old=N account=<uri>]");
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_charging_on_hangup, NULL);
+	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_anchor_on_hangup, NULL);
 	switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE, "mmtel: module loaded\n");
 	return SWITCH_STATUS_SUCCESS;
 }
@@ -292,6 +301,7 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load)
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown)
 {
 	switch_event_unbind_callback(mm_charging_on_hangup);
+	switch_event_unbind_callback(mm_anchor_on_hangup);
 	mm_charging_shutdown();   /* cancel pending quota tasks before this .so unmaps */
 	mm_anchor_shutdown();
 	mm_config_shutdown();

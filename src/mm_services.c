@@ -1,5 +1,6 @@
 #include "mm_services.h"
 #include "mm_charging.h"
+#include "mm_anchor.h"
 
 int mm_services_caller_anonymous(switch_channel_t *channel)
 {
@@ -103,7 +104,20 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 	char history[1024] = "";
 	int diversions = 0;
 
-	switch_channel_set_variable(channel, "bypass_media", "true");
+	{
+		int anchored = switch_true(switch_channel_get_variable(channel, "mmtel_anchor"));
+		if (anchored) {
+			/* Full-media anchor: FS owns signaling on both legs (S0b). The leg stays in an active
+			 * audio_bridge (CS_EXCHANGE_MEDIA), NOT the hibernating signal_bridge of bypass/proxy. */
+			switch_channel_set_variable(channel, "bypass_media", "false");
+			switch_channel_set_variable(channel, "proxy_media", "false");
+			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+			                  "MM_ANCHOR mode=full impu=%s\n",
+			                  switch_str_nil(switch_channel_get_variable(channel, "mmtel_served_impu")));
+		} else {
+			switch_channel_set_variable(channel, "bypass_media", "true");
+		}
+	}
 	switch_channel_set_variable(channel, "hangup_after_bridge", "true");
 
 	/* Reserve credit once, before ringing any callee, while the caller is still
@@ -127,6 +141,7 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 		char target[MM_TGT + 16];
 		const char *oir = switch_channel_get_variable(channel, "mmtel_oir");
 		const char *caller_num = switch_channel_get_variable(channel, "mmtel_caller_e164");
+		int anchored = switch_true(switch_channel_get_variable(channel, "mmtel_anchor"));
 		int cw = term && p->cw_active;   /* TS 24.615: indicate call-waiting + suppress CFB on busy */
 		int timeout = (term && p->cfnr_active && p->cfnr_timer > 0)
 					  ? p->cfnr_timer : gen->st.no_reply_timer;
@@ -140,7 +155,8 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 		switch_snprintf(target, sizeof(target), "%s%s", cur.number,
 			switch_true(switch_channel_get_variable(channel, "mmtel_npdi")) ? ";npdi=yes" : "");
 		switch_snprintf(dialstr, sizeof(dialstr),
-			"{ignore_early_media=false,origination_caller_id_number=%s%s%s%s%s%s}sofia/gateway/%s/%s",
+			"{%signore_early_media=false,origination_caller_id_number=%s%s%s%s%s%s}sofia/gateway/%s/%s",
+			anchored ? "proxy_media=false," : "",
 			zstr(caller_num) ? "anonymous" : caller_num,
 			!zstr(oir) ? ",origination_caller_id_name=Anonymous,sip_h_Privacy=id" : "",
 			cw ? ",sip_h_Alert-Info='<urn:alert:service:call-waiting>'" : "",
@@ -159,6 +175,11 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 				switch_channel_set_variable_printf(channel, "mmtel_answer_epoch", "%ld", ans);
 				switch_channel_set_variable_printf(channel, "mmtel_used_baseline", "%ld", ans);
 			}
+			if (anchored)   /* register the anchored call so a later STN-SR can find both legs */
+				mm_anchor_register(switch_channel_get_variable(channel, "mmtel_served_impu"),
+								   switch_core_session_get_uuid(session),
+								   switch_core_session_get_uuid(peer),
+								   gen->st.node_id);
 			mm_aoc_send(session, "aoc-s");   /* AoC-S: tariff at answer */
 			switch_ivr_multi_threaded_bridge(session, peer, NULL, NULL, NULL);
 			switch_core_session_rwunlock(peer);
