@@ -463,7 +463,10 @@ scenario_tiptir() {
 	# TIP control: +911140445021 has TIP subscribed (TIR inactive); identity passes through
 	run_uac "+911140445021" "+911140445005" 2000 term
 	expect_log "MM_TIP subscribed=1" "TIP: subscribed=1 logged for TIP-active subscriber"
-	if grep -q "MM_TIP.*withheld=1.*911140445021\|911140445021.*MM_TIP.*withheld=1" "$LOG"; then
+	# A subscribed caller must never be withheld: the contradiction marker "subscribed=1 withheld=1"
+	# must not appear (445020's TIR logs subscribed=0 withheld=1; 445021's TIP-present logs
+	# subscribed=1 with no withheld). Real invariant, unlike the prior number-adjacency grep.
+	if grep -q "MM_TIP subscribed=1 withheld=1" "$LOG"; then
 		FAIL=$((FAIL+1)); echo "FAIL: TIP subscribed call wrongly withheld"
 	else PASS=$((PASS+1)); echo "PASS: TIP subscribed call not withheld"; fi
 	stop_fs; stop_peer; stop_redis

@@ -132,6 +132,7 @@ void mm_transfer_on_refer(switch_event_t *event)
 	}
 
 	if (!(gen = mm_config_acquire())) return;
+	if (!gen->analysis) { mm_config_release(gen); return; }   /* defensive: match mmtel_inbound's contract */
 
 	/* Re-run number analysis on the target (E.164 + category). */
 	mm_analysis_run(gen->analysis, target, 1, cs, NULL, &tgt);

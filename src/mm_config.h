@@ -22,14 +22,14 @@ typedef struct mm_settings {
 	char conf_room_prefix[64];
 	char stn_sr[128];              /* SRVCC: Request-URI the MSC targets */
 	char node_id[64];              /* identity for the Redis anchor owner-pointer */
-	char anchor_media_mode[16];    /* "proxy" (this sub-project) | "full" (future) */
+	char anchor_media_mode[16];    /* "full" (this sub-project, S0b) | "proxy" (rejected: hibernates) */
 } mm_settings_t;
 
 typedef struct mm_cfg_gen {
 	switch_memory_pool_t *pool;
 	int refs;
 	mm_settings_t st;
-	struct mm_analysis *analysis;   /* NULL until Task 5 */
+	struct mm_analysis *analysis;   /* number-analysis engine; NULL only if config lacks <number-analysis> */
 	char source[16];                /* "xml" | "redis" */
 } mm_cfg_gen_t;
 
