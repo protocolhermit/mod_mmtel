@@ -469,6 +469,39 @@ scenario_tiptir() {
 	stop_fs; stop_peer; stop_redis
 }
 
+scenario_ect_attended() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# Warm-up: prime the Sh peer connection and cache the anchor-eligible profile.
+	run_uac "+911140445020" "+911140445007" 500 term
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 1
+	# Two-sipp attended REFER test:
+	#  UAC-2 (port 5062, uac_consult_attended.xml): consultation call to +911140445005
+	#    with FIXED Call-ID "mmtel-consult-attended@ims.test", holds 10s.
+	#  UAC-1 (port 5061, uac_refer_attended.xml): primary call to +911140445020, pauses 4s
+	#    (2s anchor + 2s consultation setup), then sends attended REFER with Replaces.
+	# Start consultation call first (sipp backgrounds itself; returns once sipp exits in ~12s)
+	run_uac "+911140445020" "+911140445007" 10000 term uac_consult_attended.xml 5062 &
+	local consult_pid=$!
+	sleep 2   # give consultation sipp time to establish before primary starts
+	# Start primary call with REFER; poll for anchor while it runs in background
+	run_uac "+911140445020" "+911140445007" 8000 term uac_refer_attended.xml &
+	local uac_bg=$!
+	local i anchored=0
+	for i in $(seq 1 20); do
+		if $FS_CLI -x "mmtel anchors" 2>/dev/null | grep -q "911140445020"; then anchored=1; break; fi
+		sleep 0.5
+	done
+	if [ "$anchored" -eq 1 ]; then PASS=$((PASS+1)); echo "PASS: anchored call registered before attended REFER";
+	else FAIL=$((FAIL+1)); echo "FAIL: anchor never registered for attended REFER"; fi
+	wait "$uac_bg" 2>/dev/null; wait "$consult_pid" 2>/dev/null
+	expect_log "MM_ECT type=attended target=\+911140445005 rights=1" "ECT attended: REFER+Replaces intercepted + rights ok"
+	expect_log "MM_ECT type=attended joined=1" "ECT attended: consultation dialog joined"
+	expect_peer "CCR .*type=2" "ECT attended: CCR-U observed on transfer"
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 1
+	stop_fs; stop_peer; stop_redis
+}
+
 scenario_ect_blind() {
 	gen_dnfile
 	start_redis; start_peer normal; start_fs
@@ -497,7 +530,7 @@ scenario_ect_blind() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind"
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

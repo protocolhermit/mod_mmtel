@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="ISO-8859-1" ?>
+<!DOCTYPE scenario SYSTEM "sipp.dtd">
+<scenario name="mmtel attended ECT consultation call">
+  <!-- Consultation dialog for attended ECT test. Establishes a call from
+       [field1] to +911140445005 with a FIXED Call-ID and FIXED From-tag
+       so that the primary REFER scenario (uac_refer_attended.xml) can reference
+       them with known literal values in the Replaces header.
+       Fixed Call-ID: mmtel-consult-attended@ims.test
+       Fixed From-tag: mmtelConsultTag
+       This scenario holds the call for ~10 seconds (long enough for the REFER to fire)
+       then BYEs. Run on port 5062; primary REFER runs on port 5061. -->
+  <send retrans="500">
+    <![CDATA[
+      INVITE sip:+911140445005@ims.test SIP/2.0
+      Via: SIP/2.0/UDP [local_ip]:[local_port];branch=[branch]
+      From: <sip:[field1]@ims.test>;tag=mmtelConsultTag
+      To: <sip:+911140445005@ims.test>
+      Call-ID: mmtel-consult-attended@ims.test
+      CSeq: 1 INVITE
+      Contact: <sip:[field1]@[local_ip]:[local_port]>
+      P-Asserted-Identity: <sip:[field1]@ims.test>
+      X-MMTel-Dir: [field3]
+      Max-Forwards: 70
+      Content-Type: application/sdp
+      Content-Length: [len]
+
+      v=0
+      o=user1 53655765 2353687638 IN IP4 [local_ip]
+      s=-
+      c=IN IP4 [local_ip]
+      t=0 0
+      m=audio 6002 RTP/AVP 0
+      a=rtpmap:0 PCMU/8000
+    ]]>
+  </send>
+  <recv response="100" optional="true"/>
+  <recv response="180" optional="true"/>
+  <recv response="183" optional="true"/>
+  <recv response="200" rtd="true"/>
+  <send>
+    <![CDATA[
+      ACK sip:+911140445005@127.0.0.1:5080 SIP/2.0
+      Via: SIP/2.0/UDP [local_ip]:[local_port];branch=[branch]
+      From: <sip:[field1]@ims.test>;tag=mmtelConsultTag
+      [last_To:]
+      Call-ID: mmtel-consult-attended@ims.test
+      CSeq: 1 ACK
+      Max-Forwards: 70
+      Content-Length: 0
+    ]]>
+  </send>
+  <!-- Hold the consultation call long enough for the REFER to fire (10s) -->
+  <pause milliseconds="10000"/>
+  <send retrans="500">
+    <![CDATA[
+      BYE sip:+911140445005@127.0.0.1:5080 SIP/2.0
+      Via: SIP/2.0/UDP [local_ip]:[local_port];branch=[branch]
+      From: <sip:[field1]@ims.test>;tag=mmtelConsultTag
+      [last_To:]
+      Call-ID: mmtel-consult-attended@ims.test
+      CSeq: 2 BYE
+      Max-Forwards: 70
+      Content-Length: 0
+    ]]>
+  </send>
+  <recv response="200" optional="true"/>
+</scenario>

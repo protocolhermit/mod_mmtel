@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="ISO-8859-1" ?>
+<!DOCTYPE scenario SYSTEM "sipp.dtd">
+<scenario name="mmtel uac attended REFER (Replaces)">
+  <!-- Attended ECT (Task 11): establishes the primary call, pauses for anchor
+       registration and for the consultation call (uac_consult_attended.xml on port 5062)
+       to be established, then sends REFER with a Replaces header referencing
+       the consultation dialog (fixed Call-ID: mmtel-consult-attended@ims.test).
+       S0b-confirmed fixes: bare [last_To:], explicit in-dialog R-URI, mandatory recvs.
+       FS attended REFER prefix: variable_transfer_destination="satt:<target>" (empirical). -->
+  <send retrans="500">
+    <![CDATA[
+      INVITE sip:[field0]@ims.test SIP/2.0
+      Via: SIP/2.0/UDP [local_ip]:[local_port];branch=[branch]
+      From: <sip:[field1]@ims.test>;tag=[pid]SIPpTag00[call_number]
+      To: <sip:[field0]@ims.test>
+      Call-ID: [call_id]
+      CSeq: 1 INVITE
+      Contact: <sip:[field1]@[local_ip]:[local_port]>
+      P-Asserted-Identity: <sip:[field1]@ims.test>
+      X-MMTel-Dir: [field3]
+      Max-Forwards: 70
+      Content-Type: application/sdp
+      Content-Length: [len]
+
+      v=0
+      o=user1 53655765 2353687637 IN IP4 [local_ip]
+      s=-
+      c=IN IP4 [local_ip]
+      t=0 0
+      m=audio 6000 RTP/AVP 0
+      a=rtpmap:0 PCMU/8000
+    ]]>
+  </send>
+  <recv response="100" optional="true"/>
+  <recv response="180" optional="true"/>
+  <recv response="183" optional="true"/>
+  <recv response="200" rtd="true"/>
+  <send>
+    <![CDATA[
+      ACK sip:[field0]@127.0.0.1:5080 SIP/2.0
+      Via: SIP/2.0/UDP [local_ip]:[local_port];branch=[branch]
+      From: <sip:[field1]@ims.test>;tag=[pid]SIPpTag00[call_number]
+      [last_To:]
+      Call-ID: [call_id]
+      CSeq: 1 ACK
+      Max-Forwards: 70
+      Content-Length: 0
+    ]]>
+  </send>
+  <!-- Pause 4s: 2s for anchor registration + 2s for consultation call to establish
+       (consultation sipp on port 5062 starts 1s before this scenario). -->
+  <pause milliseconds="4000"/>
+  <!-- Attended REFER: Refer-To points to +911140445005 with Replaces identifying
+       the consultation dialog by its fixed Call-ID + our From-tag. -->
+  <send retrans="500">
+    <![CDATA[
+      REFER sip:[field0]@127.0.0.1:5080 SIP/2.0
+      Via: SIP/2.0/UDP [local_ip]:[local_port];branch=[branch]
+      From: <sip:[field1]@ims.test>;tag=[pid]SIPpTag00[call_number]
+      [last_To:]
+      Call-ID: [call_id]
+      CSeq: 2 REFER
+      Contact: <sip:[field1]@[local_ip]:[local_port]>
+      Refer-To: <sip:+911140445005@ims.test?Replaces=mmtel-consult-attended%40ims.test%3Bfrom-tag%3DmmtelConsultTag>
+      Referred-By: <sip:[field1]@ims.test>
+      Max-Forwards: 70
+      Content-Length: 0
+    ]]>
+  </send>
+  <!-- FS answers 202 Accepted for attended REFER (fire-transfer-events=true) -->
+  <recv response="202"/>
+  <!-- FS sends NOTIFY with transfer progress -->
+  <recv request="NOTIFY"/>
+  <pause milliseconds="2000"/>
+  <send retrans="500">
+    <![CDATA[
+      BYE sip:[field0]@127.0.0.1:5080 SIP/2.0
+      Via: SIP/2.0/UDP [local_ip]:[local_port];branch=[branch]
+      From: <sip:[field1]@ims.test>;tag=[pid]SIPpTag00[call_number]
+      [last_To:]
+      Call-ID: [call_id]
+      CSeq: 3 BYE
+      Max-Forwards: 70
+      Content-Length: 0
+    ]]>
+  </send>
+  <recv response="200" optional="true"/>
+</scenario>
