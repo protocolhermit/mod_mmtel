@@ -79,3 +79,23 @@ integration test to cover BYE-driven teardown end to end.
   could run); do not disable the event binding.
 - **Changing `redis-*` settings needs a module reload/restart** — `mmtel reload` swaps the
   config generation but keeps the existing Redis connection pool.
+- **Full-media anchor is used only for anchor-eligible subscribers.** The anchor pipeline
+  (full-media originate via `mm_anchor`) is entered only when a subscriber's simservs
+  profile carries at least one of `srvcc_eligible`, `tir_active`, `tip_subscribed`, or
+  `ect_allowed`. All other calls continue on the existing `bypass_media` signal-bridge path.
+  Profile flags are evaluated per-call from the Sh/Redis cache; no per-subscriber
+  configuration is needed on the FreeSWITCH side beyond loading mod_mmtel.
+- **SRVCC STN-SR must land on the owning node.** The anchor table is node-local (in-process
+  hash). An STN-SR INVITE that arrives at a different cluster node yields a 305 Use-Proxy
+  response pointing at the owning node's contact. In a Kamailio cluster, configure
+  `dispatcher` or a consistent-hash route so the STN-SR URI resolves to the node that
+  anchored the call. Single-node deployments are unaffected. Wrong-node behavior is tested
+  via the `MM_SRVCC reject reason=no-call` path only (no cross-node integration test exists).
+- **ECT AS-side barring is checked and logged but not enforced at the media plane** in this
+  FreeSWITCH version. When `fire-transfer-events=true`, FreeSWITCH executes the REFER
+  transfer concurrently with raising the `sofia::transferor` event — the AS cannot own the
+  transfer exclusively. Conversely, `disable-transfer=true` prevents the event entirely,
+  so the AS cannot observe the REFER at all. The implemented approach fires the barring
+  decision to the log (`MM_ECT reject reason=barred`) and relies on the S-CSCF to re-apply
+  barring when the transfer INVITE re-traverses it in real IMS. Use `disable-transfer=true`
+  on the profile to silence the sofia event and rely wholly on S-CSCF enforcement.

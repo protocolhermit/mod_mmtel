@@ -1,2 +1,6 @@
 mod_mmtel.so
 .superpowers/
+# sipp/FUSE transient artifacts
+*.fuse_hidden*
+*_errors.log
+(null)_*

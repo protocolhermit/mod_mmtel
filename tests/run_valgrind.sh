@@ -29,10 +29,45 @@ if ! $FS_CLI -x "status" 2>/dev/null | grep -q UP; then
 fi
 sleep 6
 
+# ── 1. Plain routed + charged call ──────────────────────────────────────────
 printf 'SEQUENTIAL\n+911140445001;+911140445007;4000;term\n' > /tmp/mm_fs/uac.csv
 sipp 127.0.0.1:5080 -sf "$DIR/sipp/uac_call.xml" -inf /tmp/mm_fs/uac.csv \
 	-m 1 -l 1 -timeout 120s -p 5061 >/dev/null 2>&1
 sleep 4
+
+# ── 2. Anchored call (+911140445020 is SRVCC-eligible / anchor-eligible) ────
+printf 'SEQUENTIAL\n+911140445020;+911140445005;4000;term\n' > /tmp/mm_fs/uac_anchor.csv
+sipp 127.0.0.1:5080 -sf "$DIR/sipp/uac_call.xml" -inf /tmp/mm_fs/uac_anchor.csv \
+	-m 1 -l 1 -timeout 120s -p 5063 >/dev/null 2>&1
+$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1
+sleep 3
+# ponytail: anchor table entries are pool-allocated and freed at pool destroy;
+#           mm_anchor_evict only removes the hash reference — no leak expected here.
+
+# ── 3. SRVCC STN-SR handover (anchor then swap) ─────────────────────────────
+printf 'SEQUENTIAL\n+911140445020;+911140445005;8000;term\n' > /tmp/mm_fs/uac_srvcc.csv
+sipp 127.0.0.1:5080 -sf "$DIR/sipp/uac_call.xml" -inf /tmp/mm_fs/uac_srvcc.csv \
+	-m 1 -l 1 -timeout 120s -p 5064 >/dev/null 2>&1 &
+SRVCC_UAC=$!
+# Poll until the anchored call registers in the table (mirrors scenario_srvcc)
+for i in $(seq 1 20); do
+	$FS_CLI -x "mmtel anchors" 2>/dev/null | grep -q "911140445020" && break
+	sleep 0.5
+done
+printf 'SEQUENTIAL\n;;0;term\n' > /tmp/mm_fs/uac_stnsr.csv
+sipp 127.0.0.1:5080 -sf "$DIR/sipp/uac_srvcc_stnsr.xml" -inf /tmp/mm_fs/uac_stnsr.csv \
+	-m 1 -l 1 -timeout 60s -p 5065 >/dev/null 2>&1
+$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1
+kill "$SRVCC_UAC" 2>/dev/null; wait "$SRVCC_UAC" 2>/dev/null
+sleep 3
+
+# ── 4. ECT blind transfer (anchor then in-dialog REFER) ─────────────────────
+printf 'SEQUENTIAL\n+911140445020;+911140445007;4000;term\n' > /tmp/mm_fs/uac_ect.csv
+sipp 127.0.0.1:5080 -sf "$DIR/sipp/uac_refer_blind.xml" -inf /tmp/mm_fs/uac_ect.csv \
+	-m 1 -l 1 -timeout 120s -p 5066 >/dev/null 2>&1
+$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1
+sleep 3
+
 # Unload mod_mmtel cleanly first so mod_mmtel_shutdown -> mm_redis_shutdown (redisFree) frees
 # the pooled hiredis connection buffers; otherwise a plain "shutdown now" force-kills FS before
 # module shutdown and those fixed connection sds buffers show as leaked under our own frames.
@@ -45,8 +80,8 @@ kill "$REDIS" 2>/dev/null
 OFFENDING=$(awk '
 /are (definitely|indirectly) lost/ { inrec = 1; rec = $0; next }
 inrec && /(at|by) 0x/ { rec = rec "\n" $0; next }
-inrec { if (rec !~ /fd_dict_new|os0dup_int|gnutls/ && rec ~ /mm_config|mm_redis|mm_analysis|mm_profile|mm_services|mm_charging|mod_mmtel/) print rec "\n"; inrec = 0; rec = "" }
-END { if (inrec && rec !~ /fd_dict_new|os0dup_int|gnutls/ && rec ~ /mm_config|mm_redis|mm_analysis|mm_profile|mm_services|mm_charging|mod_mmtel/) print rec }
+inrec { if (rec !~ /fd_dict_new|os0dup_int|gnutls/ && rec ~ /mm_config|mm_redis|mm_analysis|mm_profile|mm_services|mm_charging|mm_anchor|mm_transfer|mod_mmtel/) print rec "\n"; inrec = 0; rec = "" }
+END { if (inrec && rec !~ /fd_dict_new|os0dup_int|gnutls/ && rec ~ /mm_config|mm_redis|mm_analysis|mm_profile|mm_services|mm_charging|mm_anchor|mm_transfer|mod_mmtel/) print rec }
 ' "$VLOG")
 if [ -n "$OFFENDING" ]; then
 	echo "FAIL: leaks traced to mod_mmtel frames — see $VLOG"
