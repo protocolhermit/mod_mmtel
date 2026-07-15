@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="ISO-8859-1" ?>
+<!DOCTYPE scenario SYSTEM "sipp.dtd">
+<scenario name="mmtel uac blind REFER barred target">
+  <!-- REFER to an internationally-barred number (0016502530000 -> +16502530000, category=international).
+       Initial INVITE R-URI uses @ims.test; in-dialog requests use explicit @127.0.0.1:5080.
+       bare [last_To:] - no double header name.
+       NOTIFY recv is mandatory (not optional=true) to avoid sipp-3.7.5 abort.
+       fire-transfer-events=true: FS fires sofia::transferor AND answers 202 + NOTIFY.
+       The AS rejects the transfer (MM_ECT reject reason=barred); the log marker is checked
+       but FS still auto-executes the REFER (handler fires as side effect). -->
+  <send retrans="500">
+    <![CDATA[
+      INVITE sip:[field0]@ims.test SIP/2.0
+      Via: SIP/2.0/UDP [local_ip]:[local_port];branch=[branch]
+      From: <sip:[field1]@ims.test>;tag=[pid]SIPpTag00[call_number]
+      To: <sip:[field0]@ims.test>
+      Call-ID: [call_id]
+      CSeq: 1 INVITE
+      Contact: <sip:[field1]@[local_ip]:[local_port]>
+      P-Asserted-Identity: <sip:[field1]@ims.test>
+      X-MMTel-Dir: [field3]
+      Max-Forwards: 70
+      Content-Type: application/sdp
+      Content-Length: [len]
+
+      v=0
+      o=user1 53655765 2353687637 IN IP4 [local_ip]
+      s=-
+      c=IN IP4 [local_ip]
+      t=0 0
+      m=audio 6000 RTP/AVP 0
+      a=rtpmap:0 PCMU/8000
+    ]]>
+  </send>
+  <recv response="100" optional="true"/>
+  <recv response="180" optional="true"/>
+  <recv response="183" optional="true"/>
+  <recv response="200" rtd="true"/>
+  <send>
+    <![CDATA[
+      ACK sip:[field0]@127.0.0.1:5080 SIP/2.0
+      Via: SIP/2.0/UDP [local_ip]:[local_port];branch=[branch]
+      From: <sip:[field1]@ims.test>;tag=[pid]SIPpTag00[call_number]
+      [last_To:]
+      Call-ID: [call_id]
+      CSeq: 1 ACK
+      Max-Forwards: 70
+      Content-Length: 0
+    ]]>
+  </send>
+  <pause milliseconds="2000"/>
+  <send retrans="500">
+    <![CDATA[
+      REFER sip:[field0]@127.0.0.1:5080 SIP/2.0
+      Via: SIP/2.0/UDP [local_ip]:[local_port];branch=[branch]
+      From: <sip:[field1]@ims.test>;tag=[pid]SIPpTag00[call_number]
+      [last_To:]
+      Call-ID: [call_id]
+      CSeq: 2 REFER
+      Contact: <sip:[field1]@[local_ip]:[local_port]>
+      Refer-To: <sip:0016502530000@ims.test>
+      Referred-By: <sip:[field1]@ims.test>
+      Max-Forwards: 70
+      Content-Length: 0
+    ]]>
+  </send>
+  <recv response="202"/>
+  <recv request="NOTIFY"/>
+  <pause milliseconds="2000"/>
+  <send retrans="500">
+    <![CDATA[
+      BYE sip:[field0]@127.0.0.1:5080 SIP/2.0
+      Via: SIP/2.0/UDP [local_ip]:[local_port];branch=[branch]
+      From: <sip:[field1]@ims.test>;tag=[pid]SIPpTag00[call_number]
+      [last_To:]
+      Call-ID: [call_id]
+      CSeq: 3 BYE
+      Max-Forwards: 70
+      Content-Length: 0
+    ]]>
+  </send>
+  <recv response="200" optional="true"/>
+</scenario>

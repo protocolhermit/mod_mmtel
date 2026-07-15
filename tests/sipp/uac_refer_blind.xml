@@ -1,6 +1,16 @@
 <?xml version="1.0" encoding="ISO-8859-1" ?>
 <!DOCTYPE scenario SYSTEM "sipp.dtd">
 <scenario name="mmtel uac blind REFER">
+  <!-- Fixed (S0b):
+       - Initial INVITE R-URI uses @ims.test so mmtel canonicalizes the IMPU correctly.
+       - In-dialog requests (ACK, REFER, BYE) use explicit sip:[field0]@127.0.0.1:5080
+         (not [next_url] which resolves empty in sipp-3.7.5 here).
+       - bare [last_To:] (not "To: [last_To:]" which produces double header name).
+       - NOTIFY recv is mandatory (not optional=true) — a recv optional before a pause
+         aborts sipp-3.7.5 at scenario load.
+       - fire-transfer-events=true: FS fires sofia::transferor event AND answers 202
+         + sends NOTIFY with the transfer result.
+       REFER target +911140445005 (ect_allowed subscriber, no outgoing bar). -->
   <send retrans="500">
     <![CDATA[
       INVITE sip:[field0]@ims.test SIP/2.0
@@ -31,41 +41,43 @@
   <recv response="200" rtd="true"/>
   <send>
     <![CDATA[
-      ACK [next_url] SIP/2.0
+      ACK sip:[field0]@127.0.0.1:5080 SIP/2.0
       Via: SIP/2.0/UDP [local_ip]:[local_port];branch=[branch]
       From: <sip:[field1]@ims.test>;tag=[pid]SIPpTag00[call_number]
-      To: [last_To:]
+      [last_To:]
       Call-ID: [call_id]
       CSeq: 1 ACK
       Max-Forwards: 70
       Content-Length: 0
     ]]>
   </send>
-  <pause milliseconds="1500"/>
+  <pause milliseconds="2000"/>
   <send retrans="500">
     <![CDATA[
-      REFER [next_url] SIP/2.0
+      REFER sip:[field0]@127.0.0.1:5080 SIP/2.0
       Via: SIP/2.0/UDP [local_ip]:[local_port];branch=[branch]
       From: <sip:[field1]@ims.test>;tag=[pid]SIPpTag00[call_number]
-      To: [last_To:]
+      [last_To:]
       Call-ID: [call_id]
       CSeq: 2 REFER
       Contact: <sip:[field1]@[local_ip]:[local_port]>
-      Refer-To: <sip:+911140445050@ims.test>
+      Refer-To: <sip:+911140445005@ims.test>
       Referred-By: <sip:[field1]@ims.test>
       Max-Forwards: 70
       Content-Length: 0
     ]]>
   </send>
-  <recv response="202" optional="true"/>
-  <recv request="NOTIFY" optional="true"/>
+  <!-- fire-transfer-events=true: FS answers 202 Accepted + fires sofia::transferor event -->
+  <recv response="202"/>
+  <!-- FS sends NOTIFY with transfer progress (mandatory: optional-recv before pause aborts sipp) -->
+  <recv request="NOTIFY"/>
   <pause milliseconds="2000"/>
   <send retrans="500">
     <![CDATA[
-      BYE [next_url] SIP/2.0
+      BYE sip:[field0]@127.0.0.1:5080 SIP/2.0
       Via: SIP/2.0/UDP [local_ip]:[local_port];branch=[branch]
       From: <sip:[field1]@ims.test>;tag=[pid]SIPpTag00[call_number]
-      To: [last_To:]
+      [last_To:]
       Call-ID: [call_id]
       CSeq: 3 BYE
       Max-Forwards: 70

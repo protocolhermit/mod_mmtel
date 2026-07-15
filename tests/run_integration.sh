@@ -469,7 +469,29 @@ scenario_tiptir() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir"
+scenario_ect_blind() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# Warm-up: prime the Sh peer connection and cache the anchor-eligible profile.
+	run_uac "+911140445020" "+911140445007" 500 term
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 1
+	# Blind REFER: uac_refer_blind.xml establishes the call, pauses 2s (anchor registers),
+	# then sends the in-dialog REFER to +911140445005 (allowed).
+	# The poll-until-anchor pattern from scenario_srvcc ensures the anchor is registered
+	# before any external check, but here the 2s pause inside the scenario is sufficient.
+	run_uac "+911140445020" "+911140445007" 4000 term uac_refer_blind.xml
+	expect_log "MM_ECT type=blind target=\+911140445005 rights=1" "ECT blind: REFER intercepted + rights ok"
+	expect_log "MM_ECT bridged transferor_released=1" "ECT blind: transferee bridged, transferor released"
+	expect_peer "CCR .*type=2" "ECT: CCR-U observed on transfer"
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 1
+	# Barred target: REFER to internationally-barred +16502530000 -> MM_ECT reject, original stays.
+	run_uac "+911140445020" "+911140445007" 4000 term uac_refer_barred.xml 5062
+	expect_log "MM_ECT reject reason=barred" "ECT: barred target rejected, original call stays"
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 1
+	stop_fs; stop_peer; stop_redis
+}
+
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

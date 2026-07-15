@@ -71,6 +71,9 @@ PROFILES = {
         '<terminating-identity-presentation-restriction active="true">'
         '<default-behaviour>presentation-restricted</default-behaviour>'
         '</terminating-identity-presentation-restriction>'
+        '<outgoing-communication-barring active="true">'
+        '<rule><conditions><category>international</category></conditions></rule>'
+        '</outgoing-communication-barring>'
         '<explicit-communication-transfer active="true"/>'),
     # +911140445021: TIR inactive, TIP subscribed (caller can see connected identity).
     # Used as TIP control: subscribed+unrestricted -> identity passes through (no withheld).

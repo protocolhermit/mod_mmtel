@@ -7,6 +7,7 @@
 #include "mm_charging.h"
 #include "mm_supp.h"
 #include "mm_anchor.h"
+#include "mm_transfer.h"
 
 SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load);
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown);
@@ -148,6 +149,9 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 	if (mm_anchor_needs(&profile)) {
 		switch_channel_set_variable(channel, "mmtel_anchor", "1");
 		switch_channel_set_variable(channel, "mmtel_served_impu", impu);
+		/* Export call_source so the REFER handler can re-analyse the transfer target
+		 * (ponytail: stored on channel, available as event header variable_mmtel_call_source). */
+		switch_channel_set_variable(channel, "mmtel_call_source", profile.call_source);
 	}
 
 	/* CONF (TS 24.605): a call to the conference-factory URI joins a local mod_conference room
@@ -317,6 +321,7 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load)
 				   "status|anchors|reload|flush_cache [impu]|analyze <number> [calling|called] [call-source=<cs>] [pani=<hdr>]|mwi <impu> messages-waiting=yes|no [voice-new=N voice-old=N account=<uri>]");
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_charging_on_hangup, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_anchor_on_hangup, NULL);
+	switch_event_bind("mod_mmtel", SWITCH_EVENT_CUSTOM, "sofia::transferor", mm_transfer_on_refer, NULL);
 	switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE, "mmtel: module loaded\n");
 	return SWITCH_STATUS_SUCCESS;
 }
@@ -325,6 +330,7 @@ SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown)
 {
 	switch_event_unbind_callback(mm_charging_on_hangup);
 	switch_event_unbind_callback(mm_anchor_on_hangup);
+	switch_event_unbind_callback(mm_transfer_on_refer);
 	mm_charging_shutdown();   /* cancel pending quota tasks before this .so unmaps */
 	mm_anchor_shutdown();
 	mm_config_shutdown();
