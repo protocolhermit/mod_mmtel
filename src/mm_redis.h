@@ -9,6 +9,8 @@ switch_status_t mm_redis_get(const char *key, char **out_val);
 switch_status_t mm_redis_setex(const char *key, int ttl_s, const char *val);
 switch_status_t mm_redis_del(const char *key);
 int mm_redis_scan_del(const char *pattern);
+/* Atomic INCRBY key delta, then set TTL. *out = new value. Non-fatal if redis down. */
+switch_status_t mm_redis_incrby(const char *key, long delta, int ttl_s, long *out);
 int mm_redis_up(void);
 const char *mm_redis_prefix(void);
 const char *mm_redis_endpoint(void);
