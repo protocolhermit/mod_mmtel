@@ -548,9 +548,10 @@ scenario_media_anchor() {
 	start_redis; start_peer normal; start_fs
 	# +911140445030: PRBT subscriber -> call is anchored -> shows in `mmtel anchors`
 	run_uac "+911140445030" "+911140445007" 1500 term uac_call.xml &
+	UACPID=$!
 	sleep 1
 	expect_api "mmtel anchors" "impu=sip:\+911140445030@ims.test" "PRBT subscriber is anchored"
-	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; wait
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; wait "$UACPID"
 	expect_log "MM_PIPE dir=term impu=sip:\+911140445030@ims.test .*srvcc=0 tir=0 tip=0 ect=0" "PRBT anchor is not an SRVCC/TIR/TIP/ECT trigger"
 	stop_fs; stop_peer; stop_redis
 }
@@ -588,9 +589,10 @@ scenario_media_conf() {
 	start_redis; start_peer normal; start_fs
 	# Regression: local CONF still routes into a mod_conference room under the unified mode.
 	run_uac "conf-factory" "+911140445001" 1500 term uac_call.xml &
+	UACPID=$!
 	sleep 1
 	expect_log "MM_CONF room=mmtel-adhoc-conf-factory .*mode=local" "CONF routes locally under shared media mode"
-	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; wait
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; wait "$UACPID"
 	stop_fs; stop_peer; stop_redis
 }
 

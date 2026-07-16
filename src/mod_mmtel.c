@@ -200,7 +200,7 @@ SWITCH_STANDARD_API(mmtel_api_function)
 				gen->st.max_diversions, gen->st.no_reply_timer,
 				gen->st.on_hss_failure, gen->st.on_ocs_failure, gen->st.default_domain);
 			stream->write_function(stream, "conference: mode=%s factory-match=%s room-prefix=%s\n",
-				gen->st.conf_mode, gen->st.conf_factory_match, gen->st.conf_room_prefix);
+				mm_media_mode(gen), gen->st.conf_factory_match, gen->st.conf_room_prefix);
 			if (gen->analysis) mm_analysis_status(gen->analysis, stream);
 			mm_config_release(gen);
 		} else {

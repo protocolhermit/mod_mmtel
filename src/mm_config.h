@@ -17,7 +17,6 @@ typedef struct mm_settings {
 	int redis_timeout_ms;
 	int redis_pool_size;
 	char redis_prefix[32];
-	char conf_mode[16];            /* CONF (TS 24.605): local | mrfp */
 	char conf_factory_match[128];  /* PCRE matched against the Request-URI */
 	char conf_room_prefix[64];
 	char stn_sr[128];              /* SRVCC: Request-URI the MSC targets */
