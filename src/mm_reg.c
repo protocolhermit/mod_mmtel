@@ -55,7 +55,7 @@ static long serialize_contacts(const mm_reg_contact_t *c, int n, char *buf, size
 }
 
 static void write_set(const char *impu, mm_reg_contact_t *c, int n) {
-	char key[384], buf[MM_REG_MAX_CONTACTS * 512];
+	char key[384], buf[MM_REG_MAX_CONTACTS * 700];
 	long now = (long)switch_epoch_time_now(NULL), maxexp;
 	reg_key(impu, key, sizeof(key));
 	if (n <= 0) { mm_redis_del(key); return; }
@@ -159,11 +159,13 @@ long mm_reg_dialog_incr(const char *impu, int ttl_s) {
 }
 long mm_reg_dialog_decr(const char *impu) {
 	char cimpu[256], key[384]; long out = -1;
+	switch_status_t st;
 	if (zstr(impu)) return -1;
 	mm_profile_canonicalize_impu(impu, cimpu, sizeof(cimpu));
 	dlg_key(cimpu, key, sizeof(key));
-	mm_redis_incrby(key, -1, 14400, &out);
-	if (out < 0) { mm_redis_del(key); out = 0; }   /* floor at 0 */
+	st = mm_redis_incrby(key, -1, 0, &out);        /* ttl 0: do not refresh TTL on call end */
+	if (st != SWITCH_STATUS_SUCCESS) return -1;     /* redis error: do NOT delete the counter */
+	if (out < 0) { mm_redis_del(key); out = 0; }   /* floor at 0 (counter went negative) */
 	return out;
 }
 long mm_reg_dialog_count(const char *impu) {
