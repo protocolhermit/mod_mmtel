@@ -107,6 +107,19 @@
             <param name="auth-calls" value="false"/>
           </settings>
         </profile>
+        <!-- S-REG spike: REGISTER-accepting probe profile (Task 1) -->
+        <profile name="reg">
+          <settings>
+            <param name="sip-ip" value="127.0.0.1"/>
+            <param name="sip-port" value="5075"/>
+            <param name="rtp-ip" value="127.0.0.1"/>
+            <param name="context" value="isc"/>
+            <param name="dialplan" value="XML"/>
+            <param name="auth-calls" value="false"/>
+            <param name="accept-blind-reg" value="true"/>
+            <param name="inbound-bypass-media" value="false"/>
+          </settings>
+        </profile>
       </profiles>
     </configuration>
     <configuration name="mmtel.conf" description="MMTel AS">
