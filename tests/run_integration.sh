@@ -398,6 +398,7 @@ scenario_cw_busy() {
 	rcli DEL mmtel:dlg:sip:+911140445056@ims.test >/dev/null
 	run_uac "+911140445056" "+911140445007" 2000 term
 	expect_log "MM_ROUTE target=\+911140445056" "idle callee routes normally"
+	expect_log "MM_CW active=1 busy=0" "idle CW-active callee logs busy=0 (not treated as busy)"
 	stop_fs; stop_peer; stop_redis
 }
 
