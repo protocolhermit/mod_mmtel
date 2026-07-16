@@ -4,6 +4,10 @@
 #include "mm_config.h"
 #include <ctype.h>
 
+/* How long a fully-deregistered IMPU's key is retained as an empty blob, so a read can tell
+ * "was registered, 0 live contacts" (UNREACHABLE) from "never registered" (UNKNOWN). */
+#define MM_REG_DEREG_RETAIN_S 300
+
 /* Value under mmtel:reg:<impu> is one contact per line:
  *   contact \t gruu \t expires_epoch \t q \t call_id \n
  * ponytail: tab/newline-delimited instead of the spec's illustrative JSON — same fields,
@@ -110,10 +114,8 @@ static void write_set(const char *impu, mm_reg_contact_t *c, int n) {
 	long now = (long)switch_epoch_time_now(NULL), maxexp;
 	reg_key(impu, key, sizeof(key));
 	if (n <= 0) {
-		/* ponytail: retain key with empty blob for 300s so CFNRc can distinguish
-		 * "was registered, 0 live contacts" (UNREACHABLE) from "never registered" (UNKNOWN).
-		 * Upgrade path: make retention TTL configurable if operators need a shorter window. */
-		mm_redis_setex(key, 300, "");
+		/* Upgrade path: make MM_REG_DEREG_RETAIN_S configurable if operators need a shorter window. */
+		mm_redis_setex(key, MM_REG_DEREG_RETAIN_S, "");
 		return;
 	}
 	maxexp = serialize_contacts(c, n, buf, sizeof(buf));
@@ -262,10 +264,13 @@ long mm_reg_dialog_count(const char *impu) {
 
 void mm_reg_status(const char *impu, switch_stream_handle_t *stream) {
 	mm_reg_contact_t c[MM_REG_MAX_CONTACTS];
+	char cimpu[256];
 	int n, i;
 	if (zstr(impu)) { stream->write_function(stream, "-ERR usage: mmtel reg <impu>\n"); return; }
-	n = mm_reg_lookup(impu, c, MM_REG_MAX_CONTACTS);
-	stream->write_function(stream, "impu=%s contacts=%d dialogs=%ld\n", impu, n, mm_reg_dialog_count(impu));
+	/* Print the canonical IMPU the store is actually keyed by, not the raw argument. */
+	mm_profile_canonicalize_impu(impu, cimpu, sizeof(cimpu));
+	n = mm_reg_lookup(cimpu, c, MM_REG_MAX_CONTACTS);
+	stream->write_function(stream, "impu=%s contacts=%d dialogs=%ld\n", cimpu, n, mm_reg_dialog_count(cimpu));
 	for (i = 0; i < n; i++)
 		stream->write_function(stream, "  contact=%s gruu=%s expires=%ld q=%s\n",
 		    c[i].contact, c[i].gruu, c[i].expires, c[i].q);
@@ -313,7 +318,7 @@ void mm_reg_on_register(switch_event_t *event) {
 void mm_reg_on_hangup(switch_event_t *event) {
 	const char *impu = switch_event_get_header(event, "variable_mmtel_dlg_impu");
 	if (!zstr(impu)) {
-		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE,
+		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_DEBUG,
 		    "MM_DLG hangup impu=%s\n", impu);
 		mm_reg_dialog_decr(impu);
 	}

@@ -218,6 +218,7 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 					size_t u = 0; endpoints[0] = '\0';
 					for (i = 0; i < nct; i++) {
 						const char *ruri = !zstr(ct[i].gruu) ? ct[i].gruu : ct[i].contact;
+						if (u >= sizeof(endpoints)) break;   /* defensive: buffer full (unreachable at 8 contacts) */
 						u += (size_t)switch_snprintf(endpoints + u, sizeof(endpoints) - u,
 						                             "%ssofia/gateway/%s/%s",
 						                             i ? "," : "", gen->st.scscf_gateway, ruri);
