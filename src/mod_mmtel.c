@@ -361,6 +361,9 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load)
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_charging_on_hangup, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_anchor_on_hangup, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CUSTOM, "sofia::transferor", mm_transfer_on_refer, NULL);
+	switch_event_bind("mod_mmtel", SWITCH_EVENT_CUSTOM, "sofia::register",   mm_reg_on_register, NULL);
+	switch_event_bind("mod_mmtel", SWITCH_EVENT_CUSTOM, "sofia::unregister", mm_reg_on_register, NULL);
+	switch_event_bind("mod_mmtel", SWITCH_EVENT_CUSTOM, "sofia::expire",     mm_reg_on_register, NULL);
 	switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE, "mmtel: module loaded\n");
 	return SWITCH_STATUS_SUCCESS;
 }
@@ -370,6 +373,7 @@ SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown)
 	switch_event_unbind_callback(mm_charging_on_hangup);
 	switch_event_unbind_callback(mm_anchor_on_hangup);
 	switch_event_unbind_callback(mm_transfer_on_refer);
+	switch_event_unbind_callback(mm_reg_on_register);
 	mm_charging_shutdown();   /* cancel pending quota tasks before this .so unmaps */
 	mm_anchor_shutdown();
 	mm_config_shutdown();

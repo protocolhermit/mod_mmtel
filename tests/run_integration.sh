@@ -622,6 +622,10 @@ scenario_reg_ingest() {
 	# deregister one
 	api "mmtel register sip:+911140445070@ims.test contact=sip:dev2@10.0.0.2:5060 expires=0" >/dev/null
 	expect_api "mmtel reg sip:+911140445070@ims.test" "contacts=1" "expires=0 deregisters that contact"
+	# SIP REGISTER via sofia::register event (AoR from uac_register.xml: +911140445090@ims.test)
+	sipp 127.0.0.1:5075 -sf "$DIR/sipp/uac_register.xml" -m 1 -p 5076 >/dev/null 2>&1
+	sleep 1
+	expect_api "mmtel reg sip:+911140445090@ims.test" "contacts=[1-9]" "SIP REGISTER ingested via sofia::register"
 	stop_fs; stop_redis
 }
 

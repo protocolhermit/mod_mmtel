@@ -188,5 +188,33 @@ void mm_reg_status(const char *impu, switch_stream_handle_t *stream) {
 		    c[i].contact, c[i].gruu, c[i].expires, c[i].q);
 }
 
-void mm_reg_on_register(switch_event_t *event) { (void)event; }
+void mm_reg_on_register(switch_event_t *event) {
+	/* S-REG spike findings: headers present on sofia::register are from-user, from-host,
+	 * contact, expires, call-id, Event-Subclass.
+	 * P-Associated-URI is NOT copied onto the event by FreeSWITCH (S-REG spike confirmed absent),
+	 * so associated is always NULL here — implicit reg sets come only via the API path.
+	 * pub-gruu / temp-gruu are also absent; gruu is passed as NULL (contact != gruu). */
+	const char *sub     = switch_event_get_header(event, "Event-Subclass");
+	const char *aor     = switch_event_get_header(event, "from-user");
+	const char *host    = switch_event_get_header(event, "from-host");
+	const char *contact = switch_event_get_header(event, "contact");
+	const char *expstr  = switch_event_get_header(event, "expires");
+	const char *callid  = switch_event_get_header(event, "call-id");
+	char impu[256];
+	int expires = zstr(expstr) ? -1 : atoi(expstr);
+	if (zstr(aor) || zstr(contact)) return;
+	switch_snprintf(impu, sizeof(impu), "sip:%s@%s", aor, zstr(host) ? "ims.test" : host);
+	/* sofia::unregister and sofia::expire assumed to carry the same header set (unverified —
+	 * not observed firing during the S-REG spike; treat them as removals). */
+	if (sub && (switch_stristr("unregister", sub) || switch_stristr("expire", sub))) {
+		mm_reg_unregister(impu, contact);
+		return;
+	}
+	mm_reg_register(impu, contact,
+	                NULL  /* gruu: absent from event (S-REG spike) */,
+	                NULL  /* q */,
+	                callid, expires,
+	                NULL  /* associated: P-Associated-URI absent from event (S-REG spike) */,
+	                3600);
+}
 void mm_reg_on_hangup(switch_event_t *event) { (void)event; }
