@@ -33,12 +33,32 @@ refresh the Redis copy. In-flight calls finish on the generation they started
 with. Broken config (bad regex, missing scscf-gateway) is rejected; the running
 config keeps serving. Changing redis-* params requires a FreeSWITCH restart.
 
+A `<registration>` block tunes the registration-state store:
+
+    <registration>
+      <param name="reg-default-expires" value="3600"/>   <!-- used when a REGISTER omits Expires -->
+      <param name="dialog-count-ttl"    value="14400"/>   <!-- self-heal ceiling for a missed decrement -->
+    </registration>
+
+Call-forwarding-on-not-reachable (CFNRc) is a `<communication-diversion>` rule with a
+`<not-reachable/>` condition in the subscriber's simservs profile:
+
+    <rule id="cfnrc"><conditions><not-reachable/></conditions><target>sip:vm@ims.test</target></rule>
+
 ## API
 
     mmtel status
     mmtel reload
     mmtel flush_cache [impu]
     mmtel analyze <number> [calling|called] [call-source=<cs>] [pani=<hdr>]
+    mmtel register <impu> contact=<uri> [expires=N gruu=<uri> q=<0..1> call-id=<id> associated=<impu,impu>]
+    mmtel unregister <impu> [contact=<uri>]
+    mmtel reg <impu>
+
+`register`/`unregister`/`reg` drive the registration-state store (below). A
+third-party SIP REGISTER arriving on the isc profile is ingested automatically via
+the `sofia::register` event; the API path exists for tests, the voicemail server,
+and any 3rd-party trigger. `expires=0` deregisters that contact.
 
 ## Dialplan
 
@@ -106,3 +126,37 @@ integration test to cover BYE-driven teardown end to end.
   deliberately **not** sent — you will see `MM_CHARGING ccr-u skipped … no-session-id` in the log
   instead. That marker is benign (e.g. a transfer of a call whose CCR-Initial never established a
   session), not an error.
+
+### Registration state & multi-device (sub-project 5)
+
+- **Registration state lives only in Redis** (`mmtel:reg:<impu>`, `mmtel:dlg:<impu>`); no
+  per-subscriber state is held in module RAM. A third-party SIP REGISTER on the isc profile is
+  mirrored to Redis via the `sofia::register`/`::unregister`/`::expire` event binds; the
+  `mmtel register` API is the equivalent programmatic trigger.
+- **The SIP REGISTER event carries neither P-Associated-URI nor a GRUU** in this FreeSWITCH
+  build (established empirically — see `SPIKE_FINDINGS.md` S-REG). Therefore **implicit
+  registration sets** (fan-out to associated IMPUs) and **GRUU targeting** are available **only
+  through the API** `associated=`/`gruu=` parameters, not from an ingested SIP REGISTER. A
+  SIP-registered contact has an empty GRUU and is targeted by its contact URI.
+- **Multi-device forking stays on the bypass fast path.** When a terminating call's served IMPU
+  has ≥1 live registered contact, the primary attempt forks (native parallel `switch_ivr_originate`
+  through the `scscf` gateway, one target per contact, first-answer wins). Forking is
+  signaling-plane only — media stays `bypass_media` for the winner, and a call with **no**
+  registration record (`MM_REG_UNKNOWN`) routes exactly as before (single originate). The
+  answered-elsewhere `CANCEL` carries `Reason: SIP;cause=200;text="Call completed elsewhere"`
+  **natively** via mod_sofia's LOSE_RACE handling (best-effort; `ignore_completed_elsewhere=true`
+  would suppress it).
+- **CFNRc fires only on `MM_REG_UNREACHABLE`** — a registration record that exists but has zero
+  live contacts (a fully-deregistered subscriber; the record is retained as an empty blob for
+  300s after the last contact drops). A subscriber with **no** record at all is `MM_REG_UNKNOWN`
+  and routes normally, so a Redis outage (which also reads as UNKNOWN) never triggers CFNRc/480.
+- **CW true-busy** gates the call-waiting indication on the per-IMPU active-dialog count: the
+  waiting `Alert-Info` is offered only when the callee is genuinely on another call; a busy
+  callee without CW gets `486`. Consequently CW suppresses CFB only when the callee is actually
+  busy (an idle callee's `486` diverts via CFB as before).
+- **MWI targets the registered contact/GRUU**, falling back to the bare IMPU when the subscriber
+  has no live registration.
+- **Accepted simplifications** (see the sub-project 5 section of `HANDOFF.md`): the REGISTER
+  read-modify-write is not atomic across concurrent re-REGISTERs for the same IMPU; implicit-set
+  fan-out is a per-IMPU `SETEX` loop rather than Redis pipelining; the 300s dereg-retention window
+  and the fork endpoint buffer are fixed constants.

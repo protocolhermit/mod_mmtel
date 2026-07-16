@@ -68,7 +68,16 @@ sipp 127.0.0.1:5080 -sf "$DIR/sipp/uac_refer_blind.xml" -inf /tmp/mm_fs/uac_ect.
 $FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1
 sleep 3
 
-# ── 5. MRFP media: an early-media barring announcement and a PRBT ringback call ────────────
+# ── 5. Registration state + multi-device forking (SP5 paths) ────────────────────────────────
+# Register two contacts for +911140445050 to exercise reg-store write and fork read paths.
+$FS_CLI -x "mmtel register sip:+911140445050@ims.test contact=sip:fork_fast@ims.test expires=3600"
+$FS_CLI -x "mmtel register sip:+911140445050@ims.test contact=sip:fork_slow@ims.test expires=3600"
+printf 'SEQUENTIAL\n+911140445050;+911140445007;3000;term\n' > /tmp/mm_fs/uac_fork.csv
+sipp 127.0.0.1:5080 -sf "$DIR/sipp/uac_call.xml" -inf /tmp/mm_fs/uac_fork.csv \
+	-m 1 -l 1 -timeout 60s -p 5069 >/dev/null 2>&1
+$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2
+
+# ── 6. MRFP media: an early-media barring announcement and a PRBT ringback call ─────────────
 printf 'SEQUENTIAL\n0016502530000;+911140445005;0;orig\n' > /tmp/mm_fs/uac_ann.csv
 sipp 127.0.0.1:5080 -sf "$DIR/sipp/uac_expect_603_ann.xml" -inf /tmp/mm_fs/uac_ann.csv \
 	-m 1 -l 1 -timeout 60s -p 5067 >/dev/null 2>&1
@@ -89,8 +98,8 @@ kill "$REDIS" 2>/dev/null
 OFFENDING=$(awk '
 /are (definitely|indirectly) lost/ { inrec = 1; rec = $0; next }
 inrec && /(at|by) 0x/ { rec = rec "\n" $0; next }
-inrec { if (rec !~ /fd_dict_new|os0dup_int|gnutls/ && rec ~ /mm_config|mm_redis|mm_analysis|mm_profile|mm_services|mm_charging|mm_anchor|mm_transfer|mod_mmtel/) print rec "\n"; inrec = 0; rec = "" }
-END { if (inrec && rec !~ /fd_dict_new|os0dup_int|gnutls/ && rec ~ /mm_config|mm_redis|mm_analysis|mm_profile|mm_services|mm_charging|mm_anchor|mm_transfer|mod_mmtel/) print rec }
+inrec { if (rec !~ /fd_dict_new|os0dup_int|gnutls/ && rec ~ /mm_config|mm_redis|mm_analysis|mm_profile|mm_services|mm_charging|mm_anchor|mm_transfer|mm_reg|mod_mmtel/) print rec "\n"; inrec = 0; rec = "" }
+END { if (inrec && rec !~ /fd_dict_new|os0dup_int|gnutls/ && rec ~ /mm_config|mm_redis|mm_analysis|mm_profile|mm_services|mm_charging|mm_anchor|mm_transfer|mm_reg|mod_mmtel/) print rec }
 ' "$VLOG")
 if [ -n "$OFFENDING" ]; then
 	echo "FAIL: leaks traced to mod_mmtel frames — see $VLOG"

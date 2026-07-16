@@ -256,7 +256,9 @@ TIR-eligible), leaving the bulk of traffic on bypass. This **supersedes the S0
 
 ## S-REG — third-party REGISTER visibility (Task 1)
 
-**Result: POSITIVE. `sofia::register` fires on a blind-reg profile; all required headers are present.**
+**Result: POSITIVE. `sofia::register` fires on a blind-reg profile; the routing headers
+(AoR/contact/expires/call-id) are present. P-Associated-URI and pub-gruu/temp-gruu are NOT
+on the event — implicit registration sets and GRUU targeting are therefore API-only.**
 
 ### Setup
 Added sofia profile `reg` (port 5075, `accept-blind-reg=true`, `auth-calls=false`) to
