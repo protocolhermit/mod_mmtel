@@ -24,8 +24,4 @@ void mm_media_test(mm_cfg_gen_t *gen, const char *arg, switch_stream_handle_t *s
 /* `mmtel status` media counters. */
 void mm_media_status(switch_stream_handle_t *stream);
 
-void mm_media__count_ann(void);
-void mm_media__count_rbt(void);
-void mm_media__count_prbt(void);
-
 #endif

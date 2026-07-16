@@ -1,6 +1,7 @@
 #include "mm_media.h"
 
-/* ponytail: plain counters for a debug line; benign races, no lock worth taking. Incremented via mm_media__count_* hooks called by Tasks 3/4. */
+/* ponytail: plain counters for a debug line; benign races, no lock worth taking (bumped inline
+ * on each announce/RBT/PRBT arm — switch_atomic_t if the count ever needs to be exact). */
 static volatile unsigned int g_ann, g_rbt, g_prbt;
 
 const char *mm_media_mode(mm_cfg_gen_t *gen)
@@ -45,10 +46,14 @@ switch_status_t mm_media_announce(switch_core_session_t *session, mm_cfg_gen_t *
 
 	if (strcasecmp(mm_media_mode(gen), "local") || zstr(file)) return SWITCH_STATUS_FALSE;
 
-	switch_channel_pre_answer(channel);   /* 183 Session Progress: early media toward the caller */
+	/* 183 Session Progress: early media toward the caller. Best-effort — if the leg can't be
+	 * pre-answered, play_file below fails and we return FALSE so the caller still rejects. */
+	if (switch_channel_pre_answer(channel) != SWITCH_STATUS_SUCCESS)
+		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_DEBUG,
+						  "MM_ANNOUNCE pre_answer failed id=%s\n", id);
 	switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
 					  "MM_ANNOUNCE id=%s file=%s\n", id, file);
-	mm_media__count_ann();
+	g_ann++;
 	if (switch_ivr_play_file(session, NULL, file, NULL) != SWITCH_STATUS_SUCCESS)
 		return SWITCH_STATUS_FALSE;
 	return SWITCH_STATUS_SUCCESS;
@@ -76,13 +81,13 @@ void mm_media_arm_ringback(switch_core_session_t *session, mm_cfg_gen_t *gen)
 		switch_channel_set_variable(channel, "instant_ringback", "true");
 		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
 						  "MM_PRBT code=%s\n", prbt);
-		mm_media__count_prbt();
+		g_prbt++;
 	} else if (switch_true(rbt) && !zstr(gen->st.ringback_tone)) {
 		switch_channel_set_variable(channel, "ringback", gen->st.ringback_tone);
 		switch_channel_set_variable(channel, "instant_ringback", "true");
 		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
 						  "MM_RBT tone=%s\n", gen->st.ringback_tone);
-		mm_media__count_rbt();
+		g_rbt++;
 	}
 }
 
@@ -110,8 +115,3 @@ void mm_media_status(switch_stream_handle_t *stream)
 {
 	stream->write_function(stream, "media: announce=%u rbt=%u prbt=%u\n", g_ann, g_rbt, g_prbt);
 }
-
-/* internal counter hooks used by Tasks 3/4 */
-void mm_media__count_ann(void)  { g_ann++; }
-void mm_media__count_rbt(void)  { g_rbt++; }
-void mm_media__count_prbt(void) { g_prbt++; }

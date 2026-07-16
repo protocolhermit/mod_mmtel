@@ -109,12 +109,16 @@ static void parse_settings(switch_xml_t cfg, mm_settings_t *st)
 			}
 			{
 				switch_xml_t anns = switch_xml_child(media, "announcements");
-				if (anns)
+				if (anns) {
 					for (a = switch_xml_child(anns, "announce"); a && st->announce_count < 8; a = a->next) {
 						switch_set_string(st->announce[st->announce_count].id, switch_xml_attr_soft(a, "id"));
 						switch_set_string(st->announce[st->announce_count].file, switch_xml_attr_soft(a, "file"));
 						st->announce_count++;
 					}
+					if (a)   /* loop stopped at the cap with entries remaining */
+						switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_WARNING,
+										  "mmtel: more than 8 <announce> entries; extras ignored\n");
+				}
 			}
 			if ((rb = switch_xml_child(media, "ringback")))
 				switch_set_string(st->ringback_tone, switch_xml_attr_soft(rb, "tone"));
