@@ -2,6 +2,7 @@
 #include "mm_charging.h"
 #include "mm_anchor.h"
 #include "mm_media.h"
+#include "mm_reg.h"
 
 int mm_services_caller_anonymous(switch_channel_t *channel)
 {
@@ -173,8 +174,42 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 		 * the target is already the LRN when rn was present */
 		switch_snprintf(target, sizeof(target), "%s%s", cur.number,
 			switch_true(switch_channel_get_variable(channel, "mmtel_npdi")) ? ";npdi=yes" : "");
+
+		/* Multi-device parallel fork: on the primary (undiverted) terminating attempt, if the
+		 * served user has live registered contacts, build a comma-separated endpoint list and
+		 * let switch_ivr_originate race them — first to answer wins, FS CANCELs the rest.
+		 * The CANCEL losers carry Reason: SIP;cause=200;text="Call completed elsewhere" natively
+		 * via FreeSWITCH's LOSE_RACE path in mod_sofia (confirmed by S-FORK spike) — no channel
+		 * variable needed. UNKNOWN reachability (no record / redis down) keeps the single-target
+		 * fast path unchanged. */
+		/* ponytail: 3072 bytes = safe for 8 contacts × ~256 chars each + gateway prefix overhead */
+		char endpoints[3072];
+		int forked = 0;
+		if (term && diversions == 0) {
+			const char *served = switch_channel_get_variable(channel, "mmtel_served_impu");
+			if (!zstr(served)) {
+				mm_reg_contact_t ct[MM_REG_MAX_CONTACTS];
+				int nct = mm_reg_lookup(served, ct, MM_REG_MAX_CONTACTS), i;
+				if (nct > 0) {
+					size_t u = 0; endpoints[0] = '\0';
+					for (i = 0; i < nct; i++) {
+						const char *ruri = !zstr(ct[i].gruu) ? ct[i].gruu : ct[i].contact;
+						u += (size_t)switch_snprintf(endpoints + u, sizeof(endpoints) - u,
+						                             "%ssofia/gateway/%s/%s",
+						                             i ? "," : "", gen->st.scscf_gateway, ruri);
+					}
+					forked = 1;
+					switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+					                  "MM_FORK targets=%d\n", nct);
+				}
+			}
+		}
+		if (!forked)
+			switch_snprintf(endpoints, sizeof(endpoints), "sofia/gateway/%s/%s",
+			                gen->st.scscf_gateway, target);
+
 		switch_snprintf(dialstr, sizeof(dialstr),
-			"{%signore_early_media=false,origination_caller_id_number=%s%s%s%s%s%s}sofia/gateway/%s/%s",
+			"{%signore_early_media=false,origination_caller_id_number=%s%s%s%s%s%s}%s",
 			anchored ? "proxy_media=false," : "",
 			zstr(caller_num) ? "anonymous" : caller_num,
 			!zstr(oir) ? ",origination_caller_id_name=Anonymous,sip_h_Privacy=id" : "",
@@ -182,7 +217,7 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 			history[0] ? ",sip_h_History-Info='" : "",
 			history[0] ? history : "",
 			history[0] ? "'" : "",
-			gen->st.scscf_gateway, target);
+			endpoints);
 		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
 						  "MM_ROUTE target=%s category=%s diversions=%d\n",
 						  cur.number, cur.category, diversions);

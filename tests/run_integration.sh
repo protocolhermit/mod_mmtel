@@ -659,7 +659,17 @@ scenario_reg_ingest() {
 	stop_fs; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count"
+scenario_reg_fork() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	api "mmtel register sip:+911140445050@ims.test contact=sip:fork_fast@ims.test expires=3600" >/dev/null
+	api "mmtel register sip:+911140445050@ims.test contact=sip:fork_slow@ims.test expires=3600" >/dev/null
+	run_uac "+911140445050" "+911140445007" 2000 term
+	expect_log "MM_FORK targets=2" "primary terminating attempt forks to 2 contacts"
+	stop_fs; stop_peer; stop_redis
+}
+
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done
