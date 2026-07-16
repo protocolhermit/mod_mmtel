@@ -612,6 +612,14 @@ scenario_media_conf() {
 	stop_fs; stop_peer; stop_redis
 }
 
+scenario_reg_implicit() {
+	start_redis; start_fs
+	api "mmtel register sip:+911140445070@ims.test contact=sip:devA@10.0.0.1 expires=3600 associated=sip:+911140445071@ims.test,sip:+911140445072@ims.test" >/dev/null
+	expect_api "mmtel reg sip:+911140445071@ims.test" "contact=sip:devA@10.0.0.1" "associated IMPU 1 shares contact"
+	expect_api "mmtel reg sip:+911140445072@ims.test" "contact=sip:devA@10.0.0.1" "associated IMPU 2 shares contact"
+	stop_fs; stop_redis
+}
+
 scenario_reg_ingest() {
 	start_redis; start_fs
 	api "mmtel register sip:+911140445070@ims.test contact=sip:dev1@10.0.0.1:5060 expires=3600 gruu=sip:+911140445070@ims.test;gr=dev1" >/dev/null
@@ -629,7 +637,7 @@ scenario_reg_ingest() {
 	stop_fs; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest"
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done
