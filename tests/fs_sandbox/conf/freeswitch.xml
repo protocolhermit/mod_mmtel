@@ -247,6 +247,22 @@
           <action application="sleep" data="30000"/>
         </condition>
       </extension>
+      <!-- S-FORK spike (Task 2): two forking targets with deterministic winner -->
+      <extension name="fork_fast">
+        <condition field="destination_number" expression="^fork_fast$">
+          <action application="log" data="NOTICE MM_FORK_FAST answering immediately uuid=${uuid}"/>
+          <action application="answer"/>
+          <action application="sleep" data="30000"/>
+        </condition>
+      </extension>
+      <extension name="fork_slow">
+        <condition field="destination_number" expression="^fork_slow$">
+          <action application="log" data="NOTICE MM_FORK_SLOW sleeping 3s then answer uuid=${uuid}"/>
+          <action application="sleep" data="3000"/>
+          <action application="answer"/>
+          <action application="sleep" data="30000"/>
+        </condition>
+      </extension>
       <extension name="answer_all">
         <condition field="destination_number" expression="^(\+\d+)$">
           <action application="log" data="NOTICE MM_CALLEE got=$1 hi=${sip_history_info} privacy=${sip_Privacy} from_name=${caller_id_name}"/>

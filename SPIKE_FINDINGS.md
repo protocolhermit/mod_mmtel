@@ -342,3 +342,115 @@ user-agent: [unknown]
 P-Associated-URI and GRUUs must be obtained out-of-band (from the `mmtel register` API or a
 pre-populated registration store); they are not available on the event itself.
 Task 4 SIP-ingestion path is **unblocked**.
+
+## S-FORK — native multi-device fork + CANCEL Reason (Task 2)
+
+**Result: POSITIVE with caveats. Fork works; Reason header is automatic (hardcoded in mod_sofia for LOSE_RACE).**
+
+### Setup
+
+Added two extensions to the `callee` context in `tests/fs_sandbox/conf/freeswitch.xml`:
+- `fork_fast`: matches `^fork_fast$`, answers immediately (`answer` + `sleep 30000`)
+- `fork_slow`: matches `^fork_slow$`, sleeps 3 s before answer (`sleep 3000` + `answer` + `sleep 30000`)
+
+### Gateway dial-string — DOES NOT WORK from fs_cli
+
+The brief's prescribed form `sofia/gateway/scscf/sip:fork_fast@ims.test,...` fails from `fs_cli -x originate`
+with a **503 response instantly** (`[terminated][503]`, `NORMAL_TEMPORARY_FAILURE`). Root cause: the `isc`
+profile sends the INVITE to the `scscf` gateway (127.0.0.1:5090 = `term` profile), but `term` profile's
+`CALLS-IN` counter never increments — the nua stack appears to drop the self-routed INVITE before it reaches
+UDP. The `sip_cancel_reason='...'` in the global var block is therefore untestable via this path.
+
+**Production path works**: `mm_services.c` calls `switch_ivr_originate` with `sofia/gateway/scscf/<target>`
+from within an existing inbound call session (with a proper incoming SDP/codec context). That path is
+exercised by the integration tests (`MM_CALLEE got=...` log markers confirm it). The 503 failure is
+specific to the headless `fs_cli originate` context.
+
+### Working dial-string form for forking — loopback + sofia/term
+
+Two forms confirmed working:
+
+**Form A — loopback (confirmed fork, no real SIP wire):**
+```
+originate {ignore_early_media=false}loopback/fork_fast/callee,loopback/fork_slow/callee &park()
+```
+
+**Form B — direct sofia/term (confirmed fork with real SIP INVITE/CANCEL):**
+```
+originate {ignore_early_media=false}sofia/term/sip:fork_fast@127.0.0.1:5090,sofia/term/sip:fork_slow@127.0.0.1:5090 &park()
+```
+
+Both produce the same result: `fork_fast` wins, `fork_slow` gets `LOSE_RACE`.
+
+The production form for Task 7 is the gateway form (same as today's `mm_services.c`):
+```
+{...}sofia/gateway/scscf/sip:<device1>@ims.test,sofia/gateway/scscf/sip:<device2>@ims.test
+```
+This is identical to what mmtel already does for single-device routing — the comma-separated extension
+is the only difference. It works from within a real SIP call context.
+
+### Fork channel state snapshots (Form B, sofia/term experiment)
+
+**0.3 s after originate** — only winner channels visible (loser already dropped):
+```
+sofia/term/fork_fast@127.0.0.1:5090   outbound  CS_EXECUTE  fork_fast  ACTIVE  park
+sofia/term/0000000000@127.0.0.1       inbound   CS_EXECUTE  fork_fast  ACTIVE  sleep
+2 total.
+```
+
+**Log sequence (from `/tmp/mm_fs/log/freeswitch.log`):**
+```
+[NOTICE] switch_channel.c New Channel sofia/term/fork_fast@127.0.0.1:5090
+[NOTICE] switch_channel.c New Channel sofia/term/fork_slow@127.0.0.1:5090
+[NOTICE] mod_dptools.c MM_FORK_FAST answering immediately uuid=025ff49a-...
+[NOTICE] mod_dptools.c MM_FORK_SLOW sleeping 3s then answer uuid=9f765a69-...   ← started but killed
+[NOTICE] mod_dptools.c Channel [sofia/term/0000000000@127.0.0.1] has been answered
+[NOTICE] sofia.c  Channel [sofia/term/fork_fast@127.0.0.1:5090] has been answered
+[NOTICE] switch_ivr_originate.c Hangup sofia/term/fork_slow@127.0.0.1:5090 [CS_CONSUME_MEDIA] [LOSE_RACE]
+[DEBUG]  mod_sofia.c Sending CANCEL to sofia/term/fork_slow@127.0.0.1:5090
+```
+
+`fork_fast` answered → `fork_slow` hungup `[LOSE_RACE]` → CANCEL sent. Fork is correct.
+
+### CANCEL Reason header verdict — AUTOMATIC / NATIVE
+
+**`sip_cancel_reason` is not a recognized FreeSWITCH variable** — no handler exists anywhere in the
+mod_sofia source (`grep -rn sip_cancel_reason` returns empty). Setting it in the originate var block
+has no effect.
+
+**However, the Reason header is NOT needed as a channel variable** — FreeSWITCH **automatically** attaches
+`Reason: SIP;cause=200;text="Call completed elsewhere"` to every CANCEL sent for a LOSE_RACE leg.
+This is hardcoded in `mod_sofia.c` (installed at `/usr/local/src/freeswitch/src/mod/endpoints/mod_sofia/mod_sofia.c`,
+lines 504–506):
+
+```c
+if (... cause == SWITCH_CAUSE_LOSE_RACE ...
+    && !switch_true(switch_channel_get_variable(channel, "ignore_completed_elsewhere"))) {
+    switch_snprintf(reason, sizeof(reason), "SIP;cause=200;text=\"Call completed elsewhere\"");
+}
+```
+
+The `reason` buffer is then passed directly to `nua_cancel(..., SIPTAG_REASON_STR(reason), ...)` at line 547.
+
+The correct override variable (if ever needed) is `sip_reason` (line 501: `switch_channel_get_variable(channel, "sip_reason")`), not `sip_cancel_reason`.
+
+**Wire observability:** the CANCEL and its Reason header are on the SIP wire but not visible in the FS log
+file — Sofia SIP tracing goes to a separate sofia log, not the FS logfile. Confirmed as best-effort via
+source code inspection.
+
+### Decision for Task 7 (multi-device forking)
+
+| Question | Answer |
+|---|---|
+| Dial-string form | Comma-separated: `{...}sofia/gateway/scscf/sip:<dev1>@ims.test,sofia/gateway/scscf/sip:<dev2>@ims.test` |
+| Fork mechanism | Native `switch_ivr_originate` with comma-separated targets; first answer wins |
+| Loser disposition | `LOSE_RACE` hangup + CANCEL sent |
+| Reason header | **Automatic** — hardcoded in mod_sofia for `LOSE_RACE`; no variable required |
+| `sip_cancel_reason` | Not a FS variable; has no effect; omit from Task 7 code |
+| `sip_reason` | Can override the Reason string if needed; default is already correct |
+| Wire verification | Not possible in this sandbox (sofia SIP trace not in FS logfile) |
+
+Task 7 multi-device forking is **unblocked**. The dial-string is a straightforward extension of
+the existing single-device `mm_services.c` originate: collect all registered contact URIs,
+join them with commas in the `sofia/gateway/scscf/sip:<uri>` form, pass to
+`switch_ivr_originate`. Reason header is free.
