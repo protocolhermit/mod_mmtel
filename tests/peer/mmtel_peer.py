@@ -95,6 +95,13 @@ PROFILES = {
     "sip:+911140445032@ims.test": simservs(
         "csDelhi",
         '<personal-ringback active="true"><media-code>http://attacker.example/pwn.wav</media-code></personal-ringback>'),
+    # +911140445060: CFNRc subscriber — <not-reachable/> diverts to +911140445099 (TS 24.604).
+    "sip:+911140445060@ims.test": simservs(
+        "csDelhi",
+        '<communication-diversion active="true">'
+        '<rule id="cfnrc"><conditions><not-reachable/></conditions>'
+        '<target>sip:+911140445099@ims.test</target></rule>'
+        '</communication-diversion>'),
 }
 
 

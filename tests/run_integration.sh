@@ -669,7 +669,18 @@ scenario_reg_fork() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork"
+scenario_cfnrc() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# register then fully deregister -> record exists, 0 live contacts -> UNREACHABLE
+	api "mmtel register sip:+911140445060@ims.test contact=sip:x@10.0.0.9 expires=3600" >/dev/null
+	api "mmtel register sip:+911140445060@ims.test contact=sip:x@10.0.0.9 expires=0" >/dev/null
+	call 9112 3
+	expect_log "MM_DIVERT cause=404 -> \\+911140445099" "CFNRc diverts an unreachable callee"
+	stop_fs; stop_peer; stop_redis
+}
+
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork cfnrc"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

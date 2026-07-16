@@ -61,6 +61,9 @@ switch_status_t mm_profile_parse(const char *xml_str, mmtel_session_profile_t *o
 				if ((tmr = switch_xml_child(rule, "no-reply-timer")) && !zstr(tmr->txt)) {
 					out->cfnr_timer = atoi(tmr->txt);
 				}
+			} else if (cond && switch_xml_child(cond, "not-reachable")) {
+				out->cfnrc_active = 1;
+				switch_set_string(out->cfnrc_target, target);
 			} else {
 				out->cfu_active = 1;
 				switch_set_string(out->cfu_target, target);

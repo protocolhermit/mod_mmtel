@@ -329,6 +329,13 @@
           <action application="mmtel_inbound" data="direction=term"/>
         </condition>
       </extension>
+      <extension name="cfnrc_term">
+        <condition field="destination_number" expression="^9112$">
+          <action application="set" data="mmtel_pai=sip:+911140445007@ims.test"/>
+          <action application="set" data="mmtel_req_uri=sip:+911140445060@ims.test"/>
+          <action application="mmtel_inbound" data="direction=term"/>
+        </condition>
+      </extension>
     </context>
   </section>
 </document>

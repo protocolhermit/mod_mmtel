@@ -138,6 +138,20 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 		mm_divert(session, gen, p, p->cfu_target, 302, &cur, history, sizeof(history), &diversions);
 	}
 
+	/* CFNRc (TS 24.604 not-reachable): if the served user has a registration record with
+	 * zero live contacts, they are unreachable. UNKNOWN (no record / redis down) is NOT
+	 * unreachable — those calls route normally (non-regression). */
+	if (term && mm_reg_reachability(switch_channel_get_variable(channel, "mmtel_served_impu")) == MM_REG_UNREACHABLE) {
+		if (p->cfnrc_active) {
+			mm_divert(session, gen, p, p->cfnrc_target, 404, &cur, history, sizeof(history), &diversions);
+		} else {
+			mm_media_announce(session, gen, "unavailable");   /* SP4 clip if configured */
+			mm_charging_stop(session);
+			switch_channel_hangup(channel, SWITCH_CAUSE_NO_USER_RESPONSE);   /* 480 */
+			return SWITCH_STATUS_FALSE;
+		}
+	}
+
 	for (;;) {
 		switch_core_session_t *peer = NULL;
 		switch_call_cause_t cause = SWITCH_CAUSE_NONE;

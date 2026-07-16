@@ -58,7 +58,13 @@ static void write_set(const char *impu, mm_reg_contact_t *c, int n) {
 	char key[384], buf[MM_REG_MAX_CONTACTS * 700];
 	long now = (long)switch_epoch_time_now(NULL), maxexp;
 	reg_key(impu, key, sizeof(key));
-	if (n <= 0) { mm_redis_del(key); return; }
+	if (n <= 0) {
+		/* ponytail: retain key with empty blob for 300s so CFNRc can distinguish
+		 * "was registered, 0 live contacts" (UNREACHABLE) from "never registered" (UNKNOWN).
+		 * Upgrade path: make retention TTL configurable if operators need a shorter window. */
+		mm_redis_setex(key, 300, "");
+		return;
+	}
 	maxexp = serialize_contacts(c, n, buf, sizeof(buf));
 	mm_redis_setex(key, (int)(maxexp - now > 0 ? maxexp - now : 1), buf);
 }
