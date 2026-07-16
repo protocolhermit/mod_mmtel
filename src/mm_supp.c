@@ -1,5 +1,6 @@
 #include "mm_supp.h"
 #include "mm_charging.h"
+#include "mm_media.h"
 
 int mm_supp_is_conf(mm_cfg_gen_t *gen, const char *req_uri)
 {
@@ -42,9 +43,9 @@ switch_status_t mm_supp_conf_route(switch_core_session_t *session, mm_cfg_gen_t 
 
 	switch_channel_set_variable(channel, "bypass_media", "false");   /* CONF anchors media */
 	switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
-					  "MM_CONF room=%s user=%s mode=%s\n", room, user, gen->st.conf_mode);
+					  "MM_CONF room=%s user=%s mode=%s\n", room, user, mm_media_mode(gen));
 
-	if (strcasecmp(gen->st.conf_mode, "local")) {
+	if (strcasecmp(mm_media_mode(gen), "local")) {
 		/* mode=mrfp: external MRFP routing lands here in the MRFP sub-project */
 		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_WARNING,
 						  "MM_CONF mode=mrfp not available yet\n");

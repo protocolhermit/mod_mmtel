@@ -583,7 +583,18 @@ scenario_media_announce() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback"
+scenario_media_conf() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# Regression: local CONF still routes into a mod_conference room under the unified mode.
+	run_uac "conf-factory" "+911140445001" 1500 term uac_call.xml &
+	sleep 1
+	expect_log "MM_CONF room=mmtel-adhoc-conf-factory .*mode=local" "CONF routes locally under shared media mode"
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; wait
+	stop_fs; stop_peer; stop_redis
+}
+
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_conf"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done
