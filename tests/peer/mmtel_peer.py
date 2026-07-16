@@ -82,6 +82,14 @@ PROFILES = {
         '<srvcc active="true"/>'
         '<terminating-identity-presentation active="true"/>'
         '<explicit-communication-transfer active="true"/>'),
+    # +911140445030: PRBT (personalized ringback) — media-code is a tone_stream URI so no wav fixture is needed.
+    "sip:+911140445030@ims.test": simservs(
+        "csDelhi",
+        '<personal-ringback active="true"><media-code>tone_stream://%(1000,2000,392,440)</media-code></personal-ringback>'),
+    # +911140445031: network ringback / LBT.
+    "sip:+911140445031@ims.test": simservs(
+        "csDelhi",
+        '<network-ringback active="true"/>'),
 }
 
 

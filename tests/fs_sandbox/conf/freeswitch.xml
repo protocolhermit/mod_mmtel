@@ -166,7 +166,17 @@
           <rule direction="called" match="^\+\d+$" category="international"/>
         </plan>
       </number-analysis>
-      <conference mode="local" factory-uri-match="^(sip:)?conf-factory@">
+      <media mode="local">
+        <param name="prbt-media-dir" value="/tmp/mm_fs/prbt"/>
+        <announcements>
+          <announce id="barred"      file="tone_stream://%(600,0,480,620);loops=2"/>
+          <announce id="acr"         file="tone_stream://%(600,0,440,480);loops=2"/>
+          <announce id="busy"        file="tone_stream://%(500,500,480,620);loops=2"/>
+          <announce id="unavailable" file="tone_stream://%(600,0,440);loops=2"/>
+        </announcements>
+        <ringback tone="tone_stream://%(2000,4000,440,480)"/>
+      </media>
+      <conference factory-uri-match="^(sip:)?conf-factory@">
         <param name="room-prefix" value="mmtel-adhoc-"/>
       </conference>
     </configuration>

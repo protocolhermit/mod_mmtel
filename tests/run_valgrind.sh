@@ -68,6 +68,15 @@ sipp 127.0.0.1:5080 -sf "$DIR/sipp/uac_refer_blind.xml" -inf /tmp/mm_fs/uac_ect.
 $FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1
 sleep 3
 
+# ── 5. MRFP media: an early-media barring announcement and a PRBT ringback call ────────────
+printf 'SEQUENTIAL\n0016502530000;+911140445005;0;orig\n' > /tmp/mm_fs/uac_ann.csv
+sipp 127.0.0.1:5080 -sf "$DIR/sipp/uac_expect_603_ann.xml" -inf /tmp/mm_fs/uac_ann.csv \
+	-m 1 -l 1 -timeout 60s -p 5067 >/dev/null 2>&1
+printf 'SEQUENTIAL\n+911140445030;+911140445001;2000;term\n' > /tmp/mm_fs/uac_prbt.csv
+sipp 127.0.0.1:5080 -sf "$DIR/sipp/uac_call.xml" -inf /tmp/mm_fs/uac_prbt.csv \
+	-m 1 -l 1 -timeout 120s -p 5068 >/dev/null 2>&1
+$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2
+
 # Unload mod_mmtel cleanly first so mod_mmtel_shutdown -> mm_redis_shutdown (redisFree) frees
 # the pooled hiredis connection buffers; otherwise a plain "shutdown now" force-kills FS before
 # module shutdown and those fixed connection sds buffers show as leaked under our own frames.

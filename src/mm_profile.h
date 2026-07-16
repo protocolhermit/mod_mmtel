@@ -27,6 +27,8 @@ typedef struct mmtel_session_profile {
 	int tir_active;       /* TS 24.608: restrict connected identity on the 200 OK */
 	int tip_subscribed;   /* TS 24.608: caller subscribed to see connected identity */
 	int ect_allowed;      /* TS 24.629: transferor may invoke ECT */
+	int prbt_active; char prbt_code[64];   /* TS 24.647-adjacent: personalized ringback — ponytail: 63-byte ceiling — ample for tone_stream URIs / short media codes; a long URL-style code truncates */
+	int network_ringback;                  /* AS-generated network ringback / LBT */
 } mmtel_session_profile_t;
 
 void mm_profile_canonicalize_impu(const char *in, char *out, size_t outlen);

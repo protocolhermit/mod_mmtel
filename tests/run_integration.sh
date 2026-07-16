@@ -323,6 +323,16 @@ scenario_conf_config() {
 	stop_fs; stop_redis
 }
 
+scenario_media_config() {
+	gen_dnfile
+	start_redis; start_fs
+	expect_api "mmtel media test barred" "media announce id=barred -> .* exists=1" "announce id resolves to a configured clip"
+	expect_api "mmtel media test prbt:tone_stream://%\(400,600,425\)" "media prbt code=tone_stream.* exists=1" "prbt uri resolves"
+	expect_api "mmtel media test nope" "exists=0" "unknown announce id reports not found"
+	expect_api "mmtel status" "media: .*announce=" "status prints media counters"
+	stop_fs; stop_redis
+}
+
 scenario_aoc() {
 	gen_dnfile
 	start_redis; start_peer aoc; start_fs
@@ -533,7 +543,60 @@ scenario_ect_blind() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended"
+scenario_media_anchor() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# +911140445030: PRBT subscriber -> call is anchored -> shows in `mmtel anchors`
+	run_uac "+911140445030" "+911140445007" 1500 term uac_call.xml &
+	UACPID=$!
+	sleep 1
+	expect_api "mmtel anchors" "impu=sip:\+911140445030@ims.test" "PRBT subscriber is anchored"
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; wait "$UACPID"
+	expect_log "MM_PIPE dir=term impu=sip:\+911140445030@ims.test .*srvcc=0 tir=0 tip=0 ect=0" "PRBT anchor is not an SRVCC/TIR/TIP/ECT trigger"
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_media_ringback() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# +911140445030: PRBT -> arm ringback with the profile media-code before originate; call connects.
+	run_uac "+911140445030" "+911140445001" 2000 term uac_call.xml
+	expect_rc $? "PRBT call connects"
+	expect_log "MM_PRBT code=tone_stream://%\(1000,2000,392,440\)" "PRBT armed from profile media-code"
+	# +911140445031: network RBT -> arm ringback with the configured tone.
+	run_uac "+911140445031" "+911140445001" 2000 term uac_call.xml
+	expect_rc $? "network-RBT call connects"
+	expect_log "MM_RBT tone=tone_stream://%\(2000,4000,440,480\)" "network RBT armed from config tone"
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_media_announce() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# +911140445005 (csMumbai): OCB bars category=international; dial an international number.
+	run_uac "0016502530000" "+911140445005" 0 orig uac_expect_603_ann.xml
+	expect_rc $? "barred international call rejected 603 after announcement"
+	expect_log "MM_ANNOUNCE id=barred" "barring plays the barred announcement"
+	# +911140445004: ACR bars anonymous; anonymous caller.
+	run_uac "+911140445004" "anonymous" 0 term uac_expect_433_ann.xml
+	expect_rc $? "anonymous caller rejected 433 after announcement"
+	expect_log "MM_ANNOUNCE id=acr" "ACR plays the anonymous-rejection announcement"
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_media_conf() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# Regression: local CONF still routes into a mod_conference room under the unified mode.
+	run_uac "conf-factory" "+911140445001" 1500 term uac_call.xml &
+	UACPID=$!
+	sleep 1
+	expect_log "MM_CONF room=mmtel-adhoc-conf-factory .*mode=local" "CONF routes locally under shared media mode"
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; wait "$UACPID"
+	stop_fs; stop_peer; stop_redis
+}
+
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_conf"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

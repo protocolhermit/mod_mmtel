@@ -8,6 +8,7 @@
 #include "mm_supp.h"
 #include "mm_anchor.h"
 #include "mm_transfer.h"
+#include "mm_media.h"
 
 SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load);
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown);
@@ -132,8 +133,11 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 
 		if (verdict != MM_SVC_ALLOW) {
 			if (!dry_run) {
-				switch_core_session_execute_application(session, "respond",
-					verdict == MM_SVC_REJECT_433 ? "433 Anonymity Disallowed" : "603 Decline");
+				const char *id = (verdict == MM_SVC_REJECT_433) ? "acr" : "barred";
+				const char *resp = (verdict == MM_SVC_REJECT_433)
+					? "433 Anonymity Disallowed" : "603 Decline";
+				mm_media_announce(session, gen, id);   /* early-media announcement if configured */
+				switch_core_session_execute_application(session, "respond", resp);
 				switch_channel_hangup(channel, SWITCH_CAUSE_CALL_REJECTED);
 			}
 			mm_config_release(gen);
@@ -152,6 +156,10 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 		/* Export call_source so the REFER handler can re-analyse the transfer target
 		 * (ponytail: stored on channel, available as event header variable_mmtel_call_source). */
 		switch_channel_set_variable(channel, "mmtel_call_source", profile.call_source);
+		if (profile.prbt_active && !zstr(profile.prbt_code))
+			switch_channel_set_variable(channel, "mmtel_prbt", profile.prbt_code);
+		else if (profile.network_ringback)
+			switch_channel_set_variable(channel, "mmtel_rbt", "1");
 	}
 
 	/* CONF (TS 24.605): a call to the conference-factory URI joins a local mod_conference room
@@ -192,13 +200,14 @@ SWITCH_STANDARD_API(mmtel_api_function)
 				gen->st.max_diversions, gen->st.no_reply_timer,
 				gen->st.on_hss_failure, gen->st.on_ocs_failure, gen->st.default_domain);
 			stream->write_function(stream, "conference: mode=%s factory-match=%s room-prefix=%s\n",
-				gen->st.conf_mode, gen->st.conf_factory_match, gen->st.conf_room_prefix);
+				mm_media_mode(gen), gen->st.conf_factory_match, gen->st.conf_room_prefix);
 			if (gen->analysis) mm_analysis_status(gen->analysis, stream);
 			mm_config_release(gen);
 		} else {
 			stream->write_function(stream, "config: none\n");
 		}
 		mm_anchor_status(stream);
+		mm_media_status(stream);
 	} else if (!strcasecmp(argv[0], "anchors")) {
 		mm_anchor_status(stream);
 	} else if (!strcasecmp(argv[0], "analyze")) {
@@ -259,6 +268,14 @@ SWITCH_STANDARD_API(mmtel_api_function)
 			stream->write_function(stream, "+OK mwi %s\n", switch_str_nil(impu));
 		else
 			stream->write_function(stream, "-ERR mwi failed (need impu)\n");
+	} else if (!strcasecmp(argv[0], "media")) {
+		mm_cfg_gen_t *gen = mm_config_acquire();
+		if (gen && argv[1] && !strcasecmp(argv[1], "test") && argv[2]) {
+			mm_media_test(gen, argv[2], stream);
+		} else {
+			stream->write_function(stream, "-ERR usage: mmtel media test <id|prbt:code>\n");
+		}
+		if (gen) mm_config_release(gen);
 	} else {
 		stream->write_function(stream, "-ERR unknown subcommand\n");
 	}

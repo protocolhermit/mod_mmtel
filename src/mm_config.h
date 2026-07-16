@@ -17,12 +17,17 @@ typedef struct mm_settings {
 	int redis_timeout_ms;
 	int redis_pool_size;
 	char redis_prefix[32];
-	char conf_mode[16];            /* CONF (TS 24.605): local | mrfp */
 	char conf_factory_match[128];  /* PCRE matched against the Request-URI */
 	char conf_room_prefix[64];
 	char stn_sr[128];              /* SRVCC: Request-URI the MSC targets */
 	char node_id[64];              /* identity for the Redis anchor owner-pointer */
 	char anchor_media_mode[16];    /* "full" (this sub-project, S0b) | "proxy" (rejected: hibernates) */
+	char media_mode[16];           /* MRFP/media (shared with CONF): "local" | "mrfp" */
+	char mrfp_gateway[64];         /* sofia gateway for mode=mrfp; unused in local */
+	char prbt_media_dir[256];      /* PRBT: base dir for <media-code>.wav */
+	char ringback_tone[128];       /* network RBT/LBT: tone_stream spec or file */
+	struct { char id[32]; char file[256]; } announce[8];
+	int announce_count;
 } mm_settings_t;
 
 typedef struct mm_cfg_gen {

@@ -32,7 +32,8 @@ void mm_anchor_shutdown(void)
 
 int mm_anchor_needs(mmtel_session_profile_t *p)
 {
-	return p->srvcc_eligible || p->tir_active || p->tip_subscribed || p->ect_allowed;
+	return p->srvcc_eligible || p->tir_active || p->tip_subscribed || p->ect_allowed ||
+	       p->prbt_active || p->network_ringback;
 }
 
 static void redis_key(const char *impu, char *buf, size_t len)

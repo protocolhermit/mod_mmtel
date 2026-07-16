@@ -1,6 +1,7 @@
 #include "mm_services.h"
 #include "mm_charging.h"
 #include "mm_anchor.h"
+#include "mm_media.h"
 
 int mm_services_caller_anonymous(switch_channel_t *channel)
 {
@@ -130,6 +131,8 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 		return SWITCH_STATUS_FALSE;
 	}
 
+	mm_media_arm_ringback(session, gen);   /* RBT/PRBT: native early media on the anchored A-leg */
+
 	if (term && p->cfu_active) {
 		mm_divert(session, gen, p, p->cfu_target, 302, &cur, history, sizeof(history), &diversions);
 	}
@@ -223,6 +226,10 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
 						  "MM_ROUTE_FAIL cause=%s diversions=%d\n",
 						  switch_channel_cause2str(cause), diversions);
+		{
+			const char *aid = cause_is_busy(cause) ? "busy" : "unavailable";
+			mm_media_announce(session, gen, aid);   /* best-effort failure announcement */
+		}
 		mm_charging_stop(session);   /* close the reservation (CCR-T, used=0) — call never connected */
 		switch_channel_hangup(channel, cause);
 		return SWITCH_STATUS_FALSE;
