@@ -612,6 +612,28 @@ scenario_media_conf() {
 	stop_fs; stop_peer; stop_redis
 }
 
+scenario_dlg_count() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# ponytail: use run_uac (real SIP) so the call actually bridges and stays up during the check.
+	# Loopback to isc context gets 480 (bypass_media INVITE rejected) and tears down before
+	# sleep 2. run_uac keeps the call up for 3s (answer+sleep in callee context) so the key
+	# is visible >= 1 at the 1s check. Peer required for Diameter (Sh+Ro).
+	run_uac "+911140445050" "+911140445007" 3000 term &
+	local UAC_PID=$!
+	sleep 1
+	local c; c=$(rcli GET mmtel:dlg:sip:+911140445050@ims.test)
+	if [ "${c:-0}" -ge 1 ]; then PASS=$((PASS+1)); echo "PASS: dialog count incremented during call";
+	else FAIL=$((FAIL+1)); echo "FAIL: dialog count incremented during call (got '${c:-}')"; fi
+	wait "$UAC_PID"
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1
+	sleep 2
+	c=$(rcli GET mmtel:dlg:sip:+911140445050@ims.test)
+	if [ "${c:-0}" -le 0 ] || [ -z "$c" ]; then PASS=$((PASS+1)); echo "PASS: dialog count decremented after hangup";
+	else FAIL=$((FAIL+1)); echo "FAIL: dialog count decremented after hangup (got '$c')"; fi
+	stop_fs; stop_peer; stop_redis
+}
+
 scenario_reg_implicit() {
 	start_redis; start_fs
 	api "mmtel register sip:+911140445070@ims.test contact=sip:devA@10.0.0.1 expires=3600 associated=sip:+911140445071@ims.test,sip:+911140445072@ims.test" >/dev/null
@@ -637,7 +659,7 @@ scenario_reg_ingest() {
 	stop_fs; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit"
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

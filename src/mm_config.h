@@ -28,6 +28,8 @@ typedef struct mm_settings {
 	char ringback_tone[128];       /* network RBT/LBT: tone_stream spec or file */
 	struct { char id[32]; char file[256]; } announce[8];
 	int announce_count;
+	int reg_default_expires;   /* fallback when a REGISTER omits expiry */
+	int dialog_count_ttl;      /* self-heal ceiling for a missed decrement */
 } mm_settings_t;
 
 typedef struct mm_cfg_gen {

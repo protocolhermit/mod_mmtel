@@ -151,6 +151,15 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 		return;
 	}
 
+	/* Registration-state gating: reachability + busy snapshot BEFORE counting this call. */
+	switch_channel_set_variable(channel, "mmtel_served_impu", impu);
+	if (term) {
+		int busy = mm_reg_dialog_count(impu) >= 1;
+		switch_channel_set_variable(channel, "mmtel_callee_busy", busy ? "1" : "0");
+	}
+	mm_reg_dialog_incr(impu, gen->st.dialog_count_ttl);
+	switch_channel_set_variable(channel, "mmtel_dlg_impu", impu);
+
 	if (mm_anchor_needs(&profile)) {
 		switch_channel_set_variable(channel, "mmtel_anchor", "1");
 		switch_channel_set_variable(channel, "mmtel_served_impu", impu);
@@ -360,6 +369,7 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load)
 				   "status|anchors|reload|flush_cache [impu]|analyze <number> [calling|called] [call-source=<cs>] [pani=<hdr>]|mwi <impu> messages-waiting=yes|no [voice-new=N voice-old=N account=<uri>]|register <impu> contact=<uri> [expires=N gruu=<uri> q=.. call-id=.. associated=impu,impu]|unregister <impu> [contact=<uri>]|reg <impu>");
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_charging_on_hangup, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_anchor_on_hangup, NULL);
+	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_reg_on_hangup, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CUSTOM, "sofia::transferor", mm_transfer_on_refer, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CUSTOM, "sofia::register",   mm_reg_on_register, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CUSTOM, "sofia::unregister", mm_reg_on_register, NULL);
@@ -372,6 +382,7 @@ SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown)
 {
 	switch_event_unbind_callback(mm_charging_on_hangup);
 	switch_event_unbind_callback(mm_anchor_on_hangup);
+	switch_event_unbind_callback(mm_reg_on_hangup);
 	switch_event_unbind_callback(mm_transfer_on_refer);
 	switch_event_unbind_callback(mm_reg_on_register);
 	mm_charging_shutdown();   /* cancel pending quota tasks before this .so unmaps */

@@ -62,6 +62,8 @@ static void parse_settings(switch_xml_t cfg, mm_settings_t *st)
 	switch_set_string(st->prbt_media_dir, "/opt/mmtel/prbt");
 	st->ringback_tone[0] = '\0';
 	st->announce_count = 0;
+	st->reg_default_expires = 3600;
+	st->dialog_count_ttl = 14400;
 
 	if ((settings = switch_xml_child(cfg, "settings"))) {
 		for (param = switch_xml_child(settings, "param"); param; param = param->next) {
@@ -122,6 +124,14 @@ static void parse_settings(switch_xml_t cfg, mm_settings_t *st)
 			}
 			if ((rb = switch_xml_child(media, "ringback")))
 				switch_set_string(st->ringback_tone, switch_xml_attr_soft(rb, "tone"));
+		}
+	}
+	{
+		switch_xml_t reg = switch_xml_child(cfg, "registration"), p;
+		if (reg) for (p = switch_xml_child(reg, "param"); p; p = p->next) {
+			const char *n = switch_xml_attr_soft(p, "name"), *v = switch_xml_attr_soft(p, "value");
+			if (!strcasecmp(n, "reg-default-expires")) st->reg_default_expires = atoi(v);
+			else if (!strcasecmp(n, "dialog-count-ttl")) st->dialog_count_ttl = atoi(v);
 		}
 	}
 }

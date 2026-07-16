@@ -217,4 +217,11 @@ void mm_reg_on_register(switch_event_t *event) {
 	                NULL  /* associated: P-Associated-URI absent from event (S-REG spike) */,
 	                3600);
 }
-void mm_reg_on_hangup(switch_event_t *event) { (void)event; }
+void mm_reg_on_hangup(switch_event_t *event) {
+	const char *impu = switch_event_get_header(event, "variable_mmtel_dlg_impu");
+	if (!zstr(impu)) {
+		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE,
+		    "MM_DLG hangup impu=%s\n", impu);
+		mm_reg_dialog_decr(impu);
+	}
+}
