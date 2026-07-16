@@ -45,7 +45,7 @@ void mm_media_arm_ringback(switch_core_session_t *session, mm_cfg_gen_t *gen)
 	switch_channel_t *channel = switch_core_session_get_channel(session);
 	const char *prbt = switch_channel_get_variable(channel, "mmtel_prbt");
 	const char *rbt = switch_channel_get_variable(channel, "mmtel_rbt");
-	char ring[320];
+	char ring[512];
 
 	if (strcasecmp(mm_media_mode(gen), "local")) return;
 
