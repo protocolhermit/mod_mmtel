@@ -131,6 +131,8 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 		return SWITCH_STATUS_FALSE;
 	}
 
+	mm_media_arm_ringback(session, gen);   /* RBT/PRBT: native early media on the anchored A-leg */
+
 	if (term && p->cfu_active) {
 		mm_divert(session, gen, p, p->cfu_target, 302, &cur, history, sizeof(history), &diversions);
 	}

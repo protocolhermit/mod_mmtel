@@ -42,7 +42,28 @@ switch_status_t mm_media_announce(switch_core_session_t *session, mm_cfg_gen_t *
 
 void mm_media_arm_ringback(switch_core_session_t *session, mm_cfg_gen_t *gen)
 {
-	(void)session; (void)gen;     /* Task 4 */
+	switch_channel_t *channel = switch_core_session_get_channel(session);
+	const char *prbt = switch_channel_get_variable(channel, "mmtel_prbt");
+	const char *rbt = switch_channel_get_variable(channel, "mmtel_rbt");
+	char ring[320];
+
+	if (strcasecmp(mm_media_mode(gen), "local")) return;
+
+	if (!zstr(prbt)) {
+		if (strstr(prbt, "://")) switch_copy_string(ring, prbt, sizeof(ring));
+		else switch_snprintf(ring, sizeof(ring), "%s/%s.wav", gen->st.prbt_media_dir, prbt);
+		switch_channel_set_variable(channel, "ringback", ring);
+		switch_channel_set_variable(channel, "instant_ringback", "true");
+		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+						  "MM_PRBT code=%s\n", prbt);
+		mm_media__count_prbt();
+	} else if (switch_true(rbt) && !zstr(gen->st.ringback_tone)) {
+		switch_channel_set_variable(channel, "ringback", gen->st.ringback_tone);
+		switch_channel_set_variable(channel, "instant_ringback", "true");
+		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+						  "MM_RBT tone=%s\n", gen->st.ringback_tone);
+		mm_media__count_rbt();
+	}
 }
 
 void mm_media_test(mm_cfg_gen_t *gen, const char *arg, switch_stream_handle_t *stream)

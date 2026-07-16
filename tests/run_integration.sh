@@ -555,6 +555,20 @@ scenario_media_anchor() {
 	stop_fs; stop_peer; stop_redis
 }
 
+scenario_media_ringback() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# +911140445030: PRBT -> arm ringback with the profile media-code before originate; call connects.
+	run_uac "+911140445030" "+911140445001" 2000 term uac_call.xml
+	expect_rc $? "PRBT call connects"
+	expect_log "MM_PRBT code=tone_stream://%\(1000,2000,392,440\)" "PRBT armed from profile media-code"
+	# +911140445031: network RBT -> arm ringback with the configured tone.
+	run_uac "+911140445031" "+911140445001" 2000 term uac_call.xml
+	expect_rc $? "network-RBT call connects"
+	expect_log "MM_RBT tone=tone_stream://%\(2000,4000,440,480\)" "network RBT armed from config tone"
+	stop_fs; stop_peer; stop_redis
+}
+
 scenario_media_announce() {
 	gen_dnfile
 	start_redis; start_peer normal; start_fs
@@ -569,7 +583,7 @@ scenario_media_announce() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce"
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done
