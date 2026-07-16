@@ -95,6 +95,13 @@ PROFILES = {
     "sip:+911140445032@ims.test": simservs(
         "csDelhi",
         '<personal-ringback active="true"><media-code>http://attacker.example/pwn.wav</media-code></personal-ringback>'),
+    # +911140445055/445056: CW-active subscribers used by scenario_cw_busy.
+    "sip:+911140445055@ims.test": simservs(
+        "csDelhi",
+        '<communication-waiting active="true"/>'),
+    "sip:+911140445056@ims.test": simservs(
+        "csDelhi",
+        '<communication-waiting active="true"/>'),
     # +911140445060: CFNRc subscriber — <not-reachable/> diverts to +911140445099 (TS 24.604).
     "sip:+911140445060@ims.test": simservs(
         "csDelhi",

@@ -160,7 +160,8 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 		const char *oir = switch_channel_get_variable(channel, "mmtel_oir");
 		const char *caller_num = switch_channel_get_variable(channel, "mmtel_caller_e164");
 		int anchored = switch_true(switch_channel_get_variable(channel, "mmtel_anchor"));
-		int cw = term && p->cw_active;   /* TS 24.615: indicate call-waiting + suppress CFB on busy */
+		int callee_busy = term && switch_true(switch_channel_get_variable(channel, "mmtel_callee_busy"));
+		int cw = term && p->cw_active && callee_busy;   /* TS 24.615: waiting only when genuinely busy */
 		int timeout = (term && p->cfnr_active && p->cfnr_timer > 0)
 					  ? p->cfnr_timer : gen->st.no_reply_timer;
 		int tir = anchored && p->tir_active;
@@ -180,9 +181,18 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 			switch_channel_set_variable(channel, "sip_rh_P-Asserted-Identity", "<sip:anonymous@anonymous.invalid>");
 		}
 
-		if (cw && diversions == 0)
+		if (term && p->cw_active && diversions == 0)
 			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
-							  "MM_CW active=1 alert_info_armed=call-waiting\n");   /* sip_h_Alert-Info spliced into egress INVITE */
+			                  "MM_CW active=1 busy=%d%s\n", callee_busy,
+			                  cw ? " alert_info_armed=call-waiting" : "");
+
+		if (term && diversions == 0 && callee_busy && !p->cw_active) {
+			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+			                  "MM_CW busy=1 no_cw reject=486\n");
+			mm_charging_stop(session);
+			switch_channel_hangup(channel, SWITCH_CAUSE_USER_BUSY);   /* 486 */
+			return SWITCH_STATUS_FALSE;
+		}
 
 		/* spec 4.1: npdi preserved on egress so downstream skips re-dipping;
 		 * the target is already the LRN when rn was present */

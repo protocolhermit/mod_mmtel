@@ -387,20 +387,31 @@ scenario_supp_profile() {
 	stop_fs; stop_peer; stop_redis
 }
 
+scenario_cw_busy() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# Pre-seed one active dialog for +911140445055 (CW active) -> callee is "already busy"
+	rcli SET mmtel:dlg:sip:+911140445055@ims.test 1 >/dev/null
+	run_uac "+911140445055" "+911140445007" 2000 term
+	expect_log "MM_CW active=1 busy=1" "waiting indication only when genuinely busy"
+	# +911140445056 (CW active) with no pre-seeded dialog -> idle callee, normal routing
+	rcli DEL mmtel:dlg:sip:+911140445056@ims.test >/dev/null
+	run_uac "+911140445056" "+911140445007" 2000 term
+	expect_log "MM_ROUTE target=\+911140445056" "idle callee routes normally"
+	stop_fs; stop_peer; stop_redis
+}
+
 scenario_cw() {
 	gen_dnfile
 	start_redis; start_peer normal; start_fs
-	# +911140445011: CW active AND a CFB target. Callee returns 486; CW must suppress CFB.
+	# +911140445011: CW active, idle callee (no pre-seeded dialog), CFB target present.
+	# Task 9: CW armed only when genuinely busy; idle callee -> busy=0, no Alert-Info, CFB fires.
 	run_uac "+911140445011" "+911140445007" 2000 term
 	expect_log "MM_CW active=1" "CW active on terminating leg"
-	# The egress INVITE carries Alert-Info via the same sip_h_ origination mechanism proven for
-	# OIR's Privacy; this sandbox exposes neither raw SIP nor a received Alert-Info channel var,
-	# so we assert mmtel armed it (wire delivery verified for the identical OIR path).
-	expect_log "MM_CW active=1 alert_info_armed=call-waiting" "CW: call-waiting Alert-Info armed on egress INVITE"
-	expect_log "MM_CW active=1 cfb_suppressed=1" "CW suppresses CFB on 486"
-	# CFB target must NOT have been rung
-	if grep -q "MM_CALLEE got=\+911140445051" "$LOG"; then FAIL=$((FAIL+1)); echo "FAIL: CFB target wrongly rung under CW";
-	else PASS=$((PASS+1)); echo "PASS: CFB target not rung under CW"; fi
+	# Idle callee: busy=0, no waiting Alert-Info (Task 9 marker form)
+	expect_log "MM_CW active=1 busy=0" "CW: idle callee logs busy=0 (no waiting indicator)"
+	# With idle callee cw=false, CFB is NOT suppressed — CFB target must be rung on 486
+	expect_log "MM_CALLEE got=\+911140445051 hi=.*cause=486" "CW idle: CFB diversion fires normally on 486"
 	# control: +911140445003 (CFB, no CW) still diverts on 486 (phase-1 behaviour intact)
 	run_uac "+911140445003" "+911140445007" 2000 term
 	expect_log "MM_CALLEE got=\+911140445051 hi=.*cause=486" "no CW: CFB diversion preserved"
@@ -680,7 +691,7 @@ scenario_cfnrc() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork cfnrc"
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw_busy cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork cfnrc"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done
