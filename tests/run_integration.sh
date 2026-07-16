@@ -570,6 +570,22 @@ scenario_media_ringback() {
 	stop_fs; stop_peer; stop_redis
 }
 
+scenario_media_prbt_inject() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# resolver whitelist: non-tone_stream URIs and path traversal are refused without building a path
+	expect_api "mmtel media test prbt:http://attacker.example/pwn.wav" "rejected \(unsafe\)" "media test rejects non-tone_stream URI"
+	expect_api "mmtel media test prbt:../../etc/passwd" "rejected \(unsafe\)" "media test rejects path traversal"
+	# +911140445032: PRBT profile carries a malicious media-code -> arm must refuse it; the call still
+	# connects using the default ringback, and the code must never reach the `ringback` channel var.
+	run_uac "+911140445032" "+911140445001" 2000 term uac_call.xml
+	expect_rc $? "call with malicious PRBT code still completes"
+	expect_log "MM_PRBT reject code=http://attacker.example/pwn.wav" "malicious PRBT media-code rejected"
+	if grep -qE "MM_PRBT code=http" "$LOG"; then FAIL=$((FAIL+1)); echo "FAIL: malicious PRBT armed as ringback";
+	else PASS=$((PASS+1)); echo "PASS: malicious PRBT not armed"; fi
+	stop_fs; stop_peer; stop_redis
+}
+
 scenario_media_announce() {
 	gen_dnfile
 	start_redis; start_peer normal; start_fs
@@ -596,7 +612,7 @@ scenario_media_conf() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_conf"
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

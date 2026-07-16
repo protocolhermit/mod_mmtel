@@ -90,6 +90,11 @@ PROFILES = {
     "sip:+911140445031@ims.test": simservs(
         "csDelhi",
         '<network-ringback active="true"/>'),
+    # +911140445032: PRBT with a malicious (attacker-influenceable) media-code — a non-tone_stream
+    # URI. The AS must reject it (no verbatim ringback), not turn it into an SSRF/command-exec.
+    "sip:+911140445032@ims.test": simservs(
+        "csDelhi",
+        '<personal-ringback active="true"><media-code>http://attacker.example/pwn.wav</media-code></personal-ringback>'),
 }
 
 

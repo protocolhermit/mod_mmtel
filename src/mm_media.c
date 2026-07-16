@@ -24,6 +24,20 @@ static int file_ok(const char *p)
 	return switch_file_exists(p, NULL) == SWITCH_STATUS_SUCCESS;
 }
 
+/* PRBT media-codes come from the Sh/simservs profile and are commonly subscriber-selectable via
+ * self-care portals, yet flow verbatim into the `ringback` channel var, which FS resolves through
+ * its file-format handlers. Unchecked, a code like http:///shout:// is an SSRF, shell_stream:// is
+ * command execution, and a bare code with '..' is a path traversal. Whitelist: only tone_stream://
+ * URIs, or a bare code of safe chars (no '/' or '..') that resolves under prbt_media_dir/<code>.wav.
+ * Everything else is rejected and the caller falls back to normal ringback. */
+static int prbt_code_safe(const char *code)
+{
+	static const char *ok = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-";
+	if (zstr(code)) return 0;
+	if (strstr(code, "://")) return !strncasecmp(code, "tone_stream://", 14);
+	return !strstr(code, "..") && code[strspn(code, ok)] == '\0';
+}
+
 switch_status_t mm_media_announce(switch_core_session_t *session, mm_cfg_gen_t *gen, const char *id)
 {
 	switch_channel_t *channel = switch_core_session_get_channel(session);
@@ -49,6 +63,12 @@ void mm_media_arm_ringback(switch_core_session_t *session, mm_cfg_gen_t *gen)
 
 	if (strcasecmp(mm_media_mode(gen), "local")) return;
 
+	if (!zstr(prbt) && !prbt_code_safe(prbt)) {
+		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_WARNING,
+						  "MM_PRBT reject code=%s unsafe, falling back to default ringback\n", prbt);
+		prbt = NULL;   /* fall through to network RBT / default */
+	}
+
 	if (!zstr(prbt)) {
 		if (strstr(prbt, "://")) switch_copy_string(ring, prbt, sizeof(ring));
 		else switch_snprintf(ring, sizeof(ring), "%s/%s.wav", gen->st.prbt_media_dir, prbt);
@@ -72,6 +92,10 @@ void mm_media_test(mm_cfg_gen_t *gen, const char *arg, switch_stream_handle_t *s
 	if (!strncasecmp(arg, "prbt:", 5)) {
 		const char *code = arg + 5;
 		char path[512];
+		if (!prbt_code_safe(code)) {
+			stream->write_function(stream, "media prbt code=%s -> rejected (unsafe)\n", code);
+			return;
+		}
 		if (strstr(code, "://")) switch_copy_string(path, code, sizeof(path));
 		else switch_snprintf(path, sizeof(path), "%s/%s.wav", gen->st.prbt_media_dir, code);
 		stream->write_function(stream, "media prbt code=%s -> %s exists=%d\n", code, path, file_ok(path));
