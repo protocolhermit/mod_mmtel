@@ -298,8 +298,16 @@ SWITCH_STANDARD_API(mmtel_api_function)
 			else if (!strncasecmp(argv[i], "associated=", 11)) assoc = argv[i] + 11;
 		}
 		if (zstr(impu) || zstr(contact)) { stream->write_function(stream, "-ERR usage: mmtel register <impu> contact=<uri> [expires=N gruu=<uri> q=.. call-id=.. associated=impu,impu]\n"); }
-		else { mm_reg_register(impu, contact, gruu, q, cid, expires, assoc, 3600);
-		       stream->write_function(stream, "+OK register %s\n", impu); }
+		else {
+			/* M-2: pass configured default; mm_reg_register re-acquires anyway but this keeps
+			 * the hint consistent if the config lookup fails there. */
+			int def_exp = 3600;
+			{ mm_cfg_gen_t *g = mm_config_acquire();
+			  if (g && g->st.reg_default_expires > 0) def_exp = g->st.reg_default_expires;
+			  if (g) mm_config_release(g); }
+			mm_reg_register(impu, contact, gruu, q, cid, expires, assoc, def_exp);
+			stream->write_function(stream, "+OK register %s\n", impu);
+		}
 	} else if (!strcasecmp(argv[0], "unregister")) {
 		if (zstr(argv[1])) stream->write_function(stream, "-ERR usage: mmtel unregister <impu> [contact=<uri>]\n");
 		else { const char *contact = (argc > 2 && !strncasecmp(argv[2], "contact=", 8)) ? argv[2] + 8 : NULL;

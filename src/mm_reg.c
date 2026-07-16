@@ -1,6 +1,8 @@
 #include "mm_reg.h"
 #include "mm_redis.h"
 #include "mm_profile.h"
+#include "mm_config.h"
+#include <ctype.h>
 
 /* Value under mmtel:reg:<impu> is one contact per line:
  *   contact \t gruu \t expires_epoch \t q \t call_id \n
@@ -8,6 +10,55 @@
  * no cJSON dependency, trivial strtok parse. Read-modify-write on REGISTER is not atomic
  * across concurrent re-REGISTERs for the SAME impu; registrations per user are effectively
  * serial, so accept the race (upgrade path: a Lua/redis MULTI if it ever matters). */
+
+/* Extract bare addr-spec from a name-addr (strips display-name + angle brackets) and
+ * validate it is safe for concatenation into a FreeSWITCH originate dial-string.
+ * Mirrors prbt_code_safe() in mm_media.c: whitelist approach, reject on any metachar.
+ * Returns 1 (safe, *out filled) or 0 (reject). */
+static int contact_normalize_safe(const char *raw, char *out, size_t outlen)
+{
+	const char *start, *end;
+	size_t n;
+	if (zstr(raw)) return 0;
+	/* Strip leading whitespace */
+	start = raw;
+	while (*start && isspace((unsigned char)*start)) start++;
+	/* Name-addr: extract what's inside < > */
+	{
+		const char *lt = strchr(start, '<');
+		if (lt) {
+			const char *gt = strchr(lt + 1, '>');
+			if (!gt) return 0;                     /* malformed angle-bracket */
+			start = lt + 1;
+			end   = gt;
+		} else {
+			/* Bare addr-spec: trim trailing whitespace */
+			end = start + strlen(start);
+			while (end > start && isspace((unsigned char)*(end - 1))) end--;
+			/* Strip surrounding quotes if present */
+			if (end > start && *start == '"' && *(end - 1) == '"') { start++; end--; }
+		}
+	}
+	n = (size_t)(end - start);
+	if (n == 0 || n >= outlen) return 0;
+	/* Must start with a known SIP scheme */
+	if (strncasecmp(start, "sip:", 4) != 0 &&
+	    strncasecmp(start, "sips:", 5) != 0 &&
+	    strncasecmp(start, "tel:", 4) != 0) return 0;
+	/* Reject dial-string metacharacters and whitespace — any of these break the originate string */
+	/* ponytail: reject-on-any is tighter than a whitelist here because SIP URIs legitimately
+	 * contain '@', ':', '.', '+', '-', '=', '?', '&', '%' etc. Blacklisting only the FS
+	 * metachar set is the minimum safe guard; expand if new metachar classes are found. */
+	{
+		static const char *bad = ",|{}[]\\'\"\t ";
+		size_t i;
+		for (i = 0; i < n; i++)
+			if (strchr(bad, start[i])) return 0;
+	}
+	memcpy(out, start, n);
+	out[n] = '\0';
+	return 1;
+}
 
 static void reg_key(const char *impu, char *buf, size_t len) {
 	switch_snprintf(buf, len, "%s:reg:%s", mm_redis_prefix(), impu);
@@ -102,13 +153,28 @@ static void upsert_one(const char *cimpu, const char *contact, const char *gruu,
 void mm_reg_register(const char *impu, const char *contact, const char *gruu,
                      const char *q, const char *call_id, int expires_rel,
                      const char *associated, int default_expires) {
-	char cimpu[256];
+	char cimpu[256], safe_contact[512];
 	long now = (long)switch_epoch_time_now(NULL);
-	long expires_abs = (expires_rel == 0) ? 0
-	                 : now + (expires_rel > 0 ? expires_rel : default_expires);
+	long expires_abs;
 	if (zstr(impu) || zstr(contact)) return;
+	/* Normalize and validate contact before storing — prevents name-addr breakage in
+	 * the originate dial-string and blocks dial-string separator injection (I-1). */
+	if (!contact_normalize_safe(contact, safe_contact, sizeof(safe_contact))) {
+		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_WARNING,
+		    "MM_REG reject impu=%s contact=%s reason=unsafe\n", impu, contact);
+		return;
+	}
+	/* M-2: use the configured default expiry if available, fall back to the caller's hint. */
+	{
+		mm_cfg_gen_t *gen = mm_config_acquire();
+		int cfg_expires = (gen && gen->st.reg_default_expires > 0)
+		                  ? gen->st.reg_default_expires : default_expires;
+		if (gen) mm_config_release(gen);
+		expires_abs = (expires_rel == 0) ? 0
+		            : now + (expires_rel > 0 ? expires_rel : cfg_expires);
+	}
 	mm_profile_canonicalize_impu(impu, cimpu, sizeof(cimpu));
-	upsert_one(cimpu, contact, gruu, q, call_id, expires_abs);
+	upsert_one(cimpu, safe_contact, gruu, q, call_id, expires_abs);
 	if (!zstr(associated)) {                    /* implicit registration set */
 		char dup[1024], *tok, *save = NULL;
 		switch_copy_string(dup, associated, sizeof(dup));
@@ -117,22 +183,33 @@ void mm_reg_register(const char *impu, const char *contact, const char *gruu,
 		for (tok = strtok_r(dup, ",", &save); tok; tok = strtok_r(NULL, ",", &save)) {
 			char aimpu[256];
 			mm_profile_canonicalize_impu(tok, aimpu, sizeof(aimpu));
-			if (strcasecmp(aimpu, cimpu)) upsert_one(aimpu, contact, gruu, q, call_id, expires_abs);
+			if (strcasecmp(aimpu, cimpu)) upsert_one(aimpu, safe_contact, gruu, q, call_id, expires_abs);
 		}
 	}
 	switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE,
 	    "MM_REG impu=%s contact=%s expires=%ld assoc=%s\n",
-	    cimpu, contact, expires_abs, switch_str_nil(associated));
+	    cimpu, safe_contact, expires_abs, switch_str_nil(associated));
 }
 
 void mm_reg_unregister(const char *impu, const char *contact) {
-	char cimpu[256], key[384];
+	char cimpu[256], key[384], safe_contact[512];
+	const char *use_contact = contact;
 	if (zstr(impu)) return;
+	/* Normalize a non-empty contact so it matches the stored bare URI (registered contacts
+	 * are always stored normalized; an unregister must present the same key form). */
+	if (!zstr(contact)) {
+		if (!contact_normalize_safe(contact, safe_contact, sizeof(safe_contact))) {
+			switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_WARNING,
+			    "MM_REG reject impu=%s contact=%s reason=unsafe\n", impu, contact);
+			return;
+		}
+		use_contact = safe_contact;
+	}
 	mm_profile_canonicalize_impu(impu, cimpu, sizeof(cimpu));
-	if (zstr(contact)) { reg_key(cimpu, key, sizeof(key)); mm_redis_del(key); }
-	else upsert_one(cimpu, contact, NULL, NULL, NULL, 0);
+	if (zstr(use_contact)) { reg_key(cimpu, key, sizeof(key)); mm_redis_del(key); }
+	else upsert_one(cimpu, use_contact, NULL, NULL, NULL, 0);
 	switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE,
-	    "MM_REG unregister impu=%s contact=%s\n", cimpu, switch_str_nil(contact));
+	    "MM_REG unregister impu=%s contact=%s\n", cimpu, switch_str_nil(use_contact));
 }
 
 int mm_reg_lookup(const char *impu, mm_reg_contact_t *out, int max) {
@@ -208,6 +285,14 @@ void mm_reg_on_register(switch_event_t *event) {
 	const char *callid  = switch_event_get_header(event, "call-id");
 	char impu[256];
 	int expires = zstr(expstr) ? -1 : atoi(expstr);
+	/* M-2: use configured default expiry; mm_reg_register also enforces this but passing the
+	 * right value here avoids a double acquire and keeps the log accurate. */
+	int def_exp = 3600;
+	{
+		mm_cfg_gen_t *gen = mm_config_acquire();
+		if (gen && gen->st.reg_default_expires > 0) def_exp = gen->st.reg_default_expires;
+		if (gen) mm_config_release(gen);
+	}
 	if (zstr(aor) || zstr(contact)) return;
 	switch_snprintf(impu, sizeof(impu), "sip:%s@%s", aor, zstr(host) ? "ims.test" : host);
 	/* sofia::unregister and sofia::expire assumed to carry the same header set (unverified —
@@ -216,12 +301,14 @@ void mm_reg_on_register(switch_event_t *event) {
 		mm_reg_unregister(impu, contact);
 		return;
 	}
+	/* Raw contact from sofia::register is a name-addr (e.g. "" <sip:...>); mm_reg_register
+	 * normalizes it via contact_normalize_safe before storing. */
 	mm_reg_register(impu, contact,
 	                NULL  /* gruu: absent from event (S-REG spike) */,
 	                NULL  /* q */,
 	                callid, expires,
 	                NULL  /* associated: P-Associated-URI absent from event (S-REG spike) */,
-	                3600);
+	                def_exp);
 }
 void mm_reg_on_hangup(switch_event_t *event) {
 	const char *impu = switch_event_get_header(event, "variable_mmtel_dlg_impu");

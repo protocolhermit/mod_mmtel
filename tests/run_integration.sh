@@ -676,6 +676,16 @@ scenario_reg_ingest() {
 	sipp 127.0.0.1:5075 -sf "$DIR/sipp/uac_register.xml" -m 1 -p 5076 >/dev/null 2>&1
 	sleep 1
 	expect_api "mmtel reg sip:+911140445090@ims.test" "contacts=[1-9]" "SIP REGISTER ingested via sofia::register"
+	# I-1: SIP-ingested contact must be stored as a bare URI (no name-addr angle-brackets or quotes)
+	local sip_contact; sip_contact=$(api "mmtel reg sip:+911140445090@ims.test")
+	if echo "$sip_contact" | grep -qE "contact=sip:[^<>\"[:space:]]+" && \
+	   ! echo "$sip_contact" | grep -qE 'contact=[^=]*[<>"]'; then
+		PASS=$((PASS+1)); echo "PASS: SIP-ingested contact is a bare URI (no name-addr leakage)"
+	else FAIL=$((FAIL+1)); echo "FAIL: SIP-ingested contact contains name-addr chars (<>\") — injection risk (got: $sip_contact)"; fi
+	# I-1 unsafe: a contact containing a dial-string metachar must be rejected at the store
+	api "mmtel register sip:+911140445061@ims.test contact=sip:x@h,loopback/evil expires=3600" >/dev/null
+	expect_api "mmtel reg sip:+911140445061@ims.test" "contacts=0" "unsafe contact (comma injection) rejected — not stored"
+	expect_log "MM_REG reject impu=sip:\\+911140445061@ims\\.test contact=sip:x@h,loopback/evil reason=unsafe" "unsafe contact rejection logged at WARNING"
 	stop_fs; stop_redis
 }
 
