@@ -346,6 +346,9 @@ scenario_identity_lnp() {
 	expect_api "mmtel resolve 09876543210 called call-source=csDelhi" \
 		"rn=\+919999999999" "redis LNP override beats static map"
 	rcli DEL "mmtel:lnp:+919876543210" >/dev/null
+	# upstream-supplied rn/npdi is carried through as an LNP result (hit=lnp), no re-dip
+	expect_api "mmtel resolve tel:+911140440000;rn=+911150042042;npdi=yes called call-source=csDelhi" \
+		"rn=\+911150042042 npdi=1 .* hit=lnp" "upstream npdi carried as lnp result"
 	stop_fs; stop_redis
 }
 
@@ -372,6 +375,29 @@ scenario_identity_wildcard() {
 	# out-of-range number: no wildcard, empty profile (hss silent + continue)
 	call 9101 8
 	expect_log "MM_PIPE dir=term impu=sip:\+911140445002@ims.test found=0" "out-of-range number stays empty profile (no wildcard)"
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_identity_enum() {
+	gen_dnfile
+	start_redis; start_fs
+	# international number in the ENUM table -> resolved SIP URI (unit assert via API)
+	expect_api "mmtel resolve +16502530000 called call-source=csDelhi" \
+		"enum uri=sip:\+16502530000@carrier.example;user=phone hit=enum" "ENUM resolves international number to routable URI"
+	# unsafe ENUM target (redis override with a dial-string metachar) -> rejected, fail-open
+	rcli SET "mmtel:enum:+16502530000" "sip:evil@h,{originate}" >/dev/null
+	expect_api "mmtel resolve +16502530000 called call-source=csDelhi" \
+		"uri= hit=none" "unsafe ENUM URI rejected (fail-open)"
+	rcli DEL "mmtel:enum:+16502530000" >/dev/null
+	stop_fs; stop_redis
+}
+
+scenario_identity_enum_route() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	run_uac "0016502530000" "911140445001" 3000 term
+	expect_log "MM_RESOLVE enum e164=\+16502530000 uri=sip:\+16502530000@carrier.example" "ENUM dip fired"
+	expect_log "MM_ROUTE target=sip:\+16502530000@carrier.example" "route uses the ENUM-resolved target"
 	stop_fs; stop_peer; stop_redis
 }
 
@@ -670,7 +696,7 @@ scenario_media_conf() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf"
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

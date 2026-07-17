@@ -31,6 +31,30 @@ static int triggered(const char *cats, const char *prefix, const mm_analysis_res
 	return 0;
 }
 
+/* accept only sip:/sips:/tel: with no FreeSWITCH dial-string metacharacters
+ * (mirrors prbt_code_safe / contact_normalize_safe trust-boundary handling) */
+static int uri_safe(const char *uri)
+{
+	if (zstr(uri)) return 0;
+	if (strncasecmp(uri, "sip:", 4) && strncasecmp(uri, "sips:", 5) && strncasecmp(uri, "tel:", 4)) return 0;
+	return uri[strcspn(uri, ",|{}[]<>\\'\" \t\r\n")] == '\0';
+}
+
+static int enum_lookup(mm_cfg_gen_t *gen, const char *e164, char *uri, size_t urilen)
+{
+	char key[384]; char *val = NULL; int i;
+	switch_snprintf(key, sizeof(key), "%s:enum:%s", mm_redis_prefix(), e164);
+	if (mm_redis_get(key, &val) == SWITCH_STATUS_SUCCESS && !zstr(val)) {
+		switch_snprintf(uri, urilen, "%s", val); free(val); return 1;
+	}
+	switch_safe_free(val);
+	for (i = 0; i < gen->identity.enum_count; i++)
+		if (!strcmp(gen->identity.enum_map[i].e164, e164)) {
+			switch_snprintf(uri, urilen, "%s", gen->identity.enum_map[i].uri); return 1;
+		}
+	return 0;
+}
+
 static int lnp_lookup(mm_cfg_gen_t *gen, const char *e164, char *rn, size_t rnlen)
 {
 	char key[384]; char *val = NULL; int i;
@@ -57,6 +81,7 @@ switch_status_t mm_resolve_run(mm_cfg_gen_t *gen, const mm_analysis_result_t *ca
 	/* LNP: honor an upstream dip (npdi already set), else dip when enabled + triggered */
 	if (callee->npdi) {
 		out->npdi = 1;
+		out->hit_kind = MM_RESOLVE_LNP;   /* carry: upstream dip IS an LNP result */
 		switch_snprintf(out->rn, sizeof(out->rn), "%s", callee->lrn);
 	} else if (id->lnp_enabled && triggered(id->lnp_trig_cat, id->lnp_trig_prefix, callee)) {
 		char rn[MM_NUM], clean[MM_NUM];
@@ -76,7 +101,26 @@ switch_status_t mm_resolve_run(mm_cfg_gen_t *gen, const mm_analysis_result_t *ca
 			}
 		}
 	}
-	/* ENUM added in Task 5 */
+	/* ENUM: resolve the (possibly post-LNP) E.164 to a routable SIP URI */
+	if (id->enum_enabled && triggered(id->enum_trig_cat, id->enum_trig_prefix, callee)) {
+		const char *subj = out->rn[0] ? out->rn : callee->number;
+		char uri[MM_URI];
+		if (external)
+			switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_INFO,
+							  "MM_RESOLVE enum mode=external not-configured, falling back to local\n");
+		if (enum_lookup(gen, subj, uri, sizeof(uri))) {
+			if (uri_safe(uri)) {
+				switch_snprintf(out->routed_uri, sizeof(out->routed_uri), "%s", uri);
+				out->hit_kind = (out->hit_kind == MM_RESOLVE_LNP) ? MM_RESOLVE_BOTH : MM_RESOLVE_ENUM;
+				g_enum++;
+				switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE,
+								  "MM_RESOLVE enum e164=%s uri=%s\n", subj, out->routed_uri);
+			} else {
+				switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_WARNING,
+								  "MM_RESOLVE reject enum e164=%s uri=%s unsafe\n", subj, uri);
+			}
+		}
+	}
 	return SWITCH_STATUS_SUCCESS;
 }
 
