@@ -127,6 +127,92 @@ integration test to cover BYE-driven teardown end to end.
   instead. That marker is benign (e.g. a transfer of a call whose CCR-Initial never established a
   session), not an error.
 
+## Emergency / MPS (SP7)
+
+Sub-project 7 adds emergency-call classification, barring/charging bypass, and
+Multimedia Priority Service (MPS) support to the terminating and originating pipelines.
+
+### Configuration (`<emergency>` and `<priority>` blocks inside `mmtel.conf`)
+
+```xml
+<emergency service-urn-prefix="urn:service:sos"
+           upstream-marker-var="sip_h_P-Emergency"
+           charge="false">
+  <!-- Optional static list: calls to these E.164 numbers are treated as emergency -->
+  <numbers>
+    <number value="112"/>
+    <number value="911"/>
+  </numbers>
+</emergency>
+
+<priority>
+  <!-- Whitelisted Resource-Priority namespaces that grant MPS treatment.
+       Only these namespaces are honored; any other value in Resource-Priority is ignored. -->
+  <mps bypass-barring="true">
+    <namespace value="wps.4"/>
+    <namespace value="drsn.4"/>
+  </mps>
+</priority>
+```
+
+### Emergency classification — three signals (precedence order)
+
+1. **Service URN** — the Request-URI or To: contains `urn:service:sos` (or any subtype
+   prefix, e.g. `urn:service:sos.ecall` → subtype `sos.ecall`). Highest precedence.
+2. **Config number list** — the dialled number matches an `<emergency><numbers>` entry
+   (after plan analysis / E.164 normalisation).
+3. **Upstream E-CSCF marker** — the channel variable named by `upstream-marker-var`
+   (default `sip_h_P-Emergency`) is present and non-empty. Lowest precedence; set by an
+   upstream E-CSCF that has already authorized the emergency origin.
+
+Any emergency signal sets `mmtel_emergency=<sos|sos.ecall|…>`.
+
+MPS is detected independently: if a `Resource-Priority` header contains a whitelisted
+namespace, `mmtel_mps=<namespace>` is set.
+
+When both emergency and MPS signals are present, **emergency wins** (un-charged treatment).
+
+### Emergency vs MPS behavior in the pipeline
+
+| | Emergency | MPS |
+|---|---|---|
+| Sh profile fetch | runs unchanged (IMSI needed for CDR) | runs unchanged |
+| Outgoing barring / ACR | **bypassed** | bypassed if `bypass-barring="true"` |
+| Ro charging (CCR-I/U/T) | **skipped** — `MM_CHARGING skipped reason=emergency` | normal Ro charging applies |
+| `Resource-Priority` egress | carried on the originate if set | carried on the originate |
+| Log markers | `MM_EMERG class=…`, `MM_PIPE emerg=<sos>/mps=-` | `MM_MPS ns=…`, `MM_PIPE mps=<ns>` |
+
+### Debug API
+
+    mmtel emerg <urn|number|channel-var-value>
+
+Classifies the argument against the current config and returns
+`class=<emergency|mps|none> subtype=<ecall|…> ns=<…>`.  Use it to verify
+the config produces the expected classification before going live.
+
+    mmtel status
+
+Reports emergency/MPS counters on the `emerg:` line:
+`sessions=<n> bypassed=<n> uncharged=<n> mps=<n>`.
+
+### Accepted limitations
+
+- **No active-call preemption.** Emergency treatment means marking + barring bypass +
+  expedited routing only. Existing calls are not torn down to free capacity. A preemption
+  policy requires a node-level capacity metric that the bypass AS architecture (no media
+  plane) lacks; wire it into a future media-aware node controller.
+- **"Front of queue" is degraded.** There is no admission queue in this AS; priority is
+  delivered by the `Resource-Priority` header in the egress INVITE (carried to the S-CSCF)
+  plus the `MM_EMERG`/`MM_MPS` markers for local bypass. FreeSWITCH does not reorder
+  pending sessions by priority.
+- **Trust boundary relies on the upstream E-CSCF/S-CSCF** for RFC 4412 authorization.
+  The namespace whitelist (`<namespace>` entries) bounds which `Resource-Priority` values
+  are honored; any value outside the whitelist is silently ignored. However, a spoofed
+  `Resource-Priority` that matches a whitelisted namespace receives priority + barring
+  bypass — but is **still billed** (no CCR skip) unless it also triggers an emergency
+  URN or number match (which is E-CSCF-gated in a real deployment). Un-charged treatment
+  therefore requires an emergency URN/number signal, not just a `Resource-Priority` header.
+
 ## Identity extras (SP6)
 
 Sub-project 6 adds wildcard IMPU resolution, LNP dipping, and ENUM egress-target

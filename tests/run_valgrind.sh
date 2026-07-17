@@ -102,6 +102,12 @@ sipp 127.0.0.1:5080 -sf "$DIR/sipp/uac_call.xml" -inf /tmp/mm_fs/uac_enum.csv \
 	-m 1 -l 1 -timeout 60s -p 5070 >/dev/null 2>&1
 $FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2
 
+# ── 7. SP7: emergency (un-charged) + MPS (billed) under valgrind ─────────────
+$FS_CLI -x "originate loopback/9130/default &park()" >/dev/null 2>&1; sleep 4
+$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2
+$FS_CLI -x "originate loopback/9131/default &park()" >/dev/null 2>&1; sleep 4
+$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2
+
 # Unload mod_mmtel cleanly first so mod_mmtel_shutdown -> mm_redis_shutdown (redisFree) frees
 # the pooled hiredis connection buffers; otherwise a plain "shutdown now" force-kills FS before
 # module shutdown and those fixed connection sds buffers show as leaked under our own frames.
@@ -114,8 +120,8 @@ kill "$REDIS" 2>/dev/null
 OFFENDING=$(awk '
 /are (definitely|indirectly) lost/ { inrec = 1; rec = $0; next }
 inrec && /(at|by) 0x/ { rec = rec "\n" $0; next }
-inrec { if (rec !~ /fd_dict_new|os0dup_int|gnutls/ && rec ~ /mm_config|mm_redis|mm_analysis|mm_profile|mm_resolve|mm_services|mm_charging|mm_anchor|mm_transfer|mm_reg|mod_mmtel/) print rec "\n"; inrec = 0; rec = "" }
-END { if (inrec && rec !~ /fd_dict_new|os0dup_int|gnutls/ && rec ~ /mm_config|mm_redis|mm_analysis|mm_profile|mm_resolve|mm_services|mm_charging|mm_anchor|mm_transfer|mm_reg|mod_mmtel/) print rec }
+inrec { if (rec !~ /fd_dict_new|os0dup_int|gnutls/ && rec ~ /mm_config|mm_redis|mm_analysis|mm_profile|mm_resolve|mm_services|mm_charging|mm_anchor|mm_transfer|mm_reg|mm_emerg|mod_mmtel/) print rec "\n"; inrec = 0; rec = "" }
+END { if (inrec && rec !~ /fd_dict_new|os0dup_int|gnutls/ && rec ~ /mm_config|mm_redis|mm_analysis|mm_profile|mm_resolve|mm_services|mm_charging|mm_anchor|mm_transfer|mm_reg|mm_emerg|mod_mmtel/) print rec }
 ' "$VLOG")
 if [ -n "$OFFENDING" ]; then
 	echo "FAIL: leaks traced to mod_mmtel frames — see $VLOG"
