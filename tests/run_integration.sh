@@ -349,6 +349,16 @@ scenario_identity_lnp() {
 	stop_fs; stop_redis
 }
 
+scenario_identity_lnp_route() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# term call to a national number in the LNP table -> routed on the RN, original preserved
+	run_uac "09876543210" "911140445001" 3000 term
+	expect_log "MM_RESOLVE lnp e164=\+919876543210 rn=\+911150042042" "LNP dip fired on the terminating call"
+	expect_log "MM_ROUTE target=\+911150042042" "route targets the RN, not the dialled number"
+	stop_fs; stop_peer; stop_redis
+}
+
 scenario_identity_wildcard() {
 	gen_dnfile
 	start_redis; start_peer hss_silent; start_fs
@@ -660,7 +670,7 @@ scenario_media_conf() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_wildcard supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf"
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

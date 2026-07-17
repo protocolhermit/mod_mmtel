@@ -113,6 +113,22 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 	if (profile.aoc_active)   /* AoC provisioned: pass enabled sub-types to mm_aoc_send */
 		switch_channel_set_variable(channel, "mmtel_aoc", profile.aoc_type);
 
+	if (term) {
+		mm_resolve_result_t rr;
+		mm_resolve_run(gen, &callee_res, &rr);
+		if ((rr.hit_kind == MM_RESOLVE_LNP || rr.hit_kind == MM_RESOLVE_BOTH) && !callee_res.npdi) {
+			/* mmtel_original_callee already holds the dialled DN (set above); re-analyse on the RN
+			 * so barring/CDIV/route all use the ported number. */
+			mm_analysis_run(gen->analysis, rr.rn, 1, profile.call_source, pani, &callee_res);
+			switch_channel_set_variable(channel, "mmtel_callee_e164", callee_res.number);
+			switch_channel_set_variable(channel, "mmtel_call_category", callee_res.category);
+			switch_channel_set_variable(channel, "mmtel_lrn", rr.rn);
+			switch_channel_set_variable(channel, "mmtel_npdi", "yes");
+		}
+		if (!zstr(rr.routed_uri))
+			switch_channel_set_variable(channel, "mmtel_enum_target", rr.routed_uri);
+	}
+
 	{
 		int anonymous = mm_services_caller_anonymous(channel);
 		const char *peer_e164 = term ? caller_res.number : callee_res.number;
