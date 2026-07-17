@@ -1,5 +1,9 @@
 #include "mm_emerg.h"
 
+static volatile uint32_t g_emerg_hits = 0;
+static volatile uint32_t g_mps_hits   = 0;
+void mm_emerg_counts(uint32_t *emergency, uint32_t *mps) { *emergency = g_emerg_hits; *mps = g_mps_hits; }
+
 /* strip to bare digits for emergency-number comparison */
 static void emerg_digits(const char *s, char *out, size_t outlen)
 {
@@ -103,12 +107,14 @@ switch_status_t mm_emerg_classify(switch_core_session_t *session, mm_cfg_gen_t *
 	mm_emerg_classify_raw(gen, req_uri, callee_raw, rp, marker, out);
 
 	if (out->cls == MM_EMERG_EMERGENCY) {
+		g_emerg_hits++;
 		switch_channel_set_variable(channel, "mmtel_emergency", out->subtype);
 		switch_channel_set_variable(channel, "mmtel_priority", "100");
 		if (!gen->emerg.charge) switch_channel_set_variable(channel, "mmtel_no_charge", "1");
 		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
 			"MM_EMERG subtype=%s charge=%s\n", out->subtype, gen->emerg.charge ? "on" : "off");
 	} else if (out->cls == MM_EMERG_MPS) {
+		g_mps_hits++;
 		char v[24];
 		switch_snprintf(v, sizeof(v), "%s.%d", out->ns, out->priority);
 		switch_channel_set_variable(channel, "mmtel_mps", v);

@@ -27,4 +27,7 @@ mm_emerg_class_t mm_emerg_classify_raw(mm_cfg_gen_t *gen, const char *req_uri,
 switch_status_t mm_emerg_classify(switch_core_session_t *session, mm_cfg_gen_t *gen,
                                   const char *callee_raw, mm_emerg_result_t *out);
 
+/* Process-global hit counters (reset per process). */
+void mm_emerg_counts(uint32_t *emergency, uint32_t *mps);
+
 #endif

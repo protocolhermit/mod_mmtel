@@ -246,11 +246,15 @@ SWITCH_STANDARD_API(mmtel_api_function)
 				char nslist[128] = ""; int i; size_t u = 0;
 				for (i = 0; i < e->mps_ns_count; i++)
 					u += (size_t)switch_snprintf(nslist + u, sizeof(nslist) - u, "%s%s", i ? "," : "", e->mps_ns[i]);
-				stream->write_function(stream,
-					"emergency: numbers=%d urn=%s charge=%s marker=%s mps=%s\n",
-					e->number_count, e->urn_prefix, e->charge ? "on" : "off",
-					zstr(e->marker_var) ? "-" : e->marker_var,
-					e->mps_ns_count ? nslist : "-");
+				{
+					uint32_t eh = 0, mh = 0;
+					mm_emerg_counts(&eh, &mh);
+					stream->write_function(stream,
+						"emergency: numbers=%d urn=%s charge=%s marker=%s mps=%s hits=e/%u mps/%u\n",
+						e->number_count, e->urn_prefix, e->charge ? "on" : "off",
+						zstr(e->marker_var) ? "-" : e->marker_var,
+						e->mps_ns_count ? nslist : "-", eh, mh);
+				}
 			}
 			mm_config_release(gen);
 		} else {

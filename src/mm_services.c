@@ -247,16 +247,28 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 			switch_snprintf(endpoints, sizeof(endpoints), "sofia/gateway/%s/%s",
 			                gen->st.scscf_gateway, target);
 
-		switch_snprintf(dialstr, sizeof(dialstr),
-			"{%signore_early_media=false,origination_caller_id_number=%s%s%s%s%s%s}%s",
-			anchored ? "proxy_media=false," : "",
-			zstr(caller_num) ? "anonymous" : caller_num,
-			!zstr(oir) ? ",origination_caller_id_name=Anonymous,sip_h_Privacy=id" : "",
-			cw ? ",sip_h_Alert-Info='<urn:alert:service:call-waiting>'" : "",
-			history[0] ? ",sip_h_History-Info='" : "",
-			history[0] ? history : "",
-			history[0] ? "'" : "",
-			endpoints);
+		{
+			const char *rp = switch_channel_get_variable(channel, "sip_Resource-Priority");
+			char rp_frag[64] = "";
+			if (zstr(rp)) rp = switch_channel_get_variable(channel, "sip_h_Resource-Priority");
+			if (!zstr(rp)) {
+				switch_snprintf(rp_frag, sizeof(rp_frag), ",sip_h_Resource-Priority=%s", rp);
+				switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+								  "MM_MPS egress rp=%s\n", rp);
+			}
+			/* format: 9 × %s = 9 args (anchored, caller_num, oir, cw, hi-open, hi-val, hi-close, rp_frag, endpoints) */
+			switch_snprintf(dialstr, sizeof(dialstr),
+				"{%signore_early_media=false,origination_caller_id_number=%s%s%s%s%s%s%s}%s",
+				anchored ? "proxy_media=false," : "",
+				zstr(caller_num) ? "anonymous" : caller_num,
+				!zstr(oir) ? ",origination_caller_id_name=Anonymous,sip_h_Privacy=id" : "",
+				cw ? ",sip_h_Alert-Info='<urn:alert:service:call-waiting>'" : "",
+				history[0] ? ",sip_h_History-Info='" : "",
+				history[0] ? history : "",
+				history[0] ? "'" : "",
+				rp_frag,
+				endpoints);
+		}
 		{
 			const char *log_tgt = switch_channel_get_variable(channel, "mmtel_enum_target");
 			/* log what is actually dialed: the fork list when forked, else the ENUM URI, else the number */
