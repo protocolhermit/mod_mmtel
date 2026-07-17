@@ -156,7 +156,15 @@ integration test to cover BYE-driven teardown end to end.
   busy (an idle callee's `486` diverts via CFB as before).
 - **MWI targets the registered contact/GRUU**, falling back to the bare IMPU when the subscriber
   has no live registration.
+- **Contact URIs are sanitized before use** (`contact_normalize_safe`, modeled on `prbt_code_safe`).
+  A registered contact — from a SIP REGISTER (which arrives as a name-addr `"" <sip:…>`) or the
+  API — is normalized to its bare `sip:/sips:/tel:` addr-spec and rejected if it contains any
+  FreeSWITCH dial-string metacharacter (`, | { } [ ] < > \ ' "` or whitespace), so a hostile or
+  malformed contact cannot inject an extra originate leg or break the fork dial-string. Rejected
+  contacts are dropped with `MM_REG reject … reason=unsafe` and never stored. `<media>`/config
+  values remain operator-trusted (unchanged).
 - **Accepted simplifications** (see the sub-project 5 section of `HANDOFF.md`): the REGISTER
   read-modify-write is not atomic across concurrent re-REGISTERs for the same IMPU; implicit-set
-  fan-out is a per-IMPU `SETEX` loop rather than Redis pipelining; the 300s dereg-retention window
-  and the fork endpoint buffer are fixed constants.
+  fan-out is a per-IMPU `SETEX` loop rather than Redis pipelining; the dereg-retention window
+  (`MM_REG_DEREG_RETAIN_S`, 300s) and the fork endpoint buffer are fixed constants; an
+  `sofia::expire`/`::unregister` event with no contact clears the whole IMPU registration.
