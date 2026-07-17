@@ -77,6 +77,22 @@ sipp 127.0.0.1:5080 -sf "$DIR/sipp/uac_call.xml" -inf /tmp/mm_fs/uac_prbt.csv \
 	-m 1 -l 1 -timeout 120s -p 5068 >/dev/null 2>&1
 $FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2
 
+# ── 6. SP6: exercise wildcard + LNP + ENUM under valgrind ───────────────────
+redis-cli -p 6390 SET "mmtel:prof:sip:enterprise-acme@ims.test" '<simservs><call-source>csAcme</call-source></simservs>' >/dev/null
+# wildcard call: 9111 -> +911190001 (in-range, no exact profile -> wildcard fallback)
+$FS_CLI -x "originate loopback/9111/default &park()" >/dev/null 2>&1; sleep 6
+$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2
+# LNP dip: 09876543210 normalises to +919876543210, category=national, in LNP map -> RN +911150042042
+printf 'SEQUENTIAL\n09876543210;911140445001;3000;term\n' > /tmp/mm_fs/uac_lnp.csv
+sipp 127.0.0.1:5080 -sf "$DIR/sipp/uac_call.xml" -inf /tmp/mm_fs/uac_lnp.csv \
+	-m 1 -l 1 -timeout 60s -p 5069 >/dev/null 2>&1
+sleep 2
+# ENUM dip: 0016502530000 -> +16502530000 -> SIP URI via ENUM table
+printf 'SEQUENTIAL\n0016502530000;911140445001;3000;term\n' > /tmp/mm_fs/uac_enum.csv
+sipp 127.0.0.1:5080 -sf "$DIR/sipp/uac_call.xml" -inf /tmp/mm_fs/uac_enum.csv \
+	-m 1 -l 1 -timeout 60s -p 5070 >/dev/null 2>&1
+$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2
+
 # Unload mod_mmtel cleanly first so mod_mmtel_shutdown -> mm_redis_shutdown (redisFree) frees
 # the pooled hiredis connection buffers; otherwise a plain "shutdown now" force-kills FS before
 # module shutdown and those fixed connection sds buffers show as leaked under our own frames.
@@ -89,8 +105,8 @@ kill "$REDIS" 2>/dev/null
 OFFENDING=$(awk '
 /are (definitely|indirectly) lost/ { inrec = 1; rec = $0; next }
 inrec && /(at|by) 0x/ { rec = rec "\n" $0; next }
-inrec { if (rec !~ /fd_dict_new|os0dup_int|gnutls/ && rec ~ /mm_config|mm_redis|mm_analysis|mm_profile|mm_services|mm_charging|mm_anchor|mm_transfer|mod_mmtel/) print rec "\n"; inrec = 0; rec = "" }
-END { if (inrec && rec !~ /fd_dict_new|os0dup_int|gnutls/ && rec ~ /mm_config|mm_redis|mm_analysis|mm_profile|mm_services|mm_charging|mm_anchor|mm_transfer|mod_mmtel/) print rec }
+inrec { if (rec !~ /fd_dict_new|os0dup_int|gnutls/ && rec ~ /mm_config|mm_redis|mm_analysis|mm_profile|mm_resolve|mm_services|mm_charging|mm_anchor|mm_transfer|mod_mmtel/) print rec "\n"; inrec = 0; rec = "" }
+END { if (inrec && rec !~ /fd_dict_new|os0dup_int|gnutls/ && rec ~ /mm_config|mm_redis|mm_analysis|mm_profile|mm_resolve|mm_services|mm_charging|mm_anchor|mm_transfer|mod_mmtel/) print rec }
 ' "$VLOG")
 if [ -n "$OFFENDING" ]; then
 	echo "FAIL: leaks traced to mod_mmtel frames — see $VLOG"

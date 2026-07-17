@@ -135,6 +135,82 @@ static switch_status_t build_analysis(switch_xml_t cfg, mm_cfg_gen_t *gen,
 	return mm_analysis_build(na, gen->pool, &gen->analysis, errbuf, errlen);
 }
 
+static int cfg_validate_regex(const char *pattern, char *errbuf, size_t errlen)
+{
+	const char *err = NULL; int off = 0;
+	switch_regex_t *re = switch_regex_compile(pattern, 0, &err, &off, NULL);
+	if (!re) { switch_snprintf(errbuf, errlen, "bad regex '%s': %s", pattern, err ? err : "?"); return -1; }
+	switch_regex_safe_free(re);
+	return 0;
+}
+
+static switch_status_t parse_identity(switch_xml_t cfg, mm_identity_t *id, char *errbuf, size_t errlen)
+{
+	switch_xml_t idn, wcs, w, res, lnp, en, m;
+
+	memset(id, 0, sizeof(*id));
+	switch_set_string(id->resolve_mode, "local");
+	if (!(idn = switch_xml_child(cfg, "identity"))) return SWITCH_STATUS_SUCCESS;
+
+	if ((wcs = switch_xml_child(idn, "wildcards"))) {
+		for (w = switch_xml_child(wcs, "wildcard"); w; w = w->next) {
+			const char *match = switch_xml_attr_soft(w, "match");
+			const char *impu  = switch_xml_attr_soft(w, "impu");
+			if (zstr(match) || zstr(impu)) continue;
+			if (cfg_validate_regex(match, errbuf, errlen) != 0) return SWITCH_STATUS_FALSE;
+			if (id->wildcard_count >= MM_WILDCARD_MAX) {
+				switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_WARNING,
+								  "mmtel: more than %d <wildcard> entries; extras ignored\n", MM_WILDCARD_MAX);
+				break;
+			}
+			switch_set_string(id->wildcards[id->wildcard_count].match, match);
+			switch_set_string(id->wildcards[id->wildcard_count].impu, impu);
+			id->wildcard_count++;
+		}
+	}
+
+	if ((res = switch_xml_child(idn, "resolve"))) {
+		switch_xml_t p;
+		const char *mode = switch_xml_attr_soft(res, "mode");
+		if (!zstr(mode)) switch_set_string(id->resolve_mode, mode);
+		for (p = switch_xml_child(res, "param"); p; p = p->next) {
+			if (!strcasecmp(switch_xml_attr_soft(p, "name"), "external-gateway"))
+				switch_set_string(id->external_gateway, switch_xml_attr_soft(p, "value"));
+		}
+		if ((lnp = switch_xml_child(res, "lnp"))) {
+			id->lnp_enabled = switch_true(switch_xml_attr_soft(lnp, "enabled"));
+			switch_set_string(id->lnp_trig_cat, switch_xml_attr_soft(lnp, "trigger-categories"));
+			switch_set_string(id->lnp_trig_prefix, switch_xml_attr_soft(lnp, "trigger-prefix"));
+			for (m = switch_xml_child(lnp, "map"); m; m = m->next) {
+				if (id->lnp_count >= MM_RESOLVE_MAP_MAX) {
+					switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_WARNING,
+									  "mmtel: more than %d <lnp><map> entries; extras ignored\n", MM_RESOLVE_MAP_MAX);
+					break;
+				}
+				switch_set_string(id->lnp_map[id->lnp_count].e164, switch_xml_attr_soft(m, "e164"));
+				switch_set_string(id->lnp_map[id->lnp_count].rn,   switch_xml_attr_soft(m, "rn"));
+				id->lnp_count++;
+			}
+		}
+		if ((en = switch_xml_child(res, "enum"))) {
+			id->enum_enabled = switch_true(switch_xml_attr_soft(en, "enabled"));
+			switch_set_string(id->enum_trig_cat, switch_xml_attr_soft(en, "trigger-categories"));
+			switch_set_string(id->enum_trig_prefix, switch_xml_attr_soft(en, "trigger-prefix"));
+			for (m = switch_xml_child(en, "map"); m; m = m->next) {
+				if (id->enum_count >= MM_RESOLVE_MAP_MAX) {
+					switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_WARNING,
+									  "mmtel: more than %d <enum><map> entries; extras ignored\n", MM_RESOLVE_MAP_MAX);
+					break;
+				}
+				switch_set_string(id->enum_map[id->enum_count].e164, switch_xml_attr_soft(m, "e164"));
+				switch_set_string(id->enum_map[id->enum_count].uri,  switch_xml_attr_soft(m, "uri"));
+				id->enum_count++;
+			}
+		}
+	}
+	return SWITCH_STATUS_SUCCESS;
+}
+
 switch_status_t mm_config_load_and_swap(int startup, char *errbuf, size_t errlen)
 {
 	switch_xml_t xml = NULL, cfg = NULL;
@@ -178,6 +254,7 @@ switch_status_t mm_config_load_and_swap(int startup, char *errbuf, size_t errlen
 		goto fail;
 	}
 	if (build_analysis(cfg, gen, errbuf, errlen) != SWITCH_STATUS_SUCCESS) goto fail;
+	if (parse_identity(cfg, &gen->identity, errbuf, errlen) != SWITCH_STATUS_SUCCESS) goto fail;
 
 	/* atomic cutover: single pointer store under the mutex */
 	switch_mutex_lock(C.mutex);

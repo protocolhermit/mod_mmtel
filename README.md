@@ -106,3 +106,73 @@ integration test to cover BYE-driven teardown end to end.
   deliberately **not** sent — you will see `MM_CHARGING ccr-u skipped … no-session-id` in the log
   instead. That marker is benign (e.g. a transfer of a call whose CCR-Initial never established a
   session), not an error.
+
+## Identity extras (SP6)
+
+Sub-project 6 adds wildcard IMPU resolution, LNP dipping, and ENUM egress-target
+lookup to the terminating pipeline.
+
+### Configuration (`<identity>` block inside `mmtel.conf`)
+
+```xml
+<identity>
+  <!-- Wildcard IMPU: on exact profile miss, test each pattern against the served IMPU.
+       First match adopts the canonical profile (enterprise umbrella, etc.). -->
+  <wildcards>
+    <wildcard match="^sip:\+91119\d{4}@" impu="sip:enterprise-acme@ims.test"/>
+  </wildcards>
+
+  <!-- LNP / ENUM dipping.
+       mode="local"   : resolve from the static <map> table + Redis overrides (production default).
+       mode="external": stub seam — logs "MM_RESOLVE <lnp|enum> mode=external not-configured" and
+                        falls back to the local table. Wire your real LNP/DNS-NAPTR client here. -->
+  <resolve mode="local">
+    <!-- enabled + trigger-categories are ATTRIBUTES of <lnp>/<enum>. A called number whose
+         category (after plan analysis) is in trigger-categories is dipped; empty = all. -->
+    <lnp enabled="true" trigger-categories="national">
+      <!-- normalized E.164 -> routing number; Redis key mmtel:lnp:<e164> overrides a static <map> -->
+      <map e164="+919876543210" rn="+911150042042"/>
+    </lnp>
+    <enum enabled="true" trigger-categories="international">
+      <!-- E.164 -> routable SIP URI; Redis key mmtel:enum:<e164> overrides a static <map> -->
+      <map e164="+16502530000" uri="sip:+16502530000@carrier.example;user=phone"/>
+    </enum>
+  </resolve>
+</identity>
+```
+
+### API
+
+    mmtel resolve <number> [calling|called] [call-source=<cs>] [pani=<hdr>]
+
+Returns `mode=<local|external> lnp rn=<e164> npdi=<0|1> enum uri=<uri> hit=<lnp|enum|both|none>`.
+
+    mmtel status
+
+The `resolve:` line reports `mode=<local|external> lnp=<n>(<cap>) enum=<n>(<cap>) wildcards=<n>`.
+
+### `mode="external"` seam
+
+When `<resolve mode="external">` is configured, the module logs
+`MM_RESOLVE lnp mode=external not-configured` (or the ENUM equivalent) and falls
+through to the local table. This is the designed integration point for a production
+LNP/DNS-NAPTR backend: replace the stub branch in `mm_resolve.c` `mm_resolve_external`
+with an HTTP/gRPC call to your carrier lookup service.
+
+### Fail-open and trust boundary
+
+All dip failures are fail-open: a lookup error leaves `rn` empty and the call proceeds
+unmodified. Input numbers are sanitised before lookups:
+- `digits_only()` strips everything except `[+0-9]` before a Redis key is formed (prevents
+  key injection).
+- `uri_safe()` validates that a Redis-supplied ENUM URI contains only printable ASCII
+  without dial-string metacharacters (`{},` and friends) before it reaches `switch_ivr_originate`.
+  An unsafe URI is rejected (`MM_RESOLVE enum rejected unsafe`) and the call falls through
+  to the plain-number route.
+
+### Upstream npdi carry
+
+When the inbound `tel:` URI already carries `rn=…;npdi=yes` (upstream LNP already
+performed), `mm_resolve_run` short-circuits, adopts the upstream RN as the LNP result
+(`hit=lnp`), and skips a redundant dip. The channel var `mmtel_original_callee` holds
+the original dialled DN for CDR correlation.

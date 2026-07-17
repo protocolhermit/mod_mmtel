@@ -179,6 +179,20 @@
       <conference factory-uri-match="^(sip:)?conf-factory@">
         <param name="room-prefix" value="mmtel-adhoc-"/>
       </conference>
+      <identity>
+        <wildcards>
+          <wildcard match="^sip:\+91119\d{4}@" impu="sip:enterprise-acme@ims.test"/>
+        </wildcards>
+        <resolve mode="local">
+          <lnp enabled="true" trigger-categories="national">
+            <map e164="+919876543210" rn="+911150042042"/>
+            <map e164="+911140445051" rn="+911150042099"/>
+          </lnp>
+          <enum enabled="true" trigger-categories="international">
+            <map e164="+16502530000" uri="sip:+16502530000@carrier.example;user=phone"/>
+          </enum>
+        </resolve>
+      </identity>
     </configuration>
     <configuration name="conference.conf" description="Conference">
       <profiles>
@@ -297,6 +311,14 @@
           <action application="set" data="mmtel_on_hss_failure=reject"/>
           <action application="set" data="mmtel_pai=sip:+911140445001@ims.test"/>
           <action application="set" data="mmtel_req_uri=sip:+911140445002@ims.test"/>
+          <action application="mmtel_inbound" data="direction=term"/>
+        </condition>
+      </extension>
+      <extension name="dry_wildcard_in_range">
+        <condition field="destination_number" expression="^9111$">
+          <action application="set" data="mmtel_dry_run=true"/>
+          <action application="set" data="mmtel_pai=sip:+911140445001@ims.test"/>
+          <action application="set" data="mmtel_req_uri=sip:+911190001@ims.test"/>
           <action application="mmtel_inbound" data="direction=term"/>
         </condition>
       </extension>

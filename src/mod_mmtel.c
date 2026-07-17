@@ -9,6 +9,7 @@
 #include "mm_anchor.h"
 #include "mm_transfer.h"
 #include "mm_media.h"
+#include "mm_resolve.h"
 
 SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load);
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown);
@@ -112,6 +113,24 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 	if (profile.aoc_active)   /* AoC provisioned: pass enabled sub-types to mm_aoc_send */
 		switch_channel_set_variable(channel, "mmtel_aoc", profile.aoc_type);
 
+	if (term) {
+		mm_resolve_result_t rr;
+		mm_resolve_run(gen, &callee_res, &rr);
+		/* callee_res.npdi holds the upstream-carry value (mm_resolve_run takes const, cannot mutate it):
+		 * an upstream dip already made the LRN the analysis subject, so skip a redundant re-analysis. */
+		if ((rr.hit_kind == MM_RESOLVE_LNP || rr.hit_kind == MM_RESOLVE_BOTH) && !callee_res.npdi) {
+			/* mmtel_original_callee already holds the dialled DN (set above); re-analyse on the RN
+			 * so barring/CDIV/route all use the ported number. */
+			mm_analysis_run(gen->analysis, rr.rn, 1, profile.call_source, pani, &callee_res);
+			switch_channel_set_variable(channel, "mmtel_callee_e164", callee_res.number);
+			switch_channel_set_variable(channel, "mmtel_call_category", callee_res.category);
+			switch_channel_set_variable(channel, "mmtel_lrn", rr.rn);
+			switch_channel_set_variable(channel, "mmtel_npdi", "yes");
+		}
+		if (!zstr(rr.routed_uri))
+			switch_channel_set_variable(channel, "mmtel_enum_target", rr.routed_uri);
+	}
+
 	{
 		int anonymous = mm_services_caller_anonymous(channel);
 		const char *peer_e164 = term ? caller_res.number : callee_res.number;
@@ -202,6 +221,7 @@ SWITCH_STANDARD_API(mmtel_api_function)
 			stream->write_function(stream, "conference: mode=%s factory-match=%s room-prefix=%s\n",
 				mm_media_mode(gen), gen->st.conf_factory_match, gen->st.conf_room_prefix);
 			if (gen->analysis) mm_analysis_status(gen->analysis, stream);
+			mm_resolve_status(gen, stream);
 			mm_config_release(gen);
 		} else {
 			stream->write_function(stream, "config: none\n");
@@ -235,6 +255,31 @@ SWITCH_STANDARD_API(mmtel_api_function)
 				res.member, res.plan, res.rule_index, res.number, res.category);
 			mm_config_release(gen);
 		}
+	} else if (!strcasecmp(argv[0], "resolve") && argc >= 2) {
+		mm_cfg_gen_t *gen = mm_config_acquire();
+		const char *number = argv[1];
+		int is_called = 1;
+		const char *cs = "", *pani = "";
+		mm_analysis_result_t res;
+		mm_resolve_result_t rr;
+		int i;
+		for (i = 2; i < argc; i++) {
+			if (!strcasecmp(argv[i], "calling")) is_called = 0;
+			else if (!strcasecmp(argv[i], "called")) is_called = 1;
+			else if (!strncasecmp(argv[i], "call-source=", 12)) cs = argv[i] + 12;
+			else if (!strncasecmp(argv[i], "pani=", 5)) pani = argv[i] + 5;
+		}
+		if (!gen || !gen->analysis) { stream->write_function(stream, "-ERR no analysis config\n"); if (gen) mm_config_release(gen); return SWITCH_STATUS_SUCCESS; }
+		mm_analysis_run(gen->analysis, number, is_called, cs, pani, &res);
+		mm_resolve_run(gen, &res, &rr);
+		stream->write_function(stream,
+			"mode=%s lnp rn=%s npdi=%d enum uri=%s hit=%s\n",
+			gen->identity.resolve_mode, rr.rn, rr.npdi, rr.routed_uri,
+			rr.hit_kind == MM_RESOLVE_LNP ? "lnp" :
+			rr.hit_kind == MM_RESOLVE_ENUM ? "enum" :
+			rr.hit_kind == MM_RESOLVE_BOTH ? "both" : "none");
+		mm_config_release(gen);
+		return SWITCH_STATUS_SUCCESS;
 	} else if (!strcasecmp(argv[0], "flush_cache")) {
 		char pat[384];
 		if (argv[1]) {

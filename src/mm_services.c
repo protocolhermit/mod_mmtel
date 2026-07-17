@@ -171,8 +171,20 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 
 		/* spec 4.1: npdi preserved on egress so downstream skips re-dipping;
 		 * the target is already the LRN when rn was present */
-		switch_snprintf(target, sizeof(target), "%s%s", cur.number,
-			switch_true(switch_channel_get_variable(channel, "mmtel_npdi")) ? ";npdi=yes" : "");
+		{
+			const char *enum_uri = switch_channel_get_variable(channel, "mmtel_enum_target");
+			if (!zstr(enum_uri)) {
+				const char *addr = enum_uri;
+				/* gateway dial-string wants the bare addr-spec; strip whichever scheme uri_safe admitted */
+				if (!strncasecmp(addr, "sips:", 5)) addr += 5;
+				else if (!strncasecmp(addr, "sip:", 4)) addr += 4;
+				else if (!strncasecmp(addr, "tel:", 4)) addr += 4;
+				switch_snprintf(target, sizeof(target), "%s", addr);
+			} else {
+				switch_snprintf(target, sizeof(target), "%s%s", cur.number,
+					switch_true(switch_channel_get_variable(channel, "mmtel_npdi")) ? ";npdi=yes" : "");
+			}
+		}
 		switch_snprintf(dialstr, sizeof(dialstr),
 			"{%signore_early_media=false,origination_caller_id_number=%s%s%s%s%s%s}sofia/gateway/%s/%s",
 			anchored ? "proxy_media=false," : "",
@@ -183,9 +195,12 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 			history[0] ? history : "",
 			history[0] ? "'" : "",
 			gen->st.scscf_gateway, target);
-		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
-						  "MM_ROUTE target=%s category=%s diversions=%d\n",
-						  cur.number, cur.category, diversions);
+		{
+			const char *log_tgt = switch_channel_get_variable(channel, "mmtel_enum_target");
+			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+							  "MM_ROUTE target=%s category=%s diversions=%d\n",
+							  !zstr(log_tgt) ? log_tgt : cur.number, cur.category, diversions);
+		}
 
 		if (switch_ivr_originate(session, &peer, &cause, dialstr, (uint32_t)timeout,
 								 NULL, NULL, NULL, NULL, NULL, SOF_NONE, NULL, NULL) == SWITCH_STATUS_SUCCESS && peer) {
