@@ -11,6 +11,7 @@
 #include "mm_media.h"
 #include "mm_resolve.h"
 #include "mm_reg.h"
+#include "mm_emerg.h"
 
 SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load);
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown);
@@ -210,7 +211,7 @@ SWITCH_STANDARD_API(mmtel_api_function)
 	int argc;
 
 	if (zstr(cmd)) {
-		stream->write_function(stream, "-ERR usage: mmtel status|anchors|reload|flush_cache|analyze|mwi|register|unregister|reg\n");
+		stream->write_function(stream, "-ERR usage: mmtel status|anchors|reload|flush_cache|analyze|mwi|register|unregister|reg|emerg\n");
 		return SWITCH_STATUS_SUCCESS;
 	}
 	mydata = strdup(cmd);
@@ -366,6 +367,27 @@ SWITCH_STANDARD_API(mmtel_api_function)
 		       stream->write_function(stream, "+OK unregister %s\n", argv[1]); }
 	} else if (!strcasecmp(argv[0], "reg")) {
 		mm_reg_status(argv[1], stream);
+	} else if (!strcasecmp(argv[0], "emerg")) {
+		mm_cfg_gen_t *gen = mm_config_acquire();
+		if (!gen) { stream->write_function(stream, "-ERR no config\n"); }
+		else {
+			const char *req = argv[1] ? argv[1] : "";
+			const char *rp = NULL; int i;
+			for (i = 2; i < argc; i++)
+				if (!strncasecmp(argv[i], "rp=", 3)) rp = argv[i] + 3;
+			mm_emerg_result_t r;
+			mm_emerg_classify_raw(gen, req, req, rp, NULL, &r);
+			if (r.cls == MM_EMERG_EMERGENCY) {
+				stream->write_function(stream, "class=emergency subtype=%s ns=- priority=%d\n",
+					zstr(r.subtype) ? "sos" : r.subtype, r.priority);
+			} else if (r.cls == MM_EMERG_MPS) {
+				stream->write_function(stream, "class=mps ns=%s priority=%d subtype=-\n",
+					zstr(r.ns) ? "-" : r.ns, r.priority);
+			} else {
+				stream->write_function(stream, "class=none subtype=- ns=- priority=0\n");
+			}
+			mm_config_release(gen);
+		}
 	} else {
 		stream->write_function(stream, "-ERR unknown subcommand\n");
 	}
