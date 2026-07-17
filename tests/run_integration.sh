@@ -401,6 +401,21 @@ scenario_identity_enum_route() {
 	stop_fs; stop_peer; stop_redis
 }
 
+scenario_identity_seam() {
+	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
+	gen_dnfile
+	cp "$F" "$F.bak"
+	sed -i 's/<resolve mode="local">/<resolve mode="external">/' "$F"
+	start_redis; start_fs
+	expect_api "mmtel status" "resolve: mode=external" "status reports external mode"
+	# external is a stub: it logs and falls back to the local table, so the dip still resolves
+	expect_api "mmtel resolve 09876543210 called call-source=csDelhi" \
+		"rn=\+911150042042 .* hit=lnp" "external LNP falls back to local table"
+	expect_log "MM_RESOLVE lnp mode=external not-configured" "external stub logged the fallback"
+	stop_fs; stop_redis
+	mv "$F.bak" "$F"
+}
+
 scenario_conf_config() {
 	start_redis; start_fs
 	expect_api "mmtel status" "conference: mode=local .*room-prefix=mmtel-adhoc-" "conference config parsed"
@@ -696,7 +711,7 @@ scenario_media_conf() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf"
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

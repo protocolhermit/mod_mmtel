@@ -116,6 +116,8 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 	if (term) {
 		mm_resolve_result_t rr;
 		mm_resolve_run(gen, &callee_res, &rr);
+		/* callee_res.npdi holds the upstream-carry value (mm_resolve_run takes const, cannot mutate it):
+		 * an upstream dip already made the LRN the analysis subject, so skip a redundant re-analysis. */
 		if ((rr.hit_kind == MM_RESOLVE_LNP || rr.hit_kind == MM_RESOLVE_BOTH) && !callee_res.npdi) {
 			/* mmtel_original_callee already holds the dialled DN (set above); re-analyse on the RN
 			 * so barring/CDIV/route all use the ported number. */

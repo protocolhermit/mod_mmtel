@@ -196,7 +196,7 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 			const char *log_tgt = switch_channel_get_variable(channel, "mmtel_enum_target");
 			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
 							  "MM_ROUTE target=%s category=%s diversions=%d\n",
-							  !zstr(log_tgt) ? log_tgt : target, cur.category, diversions);
+							  !zstr(log_tgt) ? log_tgt : cur.number, cur.category, diversions);
 		}
 
 		if (switch_ivr_originate(session, &peer, &cause, dialstr, (uint32_t)timeout,
