@@ -232,6 +232,17 @@ SWITCH_STANDARD_API(mmtel_api_function)
 				mm_media_mode(gen), gen->st.conf_factory_match, gen->st.conf_room_prefix);
 			if (gen->analysis) mm_analysis_status(gen->analysis, stream);
 			mm_resolve_status(gen, stream);
+			{
+				mm_emerg_cfg_t *e = &gen->emerg;
+				char nslist[128] = ""; int i; size_t u = 0;
+				for (i = 0; i < e->mps_ns_count; i++)
+					u += (size_t)switch_snprintf(nslist + u, sizeof(nslist) - u, "%s%s", i ? "," : "", e->mps_ns[i]);
+				stream->write_function(stream,
+					"emergency: numbers=%d urn=%s charge=%s marker=%s mps=%s\n",
+					e->number_count, e->urn_prefix, e->charge ? "on" : "off",
+					zstr(e->marker_var) ? "-" : e->marker_var,
+					e->mps_ns_count ? nslist : "-");
+			}
 			mm_config_release(gen);
 		} else {
 			stream->write_function(stream, "config: none\n");

@@ -221,6 +221,37 @@ static switch_status_t parse_identity(switch_xml_t cfg, mm_identity_t *id, char 
 	return SWITCH_STATUS_SUCCESS;
 }
 
+static void parse_emergency(switch_xml_t cfg, mm_emerg_cfg_t *e)
+{
+	switch_xml_t em, pr, n, ns;
+	memset(e, 0, sizeof(*e));
+	switch_set_string(e->urn_prefix, "urn:service:sos");
+	e->charge = 0;               /* default: emergency un-charged */
+	e->mps_bypass_barring = 1;
+
+	if ((em = switch_xml_child(cfg, "emergency"))) {
+		const char *up = switch_xml_attr_soft(em, "service-urn-prefix");
+		const char *mv = switch_xml_attr_soft(em, "upstream-marker-var");
+		const char *ch = switch_xml_attr_soft(em, "charge");
+		e->configured = 1;
+		if (!zstr(up)) switch_set_string(e->urn_prefix, up);
+		if (!zstr(mv)) switch_set_string(e->marker_var, mv);
+		e->charge = switch_true(ch);
+		for (n = switch_xml_child(em, "number"); n && e->number_count < MM_EMERG_NUM_MAX; n = n->next) {
+			const char *d = switch_xml_txt(n);
+			if (!zstr(d)) switch_set_string(e->numbers[e->number_count++], d);
+		}
+	}
+	if ((pr = switch_xml_child(cfg, "priority"))) {
+		e->mps_configured = 1;
+		e->mps_bypass_barring = switch_true(switch_xml_attr_soft(pr, "bypass-barring"));
+		for (ns = switch_xml_child(pr, "namespace"); ns && e->mps_ns_count < MM_MPS_NS_MAX; ns = ns->next) {
+			const char *nm = switch_xml_attr_soft(ns, "name");
+			if (!zstr(nm)) switch_set_string(e->mps_ns[e->mps_ns_count++], nm);
+		}
+	}
+}
+
 switch_status_t mm_config_load_and_swap(int startup, char *errbuf, size_t errlen)
 {
 	switch_xml_t xml = NULL, cfg = NULL;
@@ -265,6 +296,7 @@ switch_status_t mm_config_load_and_swap(int startup, char *errbuf, size_t errlen
 	}
 	if (build_analysis(cfg, gen, errbuf, errlen) != SWITCH_STATUS_SUCCESS) goto fail;
 	if (parse_identity(cfg, &gen->identity, errbuf, errlen) != SWITCH_STATUS_SUCCESS) goto fail;
+	parse_emergency(cfg, &gen->emerg);
 
 	/* atomic cutover: single pointer store under the mutex */
 	switch_mutex_lock(C.mutex);

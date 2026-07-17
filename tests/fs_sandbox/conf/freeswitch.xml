@@ -179,6 +179,16 @@
           <rule direction="called" match="^\+\d+$" category="international"/>
         </plan>
       </number-analysis>
+      <emergency service-urn-prefix="urn:service:sos" upstream-marker-var="sip_h_P-Emergency" charge="false">
+        <number>112</number>
+        <number>911</number>
+        <number>999</number>
+      </emergency>
+      <priority bypass-barring="true">
+        <namespace name="wps"/>
+        <namespace name="ets"/>
+        <namespace name="q735"/>
+      </priority>
       <media mode="local">
         <param name="prbt-media-dir" value="/tmp/mm_fs/prbt"/>
         <announcements>

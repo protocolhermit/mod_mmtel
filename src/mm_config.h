@@ -49,12 +49,29 @@ typedef struct mm_identity {
 	mm_enum_map_t enum_map[MM_RESOLVE_MAP_MAX]; int enum_count;
 } mm_identity_t;
 
+#define MM_EMERG_NUM_MAX 16
+#define MM_MPS_NS_MAX 8
+
+typedef struct mm_emerg_cfg {
+	int  configured;                        /* <emergency> present */
+	char urn_prefix[64];                    /* service-urn-prefix (default "urn:service:sos") */
+	char marker_var[64];                    /* upstream-marker-var channel var, "" = disabled */
+	int  charge;                            /* 0 = skip Ro for emergency (default), 1 = keep */
+	char numbers[MM_EMERG_NUM_MAX][24];     /* dialled emergency numbers (digits) */
+	int  number_count;
+	int  mps_configured;                    /* <priority> present */
+	int  mps_bypass_barring;                /* 1 = MPS bypasses barring (default) */
+	char mps_ns[MM_MPS_NS_MAX][16];         /* Resource-Priority namespace whitelist */
+	int  mps_ns_count;
+} mm_emerg_cfg_t;
+
 typedef struct mm_cfg_gen {
 	switch_memory_pool_t *pool;
 	int refs;
 	mm_settings_t st;
 	struct mm_analysis *analysis;   /* number-analysis engine; NULL only if config lacks <number-analysis> */
 	mm_identity_t identity;         /* SP6: wildcard IMPU + ENUM/LNP resolve tables */
+	mm_emerg_cfg_t emerg;           /* SP7: emergency-session + MPS handling */
 	char source[16];                /* "xml" | "redis" */
 } mm_cfg_gen_t;
 
