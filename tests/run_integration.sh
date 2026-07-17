@@ -444,6 +444,24 @@ scenario_emerg_bypass() {
 	stop_fs; stop_peer; stop_redis
 }
 
+scenario_emerg_nocharge() {
+	gen_dnfile; start_redis; start_peer normal; start_fs
+	# Emergency (upstream marker) real call routes but is un-charged
+	call 9130 3
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2
+	expect_log "MM_EMERG subtype=sos" "emergency classified on a real routed call"
+	expect_log "MM_CHARGING skipped: emergency un-charged" "no-charge guard fired (call reached mm_charging_start)"
+	expect_peer_count "Ro CCR" 0 "emergency call sends no CCR (un-charged)"
+	: > "$PEER_LOG"
+	# MPS real call is billable -> CCR-I + CCR-T
+	call 9131 3
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2
+	expect_log "MM_MPS ns=wps priority=4" "MPS classified on a real routed call"
+	expect_peer "Ro CCR type=1" "MPS call sends CCR-I (billable)"
+	expect_peer "Ro CCR type=3" "MPS call sends CCR-T (billable)"
+	stop_fs; stop_peer; stop_redis
+}
+
 scenario_identity_seam() {
 	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
 	gen_dnfile
@@ -867,7 +885,7 @@ scenario_cfnrc() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc"
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

@@ -251,6 +251,12 @@ switch_status_t mm_charging_start(switch_core_session_t *session, mm_cfg_gen_t *
 	switch_channel_t *channel = switch_core_session_get_channel(session);
 	const char *result, *code;
 
+	if (switch_true(switch_channel_get_variable(channel, "mmtel_no_charge"))) {
+		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+						  "MM_CHARGING skipped: emergency un-charged\n");
+		return SWITCH_STATUS_SUCCESS;   /* proceed with the call, no Ro lifecycle */
+	}
+
 	switch_channel_set_variable(channel, "cc_request_type", "1");
 	switch_channel_set_variable(channel, "cc_request_number", "0");
 	switch_channel_set_variable(channel, "mmtel_cc_seq", "1");

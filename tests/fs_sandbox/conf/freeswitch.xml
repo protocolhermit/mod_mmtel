@@ -395,6 +395,22 @@
           <action application="mmtel_inbound" data="direction=orig"/>
         </condition>
       </extension>
+      <extension name="emerg_marker_charge">
+        <condition field="destination_number" expression="^9130$">
+          <action application="set" data="mmtel_pai=sip:+911140445001@ims.test"/>
+          <action application="set" data="mmtel_req_uri=sip:+911140445007@ims.test"/>
+          <action application="set" data="sip_h_P-Emergency=yes"/>
+          <action application="mmtel_inbound" data="direction=term"/>
+        </condition>
+      </extension>
+      <extension name="mps_charge">
+        <condition field="destination_number" expression="^9131$">
+          <action application="set" data="mmtel_pai=sip:+911140445001@ims.test"/>
+          <action application="set" data="mmtel_req_uri=sip:+911140445007@ims.test"/>
+          <action application="set" data="sip_Resource-Priority=wps.4"/>
+          <action application="mmtel_inbound" data="direction=term"/>
+        </condition>
+      </extension>
     </context>
   </section>
 </document>
