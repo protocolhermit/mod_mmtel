@@ -181,7 +181,7 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 
 	if (mm_anchor_needs(&profile)) {
 		switch_channel_set_variable(channel, "mmtel_anchor", "1");
-		switch_channel_set_variable(channel, "mmtel_served_impu", impu);
+		/* mmtel_served_impu already set unconditionally above (line ~174) */
 		/* Export call_source so the REFER handler can re-analyse the transfer target
 		 * (ponytail: stored on channel, available as event header variable_mmtel_call_source). */
 		switch_channel_set_variable(channel, "mmtel_call_source", profile.call_source);

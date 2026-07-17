@@ -241,6 +241,8 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 				}
 			}
 		}
+		/* A live-registered served user forks to its own devices; the ENUM/LNP-resolved `target`
+		 * computed above applies only to this non-forked single-target route. */
 		if (!forked)
 			switch_snprintf(endpoints, sizeof(endpoints), "sofia/gateway/%s/%s",
 			                gen->st.scscf_gateway, target);
@@ -257,9 +259,11 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 			endpoints);
 		{
 			const char *log_tgt = switch_channel_get_variable(channel, "mmtel_enum_target");
+			/* log what is actually dialed: the fork list when forked, else the ENUM URI, else the number */
 			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
 							  "MM_ROUTE target=%s category=%s diversions=%d\n",
-							  !zstr(log_tgt) ? log_tgt : cur.number, cur.category, diversions);
+							  forked ? endpoints : (!zstr(log_tgt) ? log_tgt : cur.number),
+							  cur.category, diversions);
 		}
 
 		if (switch_ivr_originate(session, &peer, &cause, dialstr, (uint32_t)timeout,

@@ -805,6 +805,19 @@ scenario_reg_fork() {
 	stop_fs; stop_peer; stop_redis
 }
 
+scenario_anchor_fork() {
+	# SP5×SP6 merge coverage: an anchor-eligible subscriber (SRVCC) that ALSO has live
+	# registered contacts must both anchor (full media) and fork — the two features compose.
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	api "mmtel register sip:+911140445020@ims.test contact=sip:devX@ims.test expires=3600" >/dev/null
+	api "mmtel register sip:+911140445020@ims.test contact=sip:devY@ims.test expires=3600" >/dev/null
+	run_uac "+911140445020" "+911140445007" 2000 term
+	expect_log "MM_ANCHOR mode=full" "anchor-eligible subscriber routed full-media"
+	expect_log "MM_FORK targets=2" "anchored call still forks to 2 registered contacts"
+	stop_fs; stop_peer; stop_redis
+}
+
 scenario_cfnrc() {
 	gen_dnfile
 	start_redis; start_peer normal; start_fs
@@ -816,7 +829,7 @@ scenario_cfnrc() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork cfnrc"
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done
