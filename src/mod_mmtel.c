@@ -202,6 +202,11 @@ SWITCH_STANDARD_API(mmtel_api_function)
 			stream->write_function(stream, "conference: mode=%s factory-match=%s room-prefix=%s\n",
 				mm_media_mode(gen), gen->st.conf_factory_match, gen->st.conf_room_prefix);
 			if (gen->analysis) mm_analysis_status(gen->analysis, stream);
+			stream->write_function(stream,
+				"identity: wildcards=%d resolve=%s lnp=%d enum=%d\n",
+				gen->identity.wildcard_count, gen->identity.resolve_mode,
+				gen->identity.lnp_enabled ? gen->identity.lnp_count : 0,
+				gen->identity.enum_enabled ? gen->identity.enum_count : 0);
 			mm_config_release(gen);
 		} else {
 			stream->write_function(stream, "config: none\n");

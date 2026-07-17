@@ -179,6 +179,19 @@
       <conference factory-uri-match="^(sip:)?conf-factory@">
         <param name="room-prefix" value="mmtel-adhoc-"/>
       </conference>
+      <identity>
+        <wildcards>
+          <wildcard match="^sip:\+91119\d{4}@" impu="sip:enterprise-acme@ims.test"/>
+        </wildcards>
+        <resolve mode="local">
+          <lnp enabled="true" trigger-categories="national">
+            <map e164="+911140445051" rn="+911150042042"/>
+          </lnp>
+          <enum enabled="true" trigger-categories="international">
+            <map e164="+16502530000" uri="sip:+16502530000@carrier.example;user=phone"/>
+          </enum>
+        </resolve>
+      </identity>
     </configuration>
     <configuration name="conference.conf" description="Conference">
       <profiles>

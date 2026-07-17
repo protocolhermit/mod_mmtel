@@ -317,6 +317,21 @@ scenario_degraded() {
 	stop_fs; stop_peer
 }
 
+scenario_identity_config() {
+	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
+	start_redis; start_fs
+	expect_api "mmtel status" "identity: wildcards=1 resolve=local lnp=1 enum=1" "identity block parsed, status reports counts"
+	# bad wildcard regex must be rejected atomically at reload, old config kept
+	cp "$F" "$F.bak"
+	sed -i 's|<wildcard match="[^"]*"|<wildcard match="([" |' "$F"
+	api "reloadxml" >/dev/null
+	expect_api "mmtel reload" "\-ERR reload failed \(bad regex" "bad wildcard regex rejected at reload"
+	expect_api "mmtel status" "identity: wildcards=1" "old identity config still serving after broken reload"
+	mv "$F.bak" "$F"; api "reloadxml" >/dev/null
+	expect_api "mmtel reload" "\+OK reloaded" "reload recovers with fixed config"
+	stop_fs; stop_redis
+}
+
 scenario_conf_config() {
 	start_redis; start_fs
 	expect_api "mmtel status" "conference: mode=local .*room-prefix=mmtel-adhoc-" "conference config parsed"

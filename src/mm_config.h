@@ -30,11 +30,29 @@ typedef struct mm_settings {
 	int announce_count;
 } mm_settings_t;
 
+#define MM_WILDCARD_MAX 32
+#define MM_RESOLVE_MAP_MAX 64
+
+typedef struct { char match[128]; char impu[256]; } mm_wildcard_t;   /* PCRE -> canonical profile IMPU */
+typedef struct { char e164[64]; char rn[64]; }      mm_lnp_map_t;
+typedef struct { char e164[64]; char uri[256]; }    mm_enum_map_t;
+
+typedef struct mm_identity {
+	mm_wildcard_t wildcards[MM_WILDCARD_MAX]; int wildcard_count;
+	char resolve_mode[16];        /* "local" (default) | "external" (seam stub) */
+	char external_gateway[64];    /* parsed, unused by the local renderer */
+	int  lnp_enabled;  char lnp_trig_cat[128]; char lnp_trig_prefix[32];
+	mm_lnp_map_t  lnp_map[MM_RESOLVE_MAP_MAX];  int lnp_count;
+	int  enum_enabled; char enum_trig_cat[128]; char enum_trig_prefix[32];
+	mm_enum_map_t enum_map[MM_RESOLVE_MAP_MAX]; int enum_count;
+} mm_identity_t;
+
 typedef struct mm_cfg_gen {
 	switch_memory_pool_t *pool;
 	int refs;
 	mm_settings_t st;
 	struct mm_analysis *analysis;   /* number-analysis engine; NULL only if config lacks <number-analysis> */
+	mm_identity_t identity;         /* SP6: wildcard IMPU + ENUM/LNP resolve tables */
 	char source[16];                /* "xml" | "redis" */
 } mm_cfg_gen_t;
 
