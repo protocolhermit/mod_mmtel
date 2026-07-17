@@ -2,6 +2,64 @@
 #include "mm_redis.h"
 #include <ctype.h>
 
+/* ponytail: temporary wildcard hit counter until Task 3 (mm_resolve.c) provides mm_resolve_note_wildcard() */
+static int g_wild; /* TODO(SP6-T3): move to mm_resolve_note_wildcard() */
+
+static int wildcard_canon(mm_cfg_gen_t *gen, const char *impu, char *canon, size_t canonlen)
+{
+	int i, ovec[30];
+	for (i = 0; i < gen->identity.wildcard_count; i++) {
+		switch_regex_t *re = NULL;
+		int n = switch_regex_perform(impu, gen->identity.wildcards[i].match, &re, ovec, 30);
+		switch_regex_safe_free(re);
+		if (n > 0) { switch_snprintf(canon, canonlen, "%s", gen->identity.wildcards[i].impu); return 1; }
+	}
+	return 0;
+}
+
+/* Redis cache -> Sh UDR -> parse -> cache, for one profile key. Fills out (out->found
+ * reflects whether a profile was obtained). Never applies on-hss-failure policy. */
+static void fetch_profile(switch_core_session_t *session, mm_cfg_gen_t *gen,
+                          const char *key_impu, mmtel_session_profile_t *out)
+{
+	switch_channel_t *channel = switch_core_session_get_channel(session);
+	char key[384];
+	char *cached = NULL;
+
+	memset(out, 0, sizeof(*out));
+	switch_snprintf(key, sizeof(key), "%s:prof:%s", mm_redis_prefix(), key_impu);
+	if (mm_redis_get(key, &cached) == SWITCH_STATUS_SUCCESS) {
+		switch_status_t st = mm_profile_parse(cached, out);
+		free(cached);
+		if (st == SWITCH_STATUS_SUCCESS) {
+			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_DEBUG,
+							  "mmtel: profile cache hit %s\n", key_impu);
+			return;
+		}
+		mm_redis_del(key);
+	}
+	switch_channel_set_variable(channel, "mmtel_impu", key_impu);
+	switch_core_session_execute_application(session, "diameter_request", "app=Sh command=UDR");
+	{
+		const char *result = switch_channel_get_variable(channel, "diameter_result");
+		const char *code = switch_channel_get_variable(channel, "diameter_result_code");
+		const char *data = switch_channel_get_variable(channel, "diameter_avp_User-Data");
+		if (!zstr(result) && !strcmp(result, "OK") && !zstr(code) && atoi(code) == 2001 && !zstr(data)) {
+			if (mm_profile_parse(data, out) == SWITCH_STATUS_SUCCESS) {
+				mm_redis_setex(key, gen->st.profile_cache_ttl, data);
+				return;
+			}
+			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_WARNING,
+							  "mmtel: malformed profile XML for %s, using empty profile\n", key_impu);
+		} else {
+			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_WARNING,
+							  "mmtel: Sh fetch failed for %s (result=%s code=%s)\n",
+							  key_impu, result ? result : "-", code ? code : "-");
+		}
+	}
+	memset(out, 0, sizeof(*out));   /* empty profile */
+}
+
 void mm_profile_canonicalize_impu(const char *in, char *out, size_t outlen)
 {
 	char buf[256];
@@ -111,44 +169,35 @@ switch_status_t mm_profile_get(switch_core_session_t *session, mm_cfg_gen_t *gen
 							   const char *impu, mmtel_session_profile_t *out)
 {
 	switch_channel_t *channel = switch_core_session_get_channel(session);
-	char key[384];
-	char *cached = NULL;
 	const char *policy = gen->st.on_hss_failure;
 	const char *override = switch_channel_get_variable(channel, "mmtel_on_hss_failure");
-
 	if (!zstr(override)) policy = override;
-	memset(out, 0, sizeof(*out));
-	switch_snprintf(key, sizeof(key), "%s:prof:%s", mm_redis_prefix(), impu);
-	if (mm_redis_get(key, &cached) == SWITCH_STATUS_SUCCESS) {
-		switch_status_t st = mm_profile_parse(cached, out);
-		free(cached);
-		if (st == SWITCH_STATUS_SUCCESS) {
-			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_DEBUG,
-							  "mmtel: profile cache hit %s\n", impu);
-			return SWITCH_STATUS_SUCCESS;
-		}
-		mm_redis_del(key);   /* evict corrupt/malformed cached XML so next call goes to Sh */
-	}
-	switch_channel_set_variable(channel, "mmtel_impu", impu);
-	switch_core_session_execute_application(session, "diameter_request", "app=Sh command=UDR");
-	{
-		const char *result = switch_channel_get_variable(channel, "diameter_result");
-		const char *code = switch_channel_get_variable(channel, "diameter_result_code");
-		const char *data = switch_channel_get_variable(channel, "diameter_avp_User-Data");
-		if (!zstr(result) && !strcmp(result, "OK") && !zstr(code) && atoi(code) == 2001 && !zstr(data)) {
-			if (mm_profile_parse(data, out) == SWITCH_STATUS_SUCCESS) {
-				mm_redis_setex(key, gen->st.profile_cache_ttl, data);
-				return SWITCH_STATUS_SUCCESS;
+
+	fetch_profile(session, gen, impu, out);
+
+	if (!out->found) {
+		char canon[256];
+		if (wildcard_canon(gen, impu, canon, sizeof(canon))) {
+			mmtel_session_profile_t wp;
+			fetch_profile(session, gen, canon, &wp);
+			if (wp.found) {
+				char ckey[384], ekey[384]; char *raw = NULL;
+				*out = wp;
+				switch_channel_set_variable(channel, "mmtel_wildcard_impu", canon);
+				switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+								  "MM_WILDCARD impu=%s served=%s\n", canon, impu);
+				g_wild++;  /* TODO(SP6-T3): move to mm_resolve_note_wildcard() */
+				/* alias-cache the enterprise profile under the exact IMPU key so the next
+				 * call to this number is a direct cache hit (no repeat exact-miss UDR). */
+				switch_snprintf(ckey, sizeof(ckey), "%s:prof:%s", mm_redis_prefix(), canon);
+				switch_snprintf(ekey, sizeof(ekey), "%s:prof:%s", mm_redis_prefix(), impu);
+				if (mm_redis_get(ckey, &raw) == SWITCH_STATUS_SUCCESS && !zstr(raw))
+					mm_redis_setex(ekey, gen->st.profile_cache_ttl, raw);
+				switch_safe_free(raw);
 			}
-			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_WARNING,
-							  "mmtel: malformed profile XML for %s, using empty profile\n", impu);
-		} else {
-			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_WARNING,
-							  "mmtel: Sh fetch failed for %s (result=%s code=%s)\n",
-							  impu, result ? result : "-", code ? code : "-");
 		}
 	}
-	memset(out, 0, sizeof(*out));
-	if (!strcasecmp(policy, "reject")) return SWITCH_STATUS_FALSE;
+
+	if (!out->found && !strcasecmp(policy, "reject")) return SWITCH_STATUS_FALSE;
 	return SWITCH_STATUS_SUCCESS;
 }

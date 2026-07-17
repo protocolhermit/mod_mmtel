@@ -313,6 +313,14 @@
           <action application="mmtel_inbound" data="direction=term"/>
         </condition>
       </extension>
+      <extension name="dry_wildcard_in_range">
+        <condition field="destination_number" expression="^9111$">
+          <action application="set" data="mmtel_dry_run=true"/>
+          <action application="set" data="mmtel_pai=sip:+911140445001@ims.test"/>
+          <action application="set" data="mmtel_req_uri=sip:+911190001@ims.test"/>
+          <action application="mmtel_inbound" data="direction=term"/>
+        </condition>
+      </extension>
     </context>
   </section>
 </document>

@@ -332,6 +332,22 @@ scenario_identity_config() {
 	stop_fs; stop_redis
 }
 
+scenario_identity_wildcard() {
+	gen_dnfile
+	start_redis; start_peer hss_silent; start_fs
+	# canonical enterprise profile pre-seeded in redis (an outgoing-barring rule that bars +880*)
+	rcli SET "mmtel:prof:sip:enterprise-acme@ims.test" \
+		'<simservs><call-source>csAcme</call-source><outgoing-communication-barring active="true"><rule><conditions><match>\+880.*</match></conditions></rule></outgoing-communication-barring></simservs>' >/dev/null
+	# call to an in-range number with NO exact profile (hss silent) -> wildcard fallback applies the enterprise profile
+	call 9111 8
+	expect_log "MM_PIPE dir=term impu=sip:\+911190001@ims.test found=1 cs=csAcme" "in-range number resolves to enterprise profile via wildcard"
+	expect_log "mmtel_wildcard_impu|MM_WILDCARD impu=sip:enterprise-acme@ims.test" "wildcard match marker/var set"
+	# out-of-range number: no wildcard, empty profile (hss silent + continue)
+	call 9101 8
+	expect_log "MM_PIPE dir=term impu=sip:\+911140445002@ims.test found=0" "out-of-range number stays empty profile (no wildcard)"
+	stop_fs; stop_peer; stop_redis
+}
+
 scenario_conf_config() {
 	start_redis; start_fs
 	expect_api "mmtel status" "conference: mode=local .*room-prefix=mmtel-adhoc-" "conference config parsed"
@@ -627,7 +643,7 @@ scenario_media_conf() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf"
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_wildcard supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done
