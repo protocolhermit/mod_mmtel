@@ -23,16 +23,18 @@ mm_emerg_class_t mm_emerg_classify_raw(mm_cfg_gen_t *gen, const char *req_uri,
 		const char *urn;
 		/* a. service URN in the request-uri */
 		if (!zstr(req_uri) && !zstr(e->urn_prefix) && (urn = switch_stristr(e->urn_prefix, req_uri))) {
-			const char *p = urn + strlen(e->urn_prefix);
 			out->cls = MM_EMERG_EMERGENCY;
 			out->priority = MM_EMERG_PRIO_MAX;
 			/* capture "sos" plus any ".subtype" run of [A-Za-z.] */
 			{
-				char sub[16]; size_t o = 0; const char *base = urn + (strlen(e->urn_prefix) - 3);
-				(void)p;
-				for (; base && *base && o + 1 < sizeof(sub) &&
-				       ((*base >= 'a' && *base <= 'z') || (*base >= 'A' && *base <= 'Z') || *base == '.'); base++)
-					sub[o++] = *base;
+				char sub[16]; size_t o = 0; size_t plen = strlen(e->urn_prefix);
+				/* ponytail: guard unsigned wrap — short prefix (<3) can't back up 3 chars */
+				if (plen >= 3) {
+					const char *base = urn + (plen - 3);
+					for (; base && *base && o + 1 < sizeof(sub) &&
+					       ((*base >= 'a' && *base <= 'z') || (*base >= 'A' && *base <= 'Z') || *base == '.'); base++)
+						sub[o++] = *base;
+				}
 				sub[o] = '\0';
 				switch_set_string(out->subtype, o ? sub : "sos");
 			}

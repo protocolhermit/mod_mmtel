@@ -216,7 +216,6 @@ SWITCH_STANDARD_API(mmtel_api_function)
 	}
 	mydata = strdup(cmd);
 	argc = switch_separate_string(mydata, ' ', argv, (sizeof(argv) / sizeof(argv[0])));
-	(void)argc;
 
 	if (!strcasecmp(argv[0], "status")) {
 		mm_cfg_gen_t *gen = mm_config_acquire();
