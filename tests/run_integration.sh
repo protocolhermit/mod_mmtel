@@ -409,6 +409,8 @@ scenario_identity_seam() {
 	start_redis; start_fs
 	expect_api "mmtel status" "resolve: mode=external" "status reports external mode"
 	# external is a stub: it logs and falls back to the local table, so the dip still resolves
+	# 09876543210 -> +919876543210 is a non-member of every DN-set, so it categorizes as
+	# national via the global-dn plan regardless of call-source; the national-gated LNP dip fires.
 	expect_api "mmtel resolve 09876543210 called call-source=csDelhi" \
 		"rn=\+911150042042 .* hit=lnp" "external LNP falls back to local table"
 	expect_log "MM_RESOLVE lnp mode=external not-configured" "external stub logged the fallback"
