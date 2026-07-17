@@ -54,7 +54,7 @@ static int contact_normalize_safe(const char *raw, char *out, size_t outlen)
 	 * contain '@', ':', '.', '+', '-', '=', '?', '&', '%' etc. Blacklisting only the FS
 	 * metachar set is the minimum safe guard; expand if new metachar classes are found. */
 	{
-		static const char *bad = ",|{}[]\\'\"\t ";
+		static const char *bad = ",|{}[]<>\\'\"\t ";
 		size_t i;
 		for (i = 0; i < n; i++)
 			if (strchr(bad, start[i])) return 0;
@@ -290,30 +290,24 @@ void mm_reg_on_register(switch_event_t *event) {
 	const char *callid  = switch_event_get_header(event, "call-id");
 	char impu[256];
 	int expires = zstr(expstr) ? -1 : atoi(expstr);
-	/* M-2: use configured default expiry; mm_reg_register also enforces this but passing the
-	 * right value here avoids a double acquire and keeps the log accurate. */
-	int def_exp = 3600;
-	{
-		mm_cfg_gen_t *gen = mm_config_acquire();
-		if (gen && gen->st.reg_default_expires > 0) def_exp = gen->st.reg_default_expires;
-		if (gen) mm_config_release(gen);
-	}
 	if (zstr(aor) || zstr(contact)) return;
 	switch_snprintf(impu, sizeof(impu), "sip:%s@%s", aor, zstr(host) ? "ims.test" : host);
 	/* sofia::unregister and sofia::expire assumed to carry the same header set (unverified —
-	 * not observed firing during the S-REG spike; treat them as removals). */
+	 * not observed firing during the S-REG spike; treat them as removals). Note: an event
+	 * with an empty contact removes the whole IMPU's registration, not a single binding. */
 	if (sub && (switch_stristr("unregister", sub) || switch_stristr("expire", sub))) {
 		mm_reg_unregister(impu, contact);
 		return;
 	}
 	/* Raw contact from sofia::register is a name-addr (e.g. "" <sip:...>); mm_reg_register
-	 * normalizes it via contact_normalize_safe before storing. */
+	 * normalizes it via contact_normalize_safe and owns the reg-default-expires config lookup
+	 * (3600 is only the fallback it uses when no config generation is available). */
 	mm_reg_register(impu, contact,
 	                NULL  /* gruu: absent from event (S-REG spike) */,
 	                NULL  /* q */,
 	                callid, expires,
 	                NULL  /* associated: P-Associated-URI absent from event (S-REG spike) */,
-	                def_exp);
+	                3600);
 }
 void mm_reg_on_hangup(switch_event_t *event) {
 	const char *impu = switch_event_get_header(event, "variable_mmtel_dlg_impu");
