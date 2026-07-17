@@ -19,6 +19,7 @@ typedef struct mmtel_session_profile {
 	int cfu_active;  char cfu_target[MM_TGT];
 	int cfb_active;  char cfb_target[MM_TGT];
 	int cfnr_active; char cfnr_target[MM_TGT]; int cfnr_timer;   /* 0 = use settings */
+	int cfnrc_active; char cfnrc_target[MM_TGT];   /* CFNRc: not-reachable diversion */
 	int in_bar_active;  mm_bar_rule_t in_bar[MM_BAR_MAX];  int in_bar_count;
 	int out_bar_active; mm_bar_rule_t out_bar[MM_BAR_MAX]; int out_bar_count;
 	int cw_active;                      /* TS 24.615 communication waiting */

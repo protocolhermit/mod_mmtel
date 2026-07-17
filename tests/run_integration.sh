@@ -463,6 +463,14 @@ scenario_mwi() {
 	stop_fs; stop_redis
 }
 
+scenario_mwi_contact() {
+	start_redis; start_fs
+	api "mmtel register sip:+911140445040@ims.test contact=sip:mailbox@10.0.0.5:5060 expires=3600" >/dev/null
+	expect_api "mmtel mwi sip:+911140445040@ims.test messages-waiting=yes voice-new=2" "\+OK mwi" "mwi accepted"
+	expect_log "MM_MWI impu=sip:\\+911140445040@ims.test .*target=sip:mailbox@10.0.0.5:5060" "MWI targets the registered contact"
+	stop_fs; stop_redis
+}
+
 scenario_conf() {
 	gen_dnfile
 	start_redis; start_peer normal; start_fs
@@ -493,20 +501,32 @@ scenario_supp_profile() {
 	stop_fs; stop_peer; stop_redis
 }
 
+scenario_cw_busy() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# Pre-seed one active dialog for +911140445055 (CW active) -> callee is "already busy"
+	rcli SET mmtel:dlg:sip:+911140445055@ims.test 1 >/dev/null
+	run_uac "+911140445055" "+911140445007" 2000 term
+	expect_log "MM_CW active=1 busy=1" "waiting indication only when genuinely busy"
+	# +911140445056 (CW active) with no pre-seeded dialog -> idle callee, normal routing
+	rcli DEL mmtel:dlg:sip:+911140445056@ims.test >/dev/null
+	run_uac "+911140445056" "+911140445007" 2000 term
+	expect_log "MM_ROUTE target=\+911140445056" "idle callee routes normally"
+	expect_log "MM_CW active=1 busy=0" "idle CW-active callee logs busy=0 (not treated as busy)"
+	stop_fs; stop_peer; stop_redis
+}
+
 scenario_cw() {
 	gen_dnfile
 	start_redis; start_peer normal; start_fs
-	# +911140445011: CW active AND a CFB target. Callee returns 486; CW must suppress CFB.
+	# +911140445011: CW active, idle callee (no pre-seeded dialog), CFB target present.
+	# Task 9: CW armed only when genuinely busy; idle callee -> busy=0, no Alert-Info, CFB fires.
 	run_uac "+911140445011" "+911140445007" 2000 term
 	expect_log "MM_CW active=1" "CW active on terminating leg"
-	# The egress INVITE carries Alert-Info via the same sip_h_ origination mechanism proven for
-	# OIR's Privacy; this sandbox exposes neither raw SIP nor a received Alert-Info channel var,
-	# so we assert mmtel armed it (wire delivery verified for the identical OIR path).
-	expect_log "MM_CW active=1 alert_info_armed=call-waiting" "CW: call-waiting Alert-Info armed on egress INVITE"
-	expect_log "MM_CW active=1 cfb_suppressed=1" "CW suppresses CFB on 486"
-	# CFB target must NOT have been rung
-	if grep -q "MM_CALLEE got=\+911140445051" "$LOG"; then FAIL=$((FAIL+1)); echo "FAIL: CFB target wrongly rung under CW";
-	else PASS=$((PASS+1)); echo "PASS: CFB target not rung under CW"; fi
+	# Idle callee: busy=0, no waiting Alert-Info (Task 9 marker form)
+	expect_log "MM_CW active=1 busy=0" "CW: idle callee logs busy=0 (no waiting indicator)"
+	# With idle callee cw=false, CFB is NOT suppressed — CFB target must be rung on 486
+	expect_log "MM_CALLEE got=\+911140445051 hi=.*cause=486" "CW idle: CFB diversion fires normally on 486"
 	# control: +911140445003 (CFB, no CW) still diverts on 486 (phase-1 behaviour intact)
 	run_uac "+911140445003" "+911140445007" 2000 term
 	expect_log "MM_CALLEE got=\+911140445051 hi=.*cause=486" "no CW: CFB diversion preserved"
@@ -718,7 +738,85 @@ scenario_media_conf() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf"
+scenario_dlg_count() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# ponytail: use run_uac (real SIP) so the call actually bridges and stays up during the check.
+	# Loopback to isc context gets 480 (bypass_media INVITE rejected) and tears down before
+	# sleep 2. run_uac keeps the call up for 3s (answer+sleep in callee context) so the key
+	# is visible >= 1 at the 1s check. Peer required for Diameter (Sh+Ro).
+	run_uac "+911140445050" "+911140445007" 3000 term &
+	local UAC_PID=$!
+	sleep 1
+	local c; c=$(rcli GET mmtel:dlg:sip:+911140445050@ims.test)
+	if [ "${c:-0}" -ge 1 ]; then PASS=$((PASS+1)); echo "PASS: dialog count incremented during call";
+	else FAIL=$((FAIL+1)); echo "FAIL: dialog count incremented during call (got '${c:-}')"; fi
+	wait "$UAC_PID"
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1
+	sleep 2
+	c=$(rcli GET mmtel:dlg:sip:+911140445050@ims.test)
+	if [ "${c:-0}" -le 0 ] || [ -z "$c" ]; then PASS=$((PASS+1)); echo "PASS: dialog count decremented after hangup";
+	else FAIL=$((FAIL+1)); echo "FAIL: dialog count decremented after hangup (got '$c')"; fi
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_reg_implicit() {
+	start_redis; start_fs
+	api "mmtel register sip:+911140445070@ims.test contact=sip:devA@10.0.0.1 expires=3600 associated=sip:+911140445071@ims.test,sip:+911140445072@ims.test" >/dev/null
+	expect_api "mmtel reg sip:+911140445071@ims.test" "contact=sip:devA@10.0.0.1" "associated IMPU 1 shares contact"
+	expect_api "mmtel reg sip:+911140445072@ims.test" "contact=sip:devA@10.0.0.1" "associated IMPU 2 shares contact"
+	stop_fs; stop_redis
+}
+
+scenario_reg_ingest() {
+	start_redis; start_fs
+	api "mmtel register sip:+911140445070@ims.test contact=sip:dev1@10.0.0.1:5060 expires=3600 gruu=sip:+911140445070@ims.test;gr=dev1" >/dev/null
+	expect_api "mmtel reg sip:+911140445070@ims.test" "contact=sip:dev1@10.0.0.1:5060 .*gruu=.*gr=dev1 .*expires=" "registration ingested + dumped"
+	# re-register refreshes; second contact appends
+	api "mmtel register sip:+911140445070@ims.test contact=sip:dev2@10.0.0.2:5060 expires=3600" >/dev/null
+	expect_api "mmtel reg sip:+911140445070@ims.test" "contacts=2" "second contact appended"
+	# deregister one
+	api "mmtel register sip:+911140445070@ims.test contact=sip:dev2@10.0.0.2:5060 expires=0" >/dev/null
+	expect_api "mmtel reg sip:+911140445070@ims.test" "contacts=1" "expires=0 deregisters that contact"
+	# SIP REGISTER via sofia::register event (AoR from uac_register.xml: +911140445090@ims.test)
+	sipp 127.0.0.1:5075 -sf "$DIR/sipp/uac_register.xml" -m 1 -p 5076 >/dev/null 2>&1
+	sleep 1
+	expect_api "mmtel reg sip:+911140445090@ims.test" "contacts=[1-9]" "SIP REGISTER ingested via sofia::register"
+	# I-1: SIP-ingested contact must be stored as a bare URI (no name-addr angle-brackets or quotes)
+	local sip_contact; sip_contact=$(api "mmtel reg sip:+911140445090@ims.test")
+	if echo "$sip_contact" | grep -qE "contact=sip:[^<>\"[:space:]]+" && \
+	   ! echo "$sip_contact" | grep -qE 'contact=[^=]*[<>"]'; then
+		PASS=$((PASS+1)); echo "PASS: SIP-ingested contact is a bare URI (no name-addr leakage)"
+	else FAIL=$((FAIL+1)); echo "FAIL: SIP-ingested contact contains name-addr chars (<>\") — injection risk (got: $sip_contact)"; fi
+	# I-1 unsafe: a contact containing a dial-string metachar must be rejected at the store
+	api "mmtel register sip:+911140445061@ims.test contact=sip:x@h,loopback/evil expires=3600" >/dev/null
+	expect_api "mmtel reg sip:+911140445061@ims.test" "contacts=0" "unsafe contact (comma injection) rejected — not stored"
+	expect_log "MM_REG reject impu=sip:\\+911140445061@ims\\.test contact=sip:x@h,loopback/evil reason=unsafe" "unsafe contact rejection logged at WARNING"
+	stop_fs; stop_redis
+}
+
+scenario_reg_fork() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	api "mmtel register sip:+911140445050@ims.test contact=sip:fork_fast@ims.test expires=3600" >/dev/null
+	api "mmtel register sip:+911140445050@ims.test contact=sip:fork_slow@ims.test expires=3600" >/dev/null
+	run_uac "+911140445050" "+911140445007" 2000 term
+	expect_log "MM_FORK targets=2" "primary terminating attempt forks to 2 contacts"
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_cfnrc() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# register then fully deregister -> record exists, 0 live contacts -> UNREACHABLE
+	api "mmtel register sip:+911140445060@ims.test contact=sip:x@10.0.0.9 expires=3600" >/dev/null
+	api "mmtel register sip:+911140445060@ims.test contact=sip:x@10.0.0.9 expires=0" >/dev/null
+	call 9112 3
+	expect_log "MM_DIVERT cause=404 -> \\+911140445099" "CFNRc diverts an unreachable callee"
+	stop_fs; stop_peer; stop_redis
+}
+
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork cfnrc"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

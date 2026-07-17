@@ -2,6 +2,7 @@
 #include "mm_charging.h"
 #include "mm_anchor.h"
 #include "mm_media.h"
+#include "mm_reg.h"
 
 int mm_services_caller_anonymous(switch_channel_t *channel)
 {
@@ -137,6 +138,20 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 		mm_divert(session, gen, p, p->cfu_target, 302, &cur, history, sizeof(history), &diversions);
 	}
 
+	/* CFNRc (TS 24.604 not-reachable): if the served user has a registration record with
+	 * zero live contacts, they are unreachable. UNKNOWN (no record / redis down) is NOT
+	 * unreachable — those calls route normally (non-regression). */
+	if (term && mm_reg_reachability(switch_channel_get_variable(channel, "mmtel_served_impu")) == MM_REG_UNREACHABLE) {
+		if (p->cfnrc_active) {
+			mm_divert(session, gen, p, p->cfnrc_target, 404, &cur, history, sizeof(history), &diversions);
+		} else {
+			mm_media_announce(session, gen, "unavailable");   /* SP4 clip if configured */
+			mm_charging_stop(session);
+			switch_channel_hangup(channel, SWITCH_CAUSE_NO_USER_RESPONSE);   /* 480 */
+			return SWITCH_STATUS_FALSE;
+		}
+	}
+
 	for (;;) {
 		switch_core_session_t *peer = NULL;
 		switch_call_cause_t cause = SWITCH_CAUSE_NONE;
@@ -145,7 +160,8 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 		const char *oir = switch_channel_get_variable(channel, "mmtel_oir");
 		const char *caller_num = switch_channel_get_variable(channel, "mmtel_caller_e164");
 		int anchored = switch_true(switch_channel_get_variable(channel, "mmtel_anchor"));
-		int cw = term && p->cw_active;   /* TS 24.615: indicate call-waiting + suppress CFB on busy */
+		int callee_busy = term && switch_true(switch_channel_get_variable(channel, "mmtel_callee_busy"));
+		int cw = term && p->cw_active && callee_busy;   /* TS 24.615: waiting only when genuinely busy */
 		int timeout = (term && p->cfnr_active && p->cfnr_timer > 0)
 					  ? p->cfnr_timer : gen->st.no_reply_timer;
 		int tir = anchored && p->tir_active;
@@ -165,9 +181,18 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 			switch_channel_set_variable(channel, "sip_rh_P-Asserted-Identity", "<sip:anonymous@anonymous.invalid>");
 		}
 
-		if (cw && diversions == 0)
+		if (term && p->cw_active && diversions == 0)
 			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
-							  "MM_CW active=1 alert_info_armed=call-waiting\n");   /* sip_h_Alert-Info spliced into egress INVITE */
+			                  "MM_CW active=1 busy=%d%s\n", callee_busy,
+			                  cw ? " alert_info_armed=call-waiting" : "");
+
+		if (term && diversions == 0 && callee_busy && !p->cw_active) {
+			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+			                  "MM_CW busy=1 no_cw reject=486\n");
+			mm_charging_stop(session);
+			switch_channel_hangup(channel, SWITCH_CAUSE_USER_BUSY);   /* 486 */
+			return SWITCH_STATUS_FALSE;
+		}
 
 		/* spec 4.1: npdi preserved on egress so downstream skips re-dipping;
 		 * the target is already the LRN when rn was present */
@@ -185,8 +210,43 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 					switch_true(switch_channel_get_variable(channel, "mmtel_npdi")) ? ";npdi=yes" : "");
 			}
 		}
+
+		/* Multi-device parallel fork: on the primary (undiverted) terminating attempt, if the
+		 * served user has live registered contacts, build a comma-separated endpoint list and
+		 * let switch_ivr_originate race them — first to answer wins, FS CANCELs the rest.
+		 * The CANCEL losers carry Reason: SIP;cause=200;text="Call completed elsewhere" natively
+		 * via FreeSWITCH's LOSE_RACE path in mod_sofia (confirmed by S-FORK spike) — no channel
+		 * variable needed. UNKNOWN reachability (no record / redis down) keeps the single-target
+		 * fast path unchanged. */
+		/* ponytail: 3072 bytes = safe for 8 contacts × ~256 chars each + gateway prefix overhead */
+		char endpoints[3072];
+		int forked = 0;
+		if (term && diversions == 0) {
+			const char *served = switch_channel_get_variable(channel, "mmtel_served_impu");
+			if (!zstr(served)) {
+				mm_reg_contact_t ct[MM_REG_MAX_CONTACTS];
+				int nct = mm_reg_lookup(served, ct, MM_REG_MAX_CONTACTS), i;
+				if (nct > 0) {
+					size_t u = 0; endpoints[0] = '\0';
+					for (i = 0; i < nct; i++) {
+						const char *ruri = !zstr(ct[i].gruu) ? ct[i].gruu : ct[i].contact;
+						if (u >= sizeof(endpoints)) break;   /* defensive: buffer full (unreachable at 8 contacts) */
+						u += (size_t)switch_snprintf(endpoints + u, sizeof(endpoints) - u,
+						                             "%ssofia/gateway/%s/%s",
+						                             i ? "," : "", gen->st.scscf_gateway, ruri);
+					}
+					forked = 1;
+					switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+					                  "MM_FORK targets=%d\n", nct);
+				}
+			}
+		}
+		if (!forked)
+			switch_snprintf(endpoints, sizeof(endpoints), "sofia/gateway/%s/%s",
+			                gen->st.scscf_gateway, target);
+
 		switch_snprintf(dialstr, sizeof(dialstr),
-			"{%signore_early_media=false,origination_caller_id_number=%s%s%s%s%s%s}sofia/gateway/%s/%s",
+			"{%signore_early_media=false,origination_caller_id_number=%s%s%s%s%s%s}%s",
 			anchored ? "proxy_media=false," : "",
 			zstr(caller_num) ? "anonymous" : caller_num,
 			!zstr(oir) ? ",origination_caller_id_name=Anonymous,sip_h_Privacy=id" : "",
@@ -194,7 +254,7 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 			history[0] ? ",sip_h_History-Info='" : "",
 			history[0] ? history : "",
 			history[0] ? "'" : "",
-			gen->st.scscf_gateway, target);
+			endpoints);
 		{
 			const char *log_tgt = switch_channel_get_variable(channel, "mmtel_enum_target");
 			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,

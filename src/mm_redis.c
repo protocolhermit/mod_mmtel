@@ -201,6 +201,28 @@ int mm_redis_scan_del(const char *pattern)
 	return deleted;
 }
 
+switch_status_t mm_redis_incrby(const char *key, long delta, int ttl_s, long *out)
+{
+	redisContext *c = NULL;
+	redisReply *rep;
+	int slot = acquire(&c);
+
+	if (slot < 0) return SWITCH_STATUS_FALSE;
+	rep = redisCommand(c, "INCRBY %s %ld", key, delta);
+	if (!rep) { release(slot, 1); set_up(0); return SWITCH_STATUS_FALSE; }
+	if (rep->type != REDIS_REPLY_INTEGER) { freeReplyObject(rep); release(slot, 0); set_up(1); return SWITCH_STATUS_FALSE; }
+	*out = (long)rep->integer;
+	freeReplyObject(rep);
+	if (ttl_s > 0) {
+		rep = redisCommand(c, "EXPIRE %s %d", key, ttl_s);
+		if (!rep) { release(slot, 1); set_up(0); return SWITCH_STATUS_FALSE; }
+		freeReplyObject(rep);
+	}
+	release(slot, 0);
+	set_up(1);
+	return SWITCH_STATUS_SUCCESS;
+}
+
 int mm_redis_up(void)
 {
 	/* status probe: cheap PING so "down" recovers/degrades live */

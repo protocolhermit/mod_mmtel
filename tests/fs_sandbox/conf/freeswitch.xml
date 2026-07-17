@@ -107,6 +107,19 @@
             <param name="auth-calls" value="false"/>
           </settings>
         </profile>
+        <!-- S-REG spike: REGISTER-accepting probe profile (Task 1) -->
+        <profile name="reg">
+          <settings>
+            <param name="sip-ip" value="127.0.0.1"/>
+            <param name="sip-port" value="5075"/>
+            <param name="rtp-ip" value="127.0.0.1"/>
+            <param name="context" value="isc"/>
+            <param name="dialplan" value="XML"/>
+            <param name="auth-calls" value="false"/>
+            <param name="accept-blind-reg" value="true"/>
+            <param name="inbound-bypass-media" value="false"/>
+          </settings>
+        </profile>
       </profiles>
     </configuration>
     <configuration name="mmtel.conf" description="MMTel AS">
@@ -248,6 +261,22 @@
           <action application="sleep" data="30000"/>
         </condition>
       </extension>
+      <!-- S-FORK spike (Task 2): two forking targets with deterministic winner -->
+      <extension name="fork_fast">
+        <condition field="destination_number" expression="^fork_fast$">
+          <action application="log" data="NOTICE MM_FORK_FAST answering immediately uuid=${uuid}"/>
+          <action application="answer"/>
+          <action application="sleep" data="30000"/>
+        </condition>
+      </extension>
+      <extension name="fork_slow">
+        <condition field="destination_number" expression="^fork_slow$">
+          <action application="log" data="NOTICE MM_FORK_SLOW sleeping 3s then answer uuid=${uuid}"/>
+          <action application="sleep" data="3000"/>
+          <action application="answer"/>
+          <action application="sleep" data="30000"/>
+        </condition>
+      </extension>
       <extension name="answer_all">
         <condition field="destination_number" expression="^(\+\d+)$">
           <action application="log" data="NOTICE MM_CALLEE got=$1 hi=${sip_history_info} privacy=${sip_Privacy} from_name=${caller_id_name}"/>
@@ -319,6 +348,13 @@
           <action application="set" data="mmtel_dry_run=true"/>
           <action application="set" data="mmtel_pai=sip:+911140445001@ims.test"/>
           <action application="set" data="mmtel_req_uri=sip:+911190001@ims.test"/>
+          <action application="mmtel_inbound" data="direction=term"/>
+        </condition>
+      </extension>
+      <extension name="cfnrc_term">
+        <condition field="destination_number" expression="^9112$">
+          <action application="set" data="mmtel_pai=sip:+911140445007@ims.test"/>
+          <action application="set" data="mmtel_req_uri=sip:+911140445060@ims.test"/>
           <action application="mmtel_inbound" data="direction=term"/>
         </condition>
       </extension>

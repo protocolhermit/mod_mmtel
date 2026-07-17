@@ -10,6 +10,7 @@
 #include "mm_transfer.h"
 #include "mm_media.h"
 #include "mm_resolve.h"
+#include "mm_reg.h"
 
 SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load);
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown);
@@ -169,6 +170,15 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 		return;
 	}
 
+	/* Registration-state gating: reachability + busy snapshot BEFORE counting this call. */
+	switch_channel_set_variable(channel, "mmtel_served_impu", impu);
+	if (term) {
+		int busy = mm_reg_dialog_count(impu) >= 1;
+		switch_channel_set_variable(channel, "mmtel_callee_busy", busy ? "1" : "0");
+	}
+	mm_reg_dialog_incr(impu, gen->st.dialog_count_ttl);
+	switch_channel_set_variable(channel, "mmtel_dlg_impu", impu);
+
 	if (mm_anchor_needs(&profile)) {
 		switch_channel_set_variable(channel, "mmtel_anchor", "1");
 		switch_channel_set_variable(channel, "mmtel_served_impu", impu);
@@ -200,7 +210,7 @@ SWITCH_STANDARD_API(mmtel_api_function)
 	int argc;
 
 	if (zstr(cmd)) {
-		stream->write_function(stream, "-ERR usage: mmtel status|anchors|reload|flush_cache|analyze|mwi\n");
+		stream->write_function(stream, "-ERR usage: mmtel status|anchors|reload|flush_cache|analyze|mwi|register|unregister|reg\n");
 		return SWITCH_STATUS_SUCCESS;
 	}
 	mydata = strdup(cmd);
@@ -321,6 +331,30 @@ SWITCH_STANDARD_API(mmtel_api_function)
 			stream->write_function(stream, "-ERR usage: mmtel media test <id|prbt:code>\n");
 		}
 		if (gen) mm_config_release(gen);
+	} else if (!strcasecmp(argv[0], "register")) {
+		const char *impu = argv[1], *contact = NULL, *gruu = NULL, *q = NULL, *cid = NULL, *assoc = NULL;
+		int expires = -1, i;
+		for (i = 2; i < argc; i++) {
+			if (!strncasecmp(argv[i], "contact=", 8)) contact = argv[i] + 8;
+			else if (!strncasecmp(argv[i], "expires=", 8)) expires = atoi(argv[i] + 8);
+			else if (!strncasecmp(argv[i], "gruu=", 5)) gruu = argv[i] + 5;
+			else if (!strncasecmp(argv[i], "q=", 2)) q = argv[i] + 2;
+			else if (!strncasecmp(argv[i], "call-id=", 8)) cid = argv[i] + 8;
+			else if (!strncasecmp(argv[i], "associated=", 11)) assoc = argv[i] + 11;
+		}
+		if (zstr(impu) || zstr(contact)) { stream->write_function(stream, "-ERR usage: mmtel register <impu> contact=<uri> [expires=N gruu=<uri> q=.. call-id=.. associated=impu,impu]\n"); }
+		else {
+			/* mm_reg_register owns the reg-default-expires config lookup; 3600 is its no-config fallback. */
+			mm_reg_register(impu, contact, gruu, q, cid, expires, assoc, 3600);
+			stream->write_function(stream, "+OK register %s\n", impu);
+		}
+	} else if (!strcasecmp(argv[0], "unregister")) {
+		if (zstr(argv[1])) stream->write_function(stream, "-ERR usage: mmtel unregister <impu> [contact=<uri>]\n");
+		else { const char *contact = (argc > 2 && !strncasecmp(argv[2], "contact=", 8)) ? argv[2] + 8 : NULL;
+		       mm_reg_unregister(argv[1], contact);
+		       stream->write_function(stream, "+OK unregister %s\n", argv[1]); }
+	} else if (!strcasecmp(argv[0], "reg")) {
+		mm_reg_status(argv[1], stream);
 	} else {
 		stream->write_function(stream, "-ERR unknown subcommand\n");
 	}
@@ -380,10 +414,14 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load)
 				   "Run the MMTel service pipeline on an ISC leg",
 				   mmtel_inbound_function, "direction=orig|term", SAF_SUPPORT_NOMEDIA);
 	SWITCH_ADD_API(api_interface, "mmtel", "MMTel AS API", mmtel_api_function,
-				   "status|anchors|reload|flush_cache [impu]|analyze <number> [calling|called] [call-source=<cs>] [pani=<hdr>]|mwi <impu> messages-waiting=yes|no [voice-new=N voice-old=N account=<uri>]");
+				   "status|anchors|reload|flush_cache [impu]|analyze <number> [calling|called] [call-source=<cs>] [pani=<hdr>]|mwi <impu> messages-waiting=yes|no [voice-new=N voice-old=N account=<uri>]|register <impu> contact=<uri> [expires=N gruu=<uri> q=.. call-id=.. associated=impu,impu]|unregister <impu> [contact=<uri>]|reg <impu>");
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_charging_on_hangup, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_anchor_on_hangup, NULL);
+	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_reg_on_hangup, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CUSTOM, "sofia::transferor", mm_transfer_on_refer, NULL);
+	switch_event_bind("mod_mmtel", SWITCH_EVENT_CUSTOM, "sofia::register",   mm_reg_on_register, NULL);
+	switch_event_bind("mod_mmtel", SWITCH_EVENT_CUSTOM, "sofia::unregister", mm_reg_on_register, NULL);
+	switch_event_bind("mod_mmtel", SWITCH_EVENT_CUSTOM, "sofia::expire",     mm_reg_on_register, NULL);
 	switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE, "mmtel: module loaded\n");
 	return SWITCH_STATUS_SUCCESS;
 }
@@ -392,7 +430,9 @@ SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown)
 {
 	switch_event_unbind_callback(mm_charging_on_hangup);
 	switch_event_unbind_callback(mm_anchor_on_hangup);
+	switch_event_unbind_callback(mm_reg_on_hangup);
 	switch_event_unbind_callback(mm_transfer_on_refer);
+	switch_event_unbind_callback(mm_reg_on_register);
 	mm_charging_shutdown();   /* cancel pending quota tasks before this .so unmaps */
 	mm_anchor_shutdown();
 	mm_config_shutdown();
