@@ -184,8 +184,9 @@
           <wildcard match="^sip:\+91119\d{4}@" impu="sip:enterprise-acme@ims.test"/>
         </wildcards>
         <resolve mode="local">
-          <lnp enabled="true" trigger-categories="local,national">
-            <map e164="+911140445051" rn="+911150042042"/>
+          <lnp enabled="true" trigger-categories="national">
+            <map e164="+919876543210" rn="+911150042042"/>
+            <map e164="+911140445051" rn="+911150042099"/>
           </lnp>
           <enum enabled="true" trigger-categories="international">
             <map e164="+16502530000" uri="sip:+16502530000@carrier.example;user=phone"/>

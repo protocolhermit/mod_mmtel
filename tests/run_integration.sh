@@ -320,7 +320,7 @@ scenario_degraded() {
 scenario_identity_config() {
 	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
 	start_redis; start_fs
-	expect_api "mmtel status" "resolve: mode=local lnp=1\(1\) enum=1\(1\) wildcards=1" "identity block parsed, status reports counts"
+	expect_api "mmtel status" "resolve: mode=local lnp=1\(2\) enum=1\(1\) wildcards=1" "identity block parsed, status reports counts"
 	# bad wildcard regex must be rejected atomically at reload, old config kept
 	cp "$F" "$F.bak"
 	sed -i 's|<wildcard match="[^"]*"|<wildcard match="([" |' "$F"
@@ -335,17 +335,17 @@ scenario_identity_config() {
 scenario_identity_lnp() {
 	gen_dnfile
 	start_redis; start_fs
-	# national-category number in the LNP table -> dipped to the RN, npdi set
-	expect_api "mmtel resolve +911140445051 called call-source=csDelhi" \
+	# national number in the LNP table + national trigger -> dipped to the RN
+	expect_api "mmtel resolve 09876543210 called call-source=csDelhi" \
 		"mode=local lnp rn=\+911150042042 npdi=1 .* hit=lnp" "LNP dip resolves national number to RN"
-	# local-category number NOT in trigger-categories (national) -> not dipped
-	expect_api "mmtel resolve +911140445050 called call-source=csDelhi" \
-		"hit=none" "trigger gating: local category not dipped"
-	# redis override wins over the static <map>
-	rcli SET "mmtel:lnp:+911140445051" "+919999999999" >/dev/null
+	# local number IS in the LNP map but category(local) not in trigger-categories(national) -> not dipped
 	expect_api "mmtel resolve +911140445051 called call-source=csDelhi" \
+		"hit=none" "trigger gating: in-map local number excluded by category"
+	# redis override wins over the static <map>
+	rcli SET "mmtel:lnp:+919876543210" "+919999999999" >/dev/null
+	expect_api "mmtel resolve 09876543210 called call-source=csDelhi" \
 		"rn=\+919999999999" "redis LNP override beats static map"
-	rcli DEL "mmtel:lnp:+911140445051" >/dev/null
+	rcli DEL "mmtel:lnp:+919876543210" >/dev/null
 	stop_fs; stop_redis
 }
 
