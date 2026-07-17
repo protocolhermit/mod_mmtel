@@ -368,6 +368,33 @@
           <action application="mmtel_inbound" data="direction=term"/>
         </condition>
       </extension>
+      <extension name="dry_emerg_marker_orig">
+        <condition field="destination_number" expression="^9120$">
+          <action application="set" data="mmtel_dry_run=true"/>
+          <action application="set" data="mmtel_pai=sip:+911140445005@ims.test"/>
+          <action application="set" data="mmtel_req_uri=sip:0016502530000@ims.test"/>
+          <action application="set" data="sip_h_P-Emergency=yes"/>
+          <action application="mmtel_inbound" data="direction=orig"/>
+        </condition>
+      </extension>
+      <extension name="dry_emerg_anon_term">
+        <condition field="destination_number" expression="^9121$">
+          <action application="set" data="mmtel_dry_run=true"/>
+          <action application="set" data="mmtel_pai=sip:anonymous@anonymous.invalid"/>
+          <action application="set" data="mmtel_req_uri=sip:+911140445004@ims.test"/>
+          <action application="set" data="sip_h_P-Emergency=yes"/>
+          <action application="mmtel_inbound" data="direction=term"/>
+        </condition>
+      </extension>
+      <extension name="dry_mps_orig">
+        <condition field="destination_number" expression="^9122$">
+          <action application="set" data="mmtel_dry_run=true"/>
+          <action application="set" data="mmtel_pai=sip:+911140445005@ims.test"/>
+          <action application="set" data="mmtel_req_uri=sip:0016502530000@ims.test"/>
+          <action application="set" data="sip_Resource-Priority=wps.4"/>
+          <action application="mmtel_inbound" data="direction=orig"/>
+        </condition>
+      </extension>
     </context>
   </section>
 </document>

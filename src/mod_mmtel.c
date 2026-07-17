@@ -94,6 +94,9 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 		mm_profile_canonicalize_impu(tmp, impu, sizeof(impu));
 	}
 
+	mm_emerg_result_t emerg;
+	mm_emerg_classify(session, gen, callee_raw, &emerg);
+
 	if (mm_profile_get(session, gen, impu, &profile) != SWITCH_STATUS_SUCCESS) {
 		mm_config_release(gen);
 		switch_channel_hangup(channel, SWITCH_CAUSE_NORMAL_TEMPORARY_FAILURE);
@@ -137,12 +140,14 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 		int anonymous = mm_services_caller_anonymous(channel);
 		const char *peer_e164 = term ? caller_res.number : callee_res.number;
 		const char *peer_cat = term ? caller_res.category : callee_res.category;
-		mm_svc_verdict_t verdict =
+		int bypass = (emerg.cls == MM_EMERG_EMERGENCY) ||
+		             (emerg.cls == MM_EMERG_MPS && gen->emerg.mps_bypass_barring);
+		mm_svc_verdict_t verdict = bypass ? MM_SVC_ALLOW :
 			mm_services_check_barring(&profile, term, peer_e164, peer_cat, anonymous);
 		mm_services_apply_oir(channel, &profile);
 
 		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
-			"MM_PIPE dir=%s impu=%s found=%d cs=%s loc=%s set=%s caller=%s/%s callee=%s/%s cfu=%d:%s cfb=%d cfnr=%d oir=%d inbar=%d outbar=%d verdict=%s anon=%d cw=%d aoc=%d srvcc=%d tir=%d tip=%d ect=%d\n",
+			"MM_PIPE dir=%s impu=%s found=%d cs=%s loc=%s set=%s caller=%s/%s callee=%s/%s cfu=%d:%s cfb=%d cfnr=%d oir=%d inbar=%d outbar=%d verdict=%s anon=%d cw=%d aoc=%d srvcc=%d tir=%d tip=%d ect=%d emerg=%s mps=%s\n",
 			term ? "term" : "orig", impu, profile.found, profile.call_source,
 			callee_res.location, callee_res.dn_set,
 			caller_res.number, caller_res.category, callee_res.number, callee_res.category,
@@ -150,7 +155,11 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 			profile.oir_active, profile.in_bar_active, profile.out_bar_active,
 			verdict == MM_SVC_ALLOW ? "allow" : (verdict == MM_SVC_REJECT_433 ? "433" : "603"),
 			anonymous, profile.cw_active, profile.aoc_active,
-			profile.srvcc_eligible, profile.tir_active, profile.tip_subscribed, profile.ect_allowed);
+			profile.srvcc_eligible, profile.tir_active, profile.tip_subscribed, profile.ect_allowed,
+			zstr(switch_channel_get_variable(channel, "mmtel_emergency")) ? "-" :
+			   switch_channel_get_variable(channel, "mmtel_emergency"),
+			zstr(switch_channel_get_variable(channel, "mmtel_mps")) ? "-" :
+			   switch_channel_get_variable(channel, "mmtel_mps"));
 
 		if (verdict != MM_SVC_ALLOW) {
 			if (!dry_run) {
