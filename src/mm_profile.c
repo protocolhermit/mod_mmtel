@@ -1,9 +1,7 @@
 #include "mm_profile.h"
 #include "mm_redis.h"
+#include "mm_resolve.h"
 #include <ctype.h>
-
-/* ponytail: temporary wildcard hit counter until Task 3 (mm_resolve.c) provides mm_resolve_note_wildcard() */
-static int g_wild; /* TODO(SP6-T3): move to mm_resolve_note_wildcard() */
 
 static int wildcard_canon(mm_cfg_gen_t *gen, const char *impu, char *canon, size_t canonlen)
 {
@@ -36,7 +34,7 @@ static void fetch_profile(switch_core_session_t *session, mm_cfg_gen_t *gen,
 							  "mmtel: profile cache hit %s\n", key_impu);
 			return;
 		}
-		mm_redis_del(key);
+		mm_redis_del(key);   /* evict corrupt/malformed cached XML so next call goes to Sh */
 	}
 	switch_channel_set_variable(channel, "mmtel_impu", key_impu);
 	switch_core_session_execute_application(session, "diameter_request", "app=Sh command=UDR");
@@ -186,9 +184,11 @@ switch_status_t mm_profile_get(switch_core_session_t *session, mm_cfg_gen_t *gen
 				switch_channel_set_variable(channel, "mmtel_wildcard_impu", canon);
 				switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
 								  "MM_WILDCARD impu=%s served=%s\n", canon, impu);
-				g_wild++;  /* TODO(SP6-T3): move to mm_resolve_note_wildcard() */
+				mm_resolve_note_wildcard();
 				/* alias-cache the enterprise profile under the exact IMPU key so the next
-				 * call to this number is a direct cache hit (no repeat exact-miss UDR). */
+				 * call to this number is a direct cache hit (no repeat exact-miss UDR).
+				 * ponytail: best-effort — the canonical entry may be evicted between the
+				 * fetch and the re-GET; if the write fails the next call re-wildcards. */
 				switch_snprintf(ckey, sizeof(ckey), "%s:prof:%s", mm_redis_prefix(), canon);
 				switch_snprintf(ekey, sizeof(ekey), "%s:prof:%s", mm_redis_prefix(), impu);
 				if (mm_redis_get(ckey, &raw) == SWITCH_STATUS_SUCCESS && !zstr(raw))

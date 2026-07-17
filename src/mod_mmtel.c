@@ -9,6 +9,7 @@
 #include "mm_anchor.h"
 #include "mm_transfer.h"
 #include "mm_media.h"
+#include "mm_resolve.h"
 
 SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load);
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown);
@@ -202,11 +203,7 @@ SWITCH_STANDARD_API(mmtel_api_function)
 			stream->write_function(stream, "conference: mode=%s factory-match=%s room-prefix=%s\n",
 				mm_media_mode(gen), gen->st.conf_factory_match, gen->st.conf_room_prefix);
 			if (gen->analysis) mm_analysis_status(gen->analysis, stream);
-			stream->write_function(stream,
-				"identity: wildcards=%d resolve=%s lnp=%d enum=%d\n",
-				gen->identity.wildcard_count, gen->identity.resolve_mode,
-				gen->identity.lnp_enabled ? gen->identity.lnp_count : 0,
-				gen->identity.enum_enabled ? gen->identity.enum_count : 0);
+			mm_resolve_status(gen, stream);
 			mm_config_release(gen);
 		} else {
 			stream->write_function(stream, "config: none\n");
@@ -240,6 +237,31 @@ SWITCH_STANDARD_API(mmtel_api_function)
 				res.member, res.plan, res.rule_index, res.number, res.category);
 			mm_config_release(gen);
 		}
+	} else if (!strcasecmp(argv[0], "resolve") && argc >= 2) {
+		mm_cfg_gen_t *gen = mm_config_acquire();
+		const char *number = argv[1];
+		int is_called = 1;
+		const char *cs = "", *pani = "";
+		mm_analysis_result_t res;
+		mm_resolve_result_t rr;
+		int i;
+		for (i = 2; i < argc; i++) {
+			if (!strcasecmp(argv[i], "calling")) is_called = 0;
+			else if (!strcasecmp(argv[i], "called")) is_called = 1;
+			else if (!strncasecmp(argv[i], "call-source=", 12)) cs = argv[i] + 12;
+			else if (!strncasecmp(argv[i], "pani=", 5)) pani = argv[i] + 5;
+		}
+		if (!gen || !gen->analysis) { stream->write_function(stream, "-ERR no analysis config\n"); if (gen) mm_config_release(gen); return SWITCH_STATUS_SUCCESS; }
+		mm_analysis_run(gen->analysis, number, is_called, cs, pani, &res);
+		mm_resolve_run(gen, &res, &rr);
+		stream->write_function(stream,
+			"mode=%s lnp rn=%s npdi=%d enum uri=%s hit=%s\n",
+			gen->identity.resolve_mode, rr.rn, rr.npdi, rr.routed_uri,
+			rr.hit_kind == MM_RESOLVE_LNP ? "lnp" :
+			rr.hit_kind == MM_RESOLVE_ENUM ? "enum" :
+			rr.hit_kind == MM_RESOLVE_BOTH ? "both" : "none");
+		mm_config_release(gen);
+		return SWITCH_STATUS_SUCCESS;
 	} else if (!strcasecmp(argv[0], "flush_cache")) {
 		char pat[384];
 		if (argv[1]) {

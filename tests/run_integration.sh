@@ -320,15 +320,32 @@ scenario_degraded() {
 scenario_identity_config() {
 	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
 	start_redis; start_fs
-	expect_api "mmtel status" "identity: wildcards=1 resolve=local lnp=1 enum=1" "identity block parsed, status reports counts"
+	expect_api "mmtel status" "resolve: mode=local lnp=1\(1\) enum=1\(1\) wildcards=1" "identity block parsed, status reports counts"
 	# bad wildcard regex must be rejected atomically at reload, old config kept
 	cp "$F" "$F.bak"
 	sed -i 's|<wildcard match="[^"]*"|<wildcard match="([" |' "$F"
 	api "reloadxml" >/dev/null
 	expect_api "mmtel reload" "\-ERR reload failed \(bad regex" "bad wildcard regex rejected at reload"
-	expect_api "mmtel status" "identity: wildcards=1" "old identity config still serving after broken reload"
+	expect_api "mmtel status" "resolve: mode=local.*wildcards=1" "old identity config still serving after broken reload"
 	mv "$F.bak" "$F"; api "reloadxml" >/dev/null
 	expect_api "mmtel reload" "\+OK reloaded" "reload recovers with fixed config"
+	stop_fs; stop_redis
+}
+
+scenario_identity_lnp() {
+	gen_dnfile
+	start_redis; start_fs
+	# national-category number in the LNP table -> dipped to the RN, npdi set
+	expect_api "mmtel resolve +911140445051 called call-source=csDelhi" \
+		"mode=local lnp rn=\+911150042042 npdi=1 .* hit=lnp" "LNP dip resolves national number to RN"
+	# local-category number NOT in trigger-categories (national) -> not dipped
+	expect_api "mmtel resolve +911140445050 called call-source=csDelhi" \
+		"hit=none" "trigger gating: local category not dipped"
+	# redis override wins over the static <map>
+	rcli SET "mmtel:lnp:+911140445051" "+919999999999" >/dev/null
+	expect_api "mmtel resolve +911140445051 called call-source=csDelhi" \
+		"rn=\+919999999999" "redis LNP override beats static map"
+	rcli DEL "mmtel:lnp:+911140445051" >/dev/null
 	stop_fs; stop_redis
 }
 
@@ -643,7 +660,7 @@ scenario_media_conf() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_wildcard supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf"
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_wildcard supp_profile cw conf_config conf mwi aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done
