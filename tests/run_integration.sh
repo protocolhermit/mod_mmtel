@@ -389,6 +389,11 @@ scenario_identity_enum() {
 	expect_api "mmtel resolve +16502530000 called call-source=csDelhi" \
 		"uri= hit=none" "unsafe ENUM URI rejected (fail-open)"
 	rcli DEL "mmtel:enum:+16502530000" >/dev/null
+	# sips: ENUM URI is accepted by uri_safe and carried as the routed target
+	rcli SET "mmtel:enum:+16502530000" "sips:+16502530000@carrier.example" >/dev/null
+	expect_api "mmtel resolve +16502530000 called call-source=csDelhi" \
+		"enum uri=sips:\+16502530000@carrier.example hit=enum" "sips: ENUM URI accepted"
+	rcli DEL "mmtel:enum:+16502530000" >/dev/null
 	stop_fs; stop_redis
 }
 

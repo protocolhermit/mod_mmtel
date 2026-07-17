@@ -119,26 +119,23 @@ lookup to the terminating pipeline.
   <!-- Wildcard IMPU: on exact profile miss, test each pattern against the served IMPU.
        First match adopts the canonical profile (enterprise umbrella, etc.). -->
   <wildcards>
-    <wildcard match="^sip:\+9111[0-9]+@ims\.test$" impu="sip:enterprise-acme@ims.test"/>
+    <wildcard match="^sip:\+91119\d{4}@" impu="sip:enterprise-acme@ims.test"/>
   </wildcards>
 
   <!-- LNP / ENUM dipping.
-       mode="local" : resolve from the in-memory map + Redis overrides (production default).
-       mode="external": stub seam — logs MM_RESOLVE lnp mode=external not-configured and
+       mode="local"   : resolve from the static <map> table + Redis overrides (production default).
+       mode="external": stub seam — logs "MM_RESOLVE <lnp|enum> mode=external not-configured" and
                         falls back to the local table. Wire your real LNP/DNS-NAPTR client here. -->
   <resolve mode="local">
-    <!-- Numbers whose category (after plan analysis) is in trigger-categories are dipped. -->
-    <trigger-categories>national</trigger-categories>
-
-    <!-- Static LNP map: normalized E.164 -> routing number. Redis key mmtel:lnp:<e164>
-         overrides any matching static entry. -->
-    <lnp>
-      <entry number="+919876543210" rn="+911150042042"/>
+    <!-- enabled + trigger-categories are ATTRIBUTES of <lnp>/<enum>. A called number whose
+         category (after plan analysis) is in trigger-categories is dipped; empty = all. -->
+    <lnp enabled="true" trigger-categories="national">
+      <!-- normalized E.164 -> routing number; Redis key mmtel:lnp:<e164> overrides a static <map> -->
+      <map e164="+919876543210" rn="+911150042042"/>
     </lnp>
-
-    <!-- Static ENUM map: E.164 -> routable SIP URI. Redis key mmtel:enum:<e164> overrides. -->
-    <enum>
-      <entry number="+16502530000" uri="sip:+16502530000@carrier.example;user=phone"/>
+    <enum enabled="true" trigger-categories="international">
+      <!-- E.164 -> routable SIP URI; Redis key mmtel:enum:<e164> overrides a static <map> -->
+      <map e164="+16502530000" uri="sip:+16502530000@carrier.example;user=phone"/>
     </enum>
   </resolve>
 </identity>

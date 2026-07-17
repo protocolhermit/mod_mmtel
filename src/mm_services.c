@@ -175,7 +175,10 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 			const char *enum_uri = switch_channel_get_variable(channel, "mmtel_enum_target");
 			if (!zstr(enum_uri)) {
 				const char *addr = enum_uri;
-				if (!strncasecmp(addr, "sip:", 4)) addr += 4;   /* gateway dial-string wants user@host */
+				/* gateway dial-string wants the bare addr-spec; strip whichever scheme uri_safe admitted */
+				if (!strncasecmp(addr, "sips:", 5)) addr += 5;
+				else if (!strncasecmp(addr, "sip:", 4)) addr += 4;
+				else if (!strncasecmp(addr, "tel:", 4)) addr += 4;
 				switch_snprintf(target, sizeof(target), "%s", addr);
 			} else {
 				switch_snprintf(target, sizeof(target), "%s%s", cur.number,
