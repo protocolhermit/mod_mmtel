@@ -465,8 +465,33 @@ scenario_stir_verify() {
 	local F="A"; [ "${SIG:0:1}" = "A" ] && F="B"   # flip first sig char to a different base64url char
 	local BAD="${HC}.${F}${SIG:1}${PARAMS}"
 	expect_api "mmtel stir verify $BAD +911140445001" "reason=bad-sig" "corrupted JWS signature fails EVP_DigestVerify"
+	# Corrupt ONLY the ;ppt=shaken param (signature intact) -> rejected pre-crypto as bad-ppt, NOT bad-sig.
+	local BADPPT="${IDH%?}X"        # ;ppt=shaken -> ;ppt=shakeX
+	expect_api "mmtel stir verify $BADPPT +911140445001" "reason=bad-ppt" "wrong ppt param rejected as bad-ppt (not bad-sig)"
 	# Dest mismatch -> reason=tn-mismatch
 	expect_api "mmtel stir verify $IDH +911140449999" "reason=tn-mismatch" "dest TN mismatch fails"
+	stop_fs; stop_redis
+}
+
+# Security: a <vs> with NO trust-store must not trust a Redis-cached cert (no chain anchor to
+# validate it) — otherwise a Redis-poisoned cert + matching-key Identity would verify as passed.
+scenario_stir_no_trust_store() {
+	gen_stir_fixtures "$STIR_DIR"
+	start_redis; start_fs
+	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
+	cp "$F" "$F.bak"
+	# strip the trust-store attribute AND the operator-pinned <cert> -> no chain anchor, no static map
+	sed -i 's| trust-store="/tmp/mm_fs/stir/ca_dir"||' "$F"
+	sed -i '/<cert x5u=/d' "$F"
+	api "reloadxml" >/dev/null
+	expect_api "mmtel reload" "\+OK reloaded" "reload with no-trust-store <vs> succeeds"
+	expect_log "MM_STIR vs .*no trust-store" "config load warns that VS has no trust anchor"
+	# sign an Identity (AS still enabled); its x5u cert exists ONLY in the Redis cache, not the static map
+	local IDH; IDH=$(fs_api "mmtel stir sign +911140445007 +911140445001" | tr -d '\r\n')
+	redis-cli -p $REDIS_PORT -x SET "mmtel:stir:cert:https://cert.test/leaf.pem" < "$STIR_DIR/leaf.pem" >/dev/null
+	# with no trust anchor, the Redis-cached cert must NOT be trusted -> verification fails no-cert
+	expect_api "mmtel stir verify $IDH +911140445001" "reason=no-cert" "Redis-cached cert not trusted without a trust-store"
+	mv "$F.bak" "$F"; api "reloadxml" >/dev/null; api "mmtel reload" >/dev/null
 	stop_fs; stop_redis
 }
 
@@ -1021,7 +1046,7 @@ scenario_stir_spam_emerg() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc stir_config stir_sign stir_verify stir_as stir_vs stir_spam stir_spam_emerg"
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

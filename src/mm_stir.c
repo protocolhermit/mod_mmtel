@@ -142,9 +142,11 @@ EVP_PKEY *mm_stir_cert_resolve(mm_cfg_gen_t *gen, mm_redis_t *redis, const char 
 		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_INFO,
 			"MM_STIR cert mode=external not-configured x5u=%s\n", x5u);   /* stub: fall through to local */
 
-	/* 1. Redis cache (read-through). */
+	/* 1. Redis cache (read-through) — ONLY when a trust store exists to chain-validate the result
+	 *    (step 3). Without an anchor a cached cert is attacker-influenceable (Redis write) and
+	 *    cannot be validated, so skip the cache entirely and trust only operator-pinned <cert>s. */
 	switch_snprintf(key, sizeof(key), "%s:stir:cert:%s", mm_redis_prefix(), x5u);
-	if (mm_redis_get(key, &pem) == SWITCH_STATUS_SUCCESS && !zstr(pem)) {
+	if (st->vs_store && mm_redis_get(key, &pem) == SWITCH_STATUS_SUCCESS && !zstr(pem)) {
 		BIO *b = BIO_new_mem_buf(pem, -1);
 		leaf = PEM_read_bio_X509(b, NULL, NULL, NULL);
 		BIO_free(b);
@@ -179,8 +181,9 @@ EVP_PKEY *mm_stir_cert_resolve(mm_cfg_gen_t *gen, mm_redis_t *redis, const char 
 		}
 	}
 
-	/* 4. Cache the validated PEM and return the public key. */
-	{
+	/* 4. Cache the validated PEM and return the public key. Only cache when a trust store gates
+	 *    reads (step 1) — otherwise the cache is never consulted and would only be a poison target. */
+	if (st->vs_store) {
 		BIO *b = BIO_new(BIO_s_mem()); char *data = NULL; long len;
 		if (b && PEM_write_bio_X509(b, leaf)) {
 			len = BIO_get_mem_data(b, &data);
@@ -223,7 +226,7 @@ mm_stir_verstat_t mm_stir_verify(mm_cfg_gen_t *gen, mm_redis_t *redis, const cha
 		char *ppt_p = strstr(params, "ppt=");
 		if (info) { x5u = info + 6; char *gt = strchr(x5u, '>'); if (gt) *gt = '\0'; }
 		if (!ppt_p || strncmp(ppt_p + 4, "shaken", 6) != 0) {
-			SET_REASON(reason_out, reasonlen, "bad-sig");
+			SET_REASON(reason_out, reasonlen, "bad-ppt");   /* ppt param mismatch, not a signature failure */
 			return MM_STIR_VS_FAILED;
 		}
 		*semi = '\0';
