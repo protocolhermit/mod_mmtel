@@ -465,6 +465,9 @@ scenario_stir_verify() {
 	local F="A"; [ "${SIG:0:1}" = "A" ] && F="B"   # flip first sig char to a different base64url char
 	local BAD="${HC}.${F}${SIG:1}${PARAMS}"
 	expect_api "mmtel stir verify $BAD +911140445001" "reason=bad-sig" "corrupted JWS signature fails EVP_DigestVerify"
+	# Corrupt ONLY the ;ppt=shaken param (signature intact) -> rejected pre-crypto as bad-ppt, NOT bad-sig.
+	local BADPPT="${IDH%?}X"        # ;ppt=shaken -> ;ppt=shakeX
+	expect_api "mmtel stir verify $BADPPT +911140445001" "reason=bad-ppt" "wrong ppt param rejected as bad-ppt (not bad-sig)"
 	# Dest mismatch -> reason=tn-mismatch
 	expect_api "mmtel stir verify $IDH +911140449999" "reason=tn-mismatch" "dest TN mismatch fails"
 	stop_fs; stop_redis
