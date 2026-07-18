@@ -108,6 +108,31 @@ $FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2
 $FS_CLI -x "originate loopback/9131/default &park()" >/dev/null 2>&1; sleep 4
 $FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2
 
+# ── 8. SP8: STIR/SHAKEN — sign, verify, spam-reroute; mmtel reload exercises mm_stir_cfg_free ──
+STIR_DIR=/tmp/mm_fs/stir
+mkdir -p "$STIR_DIR"
+# Generate sandbox P-256 cert chain (reuses gen_stir_fixtures logic from run_integration.sh)
+openssl ecparam -name prime256v1 -genkey -noout -out "$STIR_DIR/ca.key" 2>/dev/null
+openssl req -x509 -new -key "$STIR_DIR/ca.key" -sha256 -days 3650 \
+    -subj "/CN=mmtel-vg-ca" -out "$STIR_DIR/ca.pem" 2>/dev/null
+openssl ecparam -name prime256v1 -genkey -noout -out "$STIR_DIR/leaf.key" 2>/dev/null
+openssl req -new -key "$STIR_DIR/leaf.key" -subj "/CN=mmtel-vg-leaf" \
+    -out "$STIR_DIR/leaf.csr" 2>/dev/null
+openssl x509 -req -in "$STIR_DIR/leaf.csr" -CA "$STIR_DIR/ca.pem" -CAkey "$STIR_DIR/ca.key" \
+    -CAcreateserial -sha256 -days 3650 -out "$STIR_DIR/leaf.pem" 2>/dev/null
+mkdir -p "$STIR_DIR/ca_dir"; cp "$STIR_DIR/ca.pem" "$STIR_DIR/ca_dir/"
+# Sign+verify round-trip via debug API — exercises EVP sign/verify allocs under valgrind
+IDH=$($FS_CLI -x "mmtel stir sign +911140445001 +911140445007" 2>/dev/null | tr -d '\r\n')
+$FS_CLI -x "mmtel stir verify $IDH +911140445007" >/dev/null 2>&1
+# Spam-reroute path: set a high score then invoke the term pipeline (loopback originate)
+redis-cli -p 6390 SET "mmtel:spam:+911140445007" 90 >/dev/null
+$FS_CLI -x "originate loopback/+911140445001/default &park()" >/dev/null 2>&1; sleep 3
+$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2
+redis-cli -p 6390 DEL "mmtel:spam:+911140445007" >/dev/null
+# mmtel reload: triggers gen_destroy -> mm_stir_cfg_free, freeing EVP_PKEY/X509_STORE/X509 handles.
+# This is the critical path for confirming no leaks from config-generation crypto objects.
+$FS_CLI -x "mmtel reload" >/dev/null 2>&1; sleep 3
+
 # Unload mod_mmtel cleanly first so mod_mmtel_shutdown -> mm_redis_shutdown (redisFree) frees
 # the pooled hiredis connection buffers; otherwise a plain "shutdown now" force-kills FS before
 # module shutdown and those fixed connection sds buffers show as leaked under our own frames.
@@ -120,8 +145,8 @@ kill "$REDIS" 2>/dev/null
 OFFENDING=$(awk '
 /are (definitely|indirectly) lost/ { inrec = 1; rec = $0; next }
 inrec && /(at|by) 0x/ { rec = rec "\n" $0; next }
-inrec { if (rec !~ /fd_dict_new|os0dup_int|gnutls/ && rec ~ /mm_config|mm_redis|mm_analysis|mm_profile|mm_resolve|mm_services|mm_charging|mm_anchor|mm_transfer|mm_reg|mm_emerg|mod_mmtel/) print rec "\n"; inrec = 0; rec = "" }
-END { if (inrec && rec !~ /fd_dict_new|os0dup_int|gnutls/ && rec ~ /mm_config|mm_redis|mm_analysis|mm_profile|mm_resolve|mm_services|mm_charging|mm_anchor|mm_transfer|mm_reg|mm_emerg|mod_mmtel/) print rec }
+inrec { if (rec !~ /fd_dict_new|os0dup_int|gnutls/ && rec ~ /mm_config|mm_redis|mm_analysis|mm_profile|mm_resolve|mm_services|mm_charging|mm_anchor|mm_transfer|mm_reg|mm_emerg|mm_stir|mod_mmtel/) print rec "\n"; inrec = 0; rec = "" }
+END { if (inrec && rec !~ /fd_dict_new|os0dup_int|gnutls/ && rec ~ /mm_config|mm_redis|mm_analysis|mm_profile|mm_resolve|mm_services|mm_charging|mm_anchor|mm_transfer|mm_reg|mm_emerg|mm_stir|mod_mmtel/) print rec }
 ' "$VLOG")
 if [ -n "$OFFENDING" ]; then
 	echo "FAIL: leaks traced to mod_mmtel frames — see $VLOG"

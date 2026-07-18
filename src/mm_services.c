@@ -155,7 +155,7 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 	for (;;) {
 		switch_core_session_t *peer = NULL;
 		switch_call_cause_t cause = SWITCH_CAUSE_NONE;
-		char dialstr[2048];
+		char dialstr[4096];  /* Task 7: bumped from 2048; Identity header (~500 B) + rp_frag + History-Info */
 		char target[MM_TGT + 16];
 		const char *oir = switch_channel_get_variable(channel, "mmtel_oir");
 		const char *caller_num = switch_channel_get_variable(channel, "mmtel_caller_e164");

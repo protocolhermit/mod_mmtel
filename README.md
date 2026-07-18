@@ -324,3 +324,102 @@ the original dialled DN for CDR correlation.
   fan-out is a per-IMPU `SETEX` loop rather than Redis pipelining; the dereg-retention window
   (`MM_REG_DEREG_RETAIN_S`, 300s) and the fork endpoint buffer are fixed constants; an
   `sofia::expire`/`::unregister` event with no contact clears the whole IMPU registration.
+
+## STIR/SHAKEN (SP8)
+
+Sub-project 8 adds STIR/SHAKEN call authentication: STI-AS originating signing,
+STI-VS terminating verification, and a spam-analytics reroute gate.
+
+### Configuration (`<stir>` block inside `mmtel.conf`)
+
+```xml
+<stir mode="local">
+  <!-- STI-AS: sign outgoing PASSporTs with this EC key + cert -->
+  <as enabled="true" attest="A"
+      key="/tmp/mm_fs/stir/leaf.key"
+      cert="/tmp/mm_fs/stir/leaf.pem"
+      x5u="https://sti-ca.example/cert.pem"/>
+  <!-- STI-VS: verify incoming Identity headers against a trust-store directory -->
+  <vs enabled="true"
+      trust-dir="/tmp/mm_fs/stir/ca_dir"/>
+  <!-- Spam gate: Redis score threshold and reroute target -->
+  <spam enabled="true" threshold="75"
+        action="voicemail"
+        target="sip:vm@ims.test"/>
+</stir>
+```
+
+`mode="local"` — cert resolution uses the Redis cert cache + static trust-store chain
+validate. `mode="external"` — the `mm_stir_cert_resolve` seam logs
+`MM_STIR cert mode=external not-configured` and falls back to the local path; wire your
+live HTTPS x5u fetch here.
+
+### Three roles
+
+- **STI-AS (originating sign)** — on every originating call whose caller TN is known,
+  `mm_stir_sign()` builds an ES256 SHAKEN PASSporT (RFC 8555 / ATIS-1000074), signs it
+  with the configured EC key, and pre-arms the `Identity` header on the egress originate
+  via `mmtel_identity`. Attestation level is config-driven (`attest=A|B|C`); the TN is
+  validated to be digits-only before use (`stir_digits` guard).
+
+- **STI-VS (terminating verify)** — on every terminating call, `mm_stir_verify()` parses
+  the inbound `Identity` header (if any), resolves the signing cert via the cert seam,
+  validates the EC signature, and checks TN binding. The result is stamped as:
+  - Channel variable `mmtel_verstat` = `passed` | `failed` | `no-tn-validation`
+  - Log marker `MM_STIR verify verstat=<value>`
+
+  **verstat never blocks a call** — it is informational only. All failure paths are
+  fail-open: a parse error, cert-fetch failure, or signature mismatch sets verstat to
+  `failed` (or `no-tn-validation`) and lets the call proceed.
+
+- **Spam-analytics reroute** — before the normal term-side CDIV/barring logic, a Redis
+  lookup `mmtel:spam:<caller-e164>` returns the caller's spam score. If the score is at
+  or above the configured threshold (default 75) the call is rerouted to the spam target
+  (e.g. voicemail) with `MM_STIR spam score=<n> action=<voicemail|…>`. Emergency calls
+  (`mmtel_emergency` set) are exempt from the spam gate.
+
+### Redis keys
+
+- `mmtel:stir:cert:<x5u>` — cached DER-encoded signing cert for an x5u URI
+  (TTL set by the issuer; used by `mm_stir_cert_resolve` in `mode=local`).
+- `mmtel:spam:<caller-e164>` — spam score (integer) for a caller's E.164 number.
+  Written by an external analytics feed; read by the spam gate on every terminating call.
+
+### Debug API
+
+    mmtel stir sign <orig-tn> <dest-tn>
+
+Builds and signs a PASSporT for the given TNs against the running config. Returns the
+full `Identity` header value (three base64url segments + `;info=<x5u>;alg=ES256;ppt=shaken`).
+Use to verify the key/cert config before calls arrive.
+
+    mmtel stir verify <identity-header> <dest-tn>
+
+Verifies the given `Identity` header for the given destination TN. Returns
+`verstat=<passed|failed|no-tn-validation> [reason=<token>]`. Pass `-` as the
+identity header to exercise the `no-tn-validation` path.
+
+    mmtel status
+
+The `stir:` line reports `mode=<local|external> as=<on|off>/<attest> vs=<on|off>`
+and counters `signed=<n> pass=<n> fail=<n> spam=<n>`.
+
+### Enabling change
+
+Link against `-lcrypto` (OpenSSL EC + ECDSA). `libcurl` and live HTTPS x5u fetch are
+deferred to a follow-up; the `mode="external"` seam in `mm_stir_cert_resolve` is the
+integration point.
+
+### Accepted limitations
+
+- **Live HTTPS x5u fetch is not implemented.** `mode="external"` is a stub seam that
+  logs and falls through to the local trust-store. Production deployments need a
+  `libcurl`-based fetch wired at the `mm_stir_cert_resolve` external branch.
+- **`attest` level is config-driven, not derived from subscriber relationship.**
+  ATIS-1000074 requires the SP to set A/B/C based on whether the SP controls the
+  originating number. This implementation trusts the operator to configure the correct
+  level; no per-call Sh profile check is performed.
+- **verstat is stamped as a channel variable and log marker only.** Injecting verstat
+  into the terminating UE's `P-Asserted-Identity` (coordinated with OIR/TIR privacy
+  processing) is a documented follow-up; the call leg carries `mmtel_verstat` for
+  downstream dialplan use but the PAI is not modified in this release.
