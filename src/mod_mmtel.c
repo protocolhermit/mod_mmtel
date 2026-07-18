@@ -414,6 +414,20 @@ SWITCH_STANDARD_API(mmtel_api_function)
 			}
 			mm_config_release(gen);
 		}
+	} else if (!strcasecmp(argv[0], "stir") && argc >= 2) {
+		mm_cfg_gen_t *gen = mm_config_acquire();
+		if (!gen) { stream->write_function(stream, "-ERR no config\n"); }
+		else if (!strcasecmp(argv[1], "sign") && argc >= 4) {
+			char idh[2048] = "";
+			if (mm_stir_sign(gen, argv[2], argv[3], idh, sizeof(idh)) == SWITCH_STATUS_SUCCESS)
+				stream->write_function(stream, "%s\n", idh);
+			else
+				stream->write_function(stream, "-ERR sign failed (as disabled or key not loaded)\n");
+			mm_config_release(gen);
+		} else {
+			stream->write_function(stream, "-ERR usage: mmtel stir sign <orig> <dest> | verify <identity> [dest]\n");
+			mm_config_release(gen);
+		}
 	} else {
 		stream->write_function(stream, "-ERR unknown subcommand\n");
 	}

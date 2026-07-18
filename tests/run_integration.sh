@@ -407,6 +407,15 @@ scenario_identity_enum_route() {
 	stop_fs; stop_peer; stop_redis
 }
 
+scenario_stir_sign() {
+	gen_stir_fixtures "$STIR_DIR"
+	start_redis; start_fs
+	# sign prints an Identity header: three base64url segments + params
+	expect_api "mmtel stir sign +911140445007 +911140445001" "ppt=shaken" "sign emits a SHAKEN Identity header"
+	expect_api "mmtel stir sign +911140445007 +911140445001" "alg=ES256" "sign header carries alg=ES256"
+	stop_fs; stop_redis
+}
+
 scenario_emerg_config() {
 	start_redis; start_fs
 	expect_api "mmtel status" "emergency: numbers=3 urn=urn:service:sos charge=off marker=sip_h_P-Emergency mps=wps,ets,q735" \
@@ -936,7 +945,7 @@ scenario_cfnrc() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc stir_config"
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc stir_config stir_sign"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done
