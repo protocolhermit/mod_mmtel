@@ -248,9 +248,15 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 			                gen->st.scscf_gateway, target);
 
 		{
-			const char *rp = switch_channel_get_variable(channel, "sip_Resource-Priority");
+			/* SP7 security: pass through only the classifier's sanitized Resource-Priority
+			 * (mmtel_mps = "<whitelisted-ns>.<int-priority>"), NEVER the raw inbound header.
+			 * A raw header value is caller-influenceable and could carry dial-string
+			 * metacharacters (e.g. '}') that break out of the {var} block to inject an extra
+			 * originate leg. mmtel_mps is safe by construction: its namespace exact-matches the
+			 * config whitelist and its priority is an integer (mm_emerg_classify). This also
+			 * bounds the passthrough to classified MPS calls (mmtel.md §12.2 trust boundary). */
+			const char *rp = switch_channel_get_variable(channel, "mmtel_mps");
 			char rp_frag[64] = "";
-			if (zstr(rp)) rp = switch_channel_get_variable(channel, "sip_h_Resource-Priority");
 			if (!zstr(rp)) {
 				switch_snprintf(rp_frag, sizeof(rp_frag), ",sip_h_Resource-Priority=%s", rp);
 				switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,

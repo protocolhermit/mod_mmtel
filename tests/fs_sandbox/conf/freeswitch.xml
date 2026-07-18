@@ -411,6 +411,14 @@
           <action application="mmtel_inbound" data="direction=term"/>
         </condition>
       </extension>
+      <extension name="mps_inject">
+        <condition field="destination_number" expression="^9140$">
+          <action application="set" data="mmtel_pai=sip:+911140445001@ims.test"/>
+          <action application="set" data="mmtel_req_uri=sip:+911140445007@ims.test"/>
+          <action application="set" data="sip_Resource-Priority=wps.4}evilendpoint"/>
+          <action application="mmtel_inbound" data="direction=term"/>
+        </condition>
+      </extension>
     </context>
   </section>
 </document>

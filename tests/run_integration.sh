@@ -472,6 +472,23 @@ scenario_emerg_egress() {
 	stop_fs; stop_peer; stop_redis
 }
 
+# Security: a crafted inbound Resource-Priority must not break out of the originate dial-string.
+# The egress passthrough must carry the CLASSIFIER's sanitized value (mmtel_mps = ns.priority),
+# never the raw header. 9140 injects "wps.4}evilendpoint"; the "}" would close the {var} block.
+scenario_emerg_rp_inject() {
+	gen_dnfile; start_redis; start_peer normal; start_fs
+	call 9140 3
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2
+	# namespace exact-matches the whitelist and priority is an integer -> still classified wps.4
+	expect_log "MM_MPS ns=wps priority=4" "injection payload still classifies as wps.4 (namespace match + integer priority)"
+	# egress carries the sanitized classified value, terminated right after the digit (no } breakout)
+	expect_log "MM_MPS egress rp=wps.4$" "egress Resource-Priority is the sanitized value, no dial-string breakout"
+	# the raw payload must never reach the egress marker / dial-string
+	if grep -qE "rp=wps.4}evilendpoint" "$LOG"; then FAIL=$((FAIL+1)); echo "FAIL: raw injection payload reached egress";
+	else PASS=$((PASS+1)); echo "PASS: raw injection payload did not reach egress"; fi
+	stop_fs; stop_peer; stop_redis
+}
+
 scenario_identity_seam() {
 	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
 	gen_dnfile
@@ -895,7 +912,7 @@ scenario_cfnrc() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc"
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done
