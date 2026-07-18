@@ -988,7 +988,40 @@ scenario_stir_vs() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc stir_config stir_sign stir_verify stir_as stir_vs"
+scenario_stir_spam() {
+	gen_stir_fixtures "$STIR_DIR"
+	start_redis; start_peer normal; start_fs
+	# high spam score on the CALLER (+911140445007, 90 >= threshold 75) -> rerouted to voicemail.
+	# run_uac args are: dest(callee) caller ... ; the gate keys on the caller's e164, not the callee.
+	rcli SET "mmtel:spam:+911140445007" 90
+	run_uac "+911140445001" "+911140445007" 2000 term
+	sleep 1
+	expect_log "MM_STIR spam score=90 action=voicemail" "high-score caller is rerouted to voicemail"
+	# a different caller under threshold (+911140445008, 50 < 75) -> rings normally, NO spam marker
+	rcli SET "mmtel:spam:+911140445008" 50
+	run_uac "+911140445001" "+911140445008" 2000 term
+	sleep 1
+	if grep -qE "MM_STIR spam score=50" "$LOG"; then
+		FAIL=$((FAIL+1)); echo "FAIL: under-threshold call emitted spam marker (should not reroute)"
+	else PASS=$((PASS+1)); echo "PASS: under-threshold call is not rerouted"; fi
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_stir_spam_emerg() {
+	gen_stir_fixtures "$STIR_DIR"
+	start_redis; start_peer normal; start_fs
+	# high spam score on the caller (+911140445007), but the call is EMERGENCY (callee=112,
+	# a config <number>) -> mmtel_emergency set -> spam gate skipped, NOT rerouted.
+	rcli SET "mmtel:spam:+911140445007" 90
+	run_uac "112" "+911140445007" 2000 term
+	sleep 1
+	if grep -qE "MM_STIR spam" "$LOG"; then
+		FAIL=$((FAIL+1)); echo "FAIL: emergency call emitted spam marker (should be exempt)"
+	else PASS=$((PASS+1)); echo "PASS: emergency call is exempt from spam reroute"; fi
+	stop_fs; stop_peer; stop_redis
+}
+
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc stir_config stir_sign stir_verify stir_as stir_vs stir_spam stir_spam_emerg"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

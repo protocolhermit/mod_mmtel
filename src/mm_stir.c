@@ -321,5 +321,18 @@ done:
 	return vs;
 }
 
-int mm_stir_spam_check(mm_cfg_gen_t *gen, mm_redis_t *redis, const char *caller_tn, int *sc)
-{ (void)gen; (void)redis; (void)caller_tn; if (sc) *sc = 0; return 0; }
+int mm_stir_spam_check(mm_cfg_gen_t *gen, mm_redis_t *redis, const char *caller_tn, int *score_out)
+{
+	mm_stir_cfg_t *st = &gen->stir;
+	char key[320]; char *val = NULL; int score = 0;
+	(void)redis;
+	if (score_out) *score_out = 0;
+	if (!st->spam_configured || zstr(caller_tn)) return 0;
+	switch_snprintf(key, sizeof(key), "%s:spam:%s", mm_redis_prefix(), caller_tn);
+	if (mm_redis_get(key, &val) == SWITCH_STATUS_SUCCESS && !zstr(val))
+		score = atoi(val);
+	switch_safe_free(val);   /* safe on NULL; frees on all paths */
+	if (score_out) *score_out = score;
+	if (score >= st->spam_threshold) { g_spam++; return 1; }
+	return 0;
+}

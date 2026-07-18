@@ -161,6 +161,39 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 			vs, zstr(reason) ? "-" : reason, zstr(attest) ? "-" : attest);
 	}
 
+	/* Spam-analytics reroute (SP8 Task 6): skip for emergency/MPS — never divert a priority call. */
+	if (term && gen->stir.spam_configured &&
+	    zstr(switch_channel_get_variable(channel, "mmtel_emergency")) &&
+	    zstr(switch_channel_get_variable(channel, "mmtel_mps"))) {
+		int score = 0;
+		if (mm_stir_spam_check(gen, NULL, caller_res.number, &score)) {
+			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+				"MM_STIR spam score=%d action=%s\n", score, gen->stir.spam_action);
+			if (!strcasecmp(gen->stir.spam_action, "announce")) {
+				mm_media_announce(session, gen, gen->stir.spam_announce_id);
+				switch_core_session_execute_application(session, "respond", "480 Temporarily Unavailable");
+				switch_channel_hangup(channel, SWITCH_CAUSE_CALL_REJECTED);
+			} else if (!zstr(gen->stir.spam_target)) {
+				/* Validate operator-configured URI (mirrors uri_safe in mm_resolve.c). */
+				const char *t = gen->stir.spam_target;
+				int safe = (!strncasecmp(t, "sip:", 4) || !strncasecmp(t, "sips:", 5) || !strncasecmp(t, "tel:", 4))
+				           && t[strcspn(t, ",|{}[]<>\\'\" \t\r\n")] == '\0';
+				if (safe) {
+					switch_channel_set_variable(channel, "mmtel_enum_target", t);
+					mm_services_route(session, gen, &profile, &callee_res, term);
+				} else {
+					switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_WARNING,
+						"MM_STIR spam target unsafe, rejecting: %s\n", t);
+					switch_channel_hangup(channel, SWITCH_CAUSE_CALL_REJECTED);
+				}
+			} else {
+				switch_channel_hangup(channel, SWITCH_CAUSE_CALL_REJECTED);
+			}
+			mm_config_release(gen);
+			return;
+		}
+	}
+
 	{
 		int anonymous = mm_services_caller_anonymous(channel);
 		const char *peer_e164 = term ? caller_res.number : callee_res.number;
