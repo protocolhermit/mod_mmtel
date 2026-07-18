@@ -137,6 +137,30 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 			switch_channel_set_variable(channel, "mmtel_enum_target", rr.routed_uri);
 	}
 
+	/* STI-VS: verify inbound Identity on terminating calls, stamp a non-blocking verstat (SP8).
+	 * Delivery of verstat into the terminating UE's P-Asserted-Identity (coordinated with SP1 OIR
+	 * and SP3 TIR privacy handling) is a deliberate follow-up deferred from SP8 — see below. */
+	if (term && gen->stir.vs_enabled) {
+		const char *idh = switch_channel_get_variable(channel, "sip_Identity");
+		char attest[8] = "", reason[24] = "";
+		if (zstr(idh)) idh = switch_channel_get_variable(channel, "sip_h_Identity");
+		/* dest_tn is the called party (PASSporT dest.tn); caller_res.number is the calling party. */
+		mm_stir_verstat_t v = mm_stir_verify(gen, NULL, idh ? idh : "",
+		                                     callee_res.number,
+		                                     attest, sizeof(attest), reason, sizeof(reason));
+		const char *vs = (v == MM_STIR_VS_PASSED) ? "passed"
+		               : (v == MM_STIR_VS_NONE)   ? "no-tn-validation"
+		               :                             "failed";
+		switch_channel_set_variable(channel, "mmtel_verstat", vs);
+		/* ponytail: deliberately NOT setting sip_rh_P-Asserted-Identity here — SP1 OIR and SP3 TIR
+		 * already own that header for privacy-restricted calls; clobbering it risks a privacy
+		 * regression. Inject verstat into the terminating P-Asserted-Identity in a follow-up SP
+		 * coordinated with OIR/TIR. */
+		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+			"MM_STIR verify verstat=%s reason=%s attest=%s\n",
+			vs, zstr(reason) ? "-" : reason, zstr(attest) ? "-" : attest);
+	}
+
 	{
 		int anonymous = mm_services_caller_anonymous(channel);
 		const char *peer_e164 = term ? caller_res.number : callee_res.number;
