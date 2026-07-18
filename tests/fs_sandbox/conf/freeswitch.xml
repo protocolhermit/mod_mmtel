@@ -216,6 +216,15 @@
           </enum>
         </resolve>
       </identity>
+      <stir mode="local">
+        <param name="cert-cache-ttl" value="3600"/>
+        <as enabled="true" attest="A" signing-key="/tmp/mm_fs/stir/leaf.key"
+            x5u="https://cert.test/leaf.pem"/>
+        <vs enabled="true" trust-store="/tmp/mm_fs/stir/ca_dir" iat-freshness="60" on-failure="mark">
+          <cert x5u="https://cert.test/leaf.pem" file="/tmp/mm_fs/stir/leaf.pem"/>
+        </vs>
+        <spam threshold="75" action="voicemail" target="sip:vm@ims.test" announce-id="spam"/>
+      </stir>
     </configuration>
     <configuration name="conference.conf" description="Conference">
       <profiles>

@@ -1,6 +1,7 @@
 #include "mm_config.h"
 #include "mm_redis.h"
 #include "mm_analysis.h"
+#include <openssl/pem.h>
 
 static struct {
 	switch_mutex_t *mutex;
@@ -18,6 +19,7 @@ static void gen_destroy(mm_cfg_gen_t *gen)
 {
 	switch_memory_pool_t *pool = gen->pool;
 	if (gen->analysis) mm_analysis_destroy(gen->analysis);
+	mm_stir_cfg_free(&gen->stir);
 	switch_core_destroy_memory_pool(&pool);
 }
 
@@ -221,6 +223,99 @@ static switch_status_t parse_identity(switch_xml_t cfg, mm_identity_t *id, char 
 	return SWITCH_STATUS_SUCCESS;
 }
 
+static void load_trust_dir(mm_stir_cfg_t *s, const char *dir, switch_memory_pool_t *pool)
+{
+	switch_dir_t *d; char de[512]; const char *fn;
+	/* ponytail: APR dir open requires a valid pool; NULL crashes inside apr_dir_open */
+	if (zstr(dir) || switch_dir_open(&d, dir, pool) != SWITCH_STATUS_SUCCESS) return;
+	s->vs_store = X509_STORE_new();
+	while ((fn = switch_dir_next_file(d, de, sizeof(de)))) {
+		char path[1024]; FILE *f; X509 *ca;
+		if (fn[0] == '.') continue;
+		switch_snprintf(path, sizeof(path), "%s%s%s", dir, SWITCH_PATH_SEPARATOR, fn);
+		if (!(f = fopen(path, "r"))) continue;
+		ca = PEM_read_X509(f, NULL, NULL, NULL); fclose(f);
+		if (ca) { X509_STORE_add_cert(s->vs_store, ca); X509_free(ca); }
+	}
+	switch_dir_close(d);
+}
+
+static EVP_PKEY *load_ec_key(const char *path)
+{
+	FILE *f; EVP_PKEY *k = NULL;
+	if (zstr(path) || !(f = fopen(path, "r"))) return NULL;
+	k = PEM_read_PrivateKey(f, NULL, NULL, NULL); fclose(f);
+	return k;   /* caller warns if NULL */
+}
+
+static X509 *load_cert_file(const char *path)
+{
+	FILE *f; X509 *c = NULL;
+	if (zstr(path) || !(f = fopen(path, "r"))) return NULL;
+	c = PEM_read_X509(f, NULL, NULL, NULL); fclose(f);
+	return c;
+}
+
+static void parse_stir(switch_xml_t cfg, mm_stir_cfg_t *s, switch_memory_pool_t *pool)
+{
+	switch_xml_t st, as, vs, sp, c, p;
+	memset(s, 0, sizeof(*s));
+	switch_set_string(s->mode, "local");
+	s->cert_cache_ttl = 3600;
+	s->vs_iat_freshness = 60;
+	switch_set_string(s->as_attest, "A");
+	if (!(st = switch_xml_child(cfg, "stir"))) return;
+	s->configured = 1;
+	if (*switch_xml_attr_soft(st, "mode")) switch_set_string(s->mode, switch_xml_attr_soft(st, "mode"));
+	for (p = switch_xml_child(st, "param"); p; p = p->next) {
+		if (!strcasecmp(switch_xml_attr_soft(p, "name"), "cert-cache-ttl"))
+			s->cert_cache_ttl = atoi(switch_xml_attr_soft(p, "value"));
+	}
+	if ((as = switch_xml_child(st, "as"))) {
+		s->as_enabled = switch_true(switch_xml_attr_soft(as, "enabled"));
+		if (*switch_xml_attr_soft(as, "attest")) switch_set_string(s->as_attest, switch_xml_attr_soft(as, "attest"));
+		switch_set_string(s->as_x5u, switch_xml_attr_soft(as, "x5u"));
+		if (s->as_enabled) {
+			s->as_key = load_ec_key(switch_xml_attr_soft(as, "signing-key"));
+			if (!s->as_key)
+				switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_WARNING,
+					"MM_STIR as signing-key not loadable (%s) — signing disabled\n",
+					switch_xml_attr_soft(as, "signing-key"));
+		}
+	}
+	if ((vs = switch_xml_child(st, "vs"))) {
+		s->vs_enabled = switch_true(switch_xml_attr_soft(vs, "enabled"));
+		if (*switch_xml_attr_soft(vs, "iat-freshness")) s->vs_iat_freshness = atoi(switch_xml_attr_soft(vs, "iat-freshness"));
+		load_trust_dir(s, switch_xml_attr_soft(vs, "trust-store"), pool);
+		for (c = switch_xml_child(vs, "cert"); c && s->vs_cert_count < MM_STIR_CERT_MAX; c = c->next) {
+			X509 *cert = load_cert_file(switch_xml_attr_soft(c, "file"));
+			if (cert) {
+				switch_set_string(s->vs_certs[s->vs_cert_count].x5u, switch_xml_attr_soft(c, "x5u"));
+				s->vs_certs[s->vs_cert_count].cert = cert;
+				s->vs_cert_count++;
+			}
+		}
+	}
+	if ((sp = switch_xml_child(st, "spam"))) {
+		s->spam_configured = 1;
+		s->spam_threshold = atoi(switch_xml_attr_soft(sp, "threshold"));
+		switch_set_string(s->spam_action, *switch_xml_attr_soft(sp, "action") ? switch_xml_attr_soft(sp, "action") : "voicemail");
+		switch_set_string(s->spam_target, switch_xml_attr_soft(sp, "target"));
+		switch_set_string(s->spam_announce_id, switch_xml_attr_soft(sp, "announce-id"));
+	}
+}
+
+void mm_stir_cfg_free(mm_stir_cfg_t *s)   /* called from gen_destroy */
+{
+	int i;
+	if (!s) return;
+	if (s->as_key) { EVP_PKEY_free(s->as_key); s->as_key = NULL; }
+	if (s->vs_store) { X509_STORE_free(s->vs_store); s->vs_store = NULL; }
+	for (i = 0; i < s->vs_cert_count; i++)
+		if (s->vs_certs[i].cert) { X509_free(s->vs_certs[i].cert); s->vs_certs[i].cert = NULL; }
+	s->vs_cert_count = 0;
+}
+
 static void parse_emergency(switch_xml_t cfg, mm_emerg_cfg_t *e)
 {
 	switch_xml_t em, pr, n, ns;
@@ -297,6 +392,7 @@ switch_status_t mm_config_load_and_swap(int startup, char *errbuf, size_t errlen
 	if (build_analysis(cfg, gen, errbuf, errlen) != SWITCH_STATUS_SUCCESS) goto fail;
 	if (parse_identity(cfg, &gen->identity, errbuf, errlen) != SWITCH_STATUS_SUCCESS) goto fail;
 	parse_emergency(cfg, &gen->emerg);
+	parse_stir(cfg, &gen->stir, gen->pool);
 
 	/* atomic cutover: single pointer store under the mutex */
 	switch_mutex_lock(C.mutex);
@@ -318,6 +414,7 @@ switch_status_t mm_config_load_and_swap(int startup, char *errbuf, size_t errlen
 
 fail:
 	if (gen && gen->analysis) mm_analysis_destroy(gen->analysis);
+	if (gen) mm_stir_cfg_free(&gen->stir);
 	switch_core_destroy_memory_pool(&pool);
 	switch_safe_free(ser);
 	if (xml) switch_xml_free(xml); else switch_xml_free(cfg);

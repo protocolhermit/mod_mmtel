@@ -5,6 +5,7 @@ FS_CLI=/usr/local/freeswitch/bin/fs_cli
 LOG=/tmp/mm_fs/log/freeswitch.log
 PEER_LOG=/tmp/mm_fs/peer.log
 DIR="$(cd "$(dirname "$0")" && pwd)"
+STIR_DIR="${STIR_DIR:-/tmp/mm_fs/stir}"
 VENV="$DIR/../../mod_diameter/tests/peer/venv"
 REDIS_PORT=6390
 PASS=0; FAIL=0; PEER_PID=""; REDIS_PID=""
@@ -406,10 +407,66 @@ scenario_identity_enum_route() {
 	stop_fs; stop_peer; stop_redis
 }
 
+scenario_stir_sign() {
+	gen_stir_fixtures "$STIR_DIR"
+	start_redis; start_fs
+	# sign prints an Identity header: three base64url segments + params
+	expect_api "mmtel stir sign +911140445007 +911140445001" "ppt=shaken" "sign emits a SHAKEN Identity header"
+	expect_api "mmtel stir sign +911140445007 +911140445001" "alg=ES256" "sign header carries alg=ES256"
+	stop_fs; stop_redis
+}
+
 scenario_emerg_config() {
 	start_redis; start_fs
 	expect_api "mmtel status" "emergency: numbers=3 urn=urn:service:sos charge=off marker=sip_h_P-Emergency mps=wps,ets,q735" \
 		"emergency + priority blocks parsed, status reports them"
+	stop_fs; stop_redis
+}
+
+gen_stir_fixtures() { # dir
+	local d="$1"; mkdir -p "$d"
+	# P-256 CA (trust anchor)
+	openssl ecparam -name prime256v1 -genkey -noout -out "$d/ca.key" 2>/dev/null
+	openssl req -x509 -new -key "$d/ca.key" -sha256 -days 3650 -subj "/CN=mmtel-test-ca" -out "$d/ca.pem" 2>/dev/null
+	# P-256 leaf (AS signing key) signed by the CA
+	openssl ecparam -name prime256v1 -genkey -noout -out "$d/leaf.key" 2>/dev/null
+	openssl req -new -key "$d/leaf.key" -subj "/CN=mmtel-test-leaf" -out "$d/leaf.csr" 2>/dev/null
+	openssl x509 -req -in "$d/leaf.csr" -CA "$d/ca.pem" -CAkey "$d/ca.key" -CAcreateserial \
+		-sha256 -days 3650 -out "$d/leaf.pem" 2>/dev/null
+	# an UNTRUSTED CA + leaf for the negative test (Task 5)
+	openssl ecparam -name prime256v1 -genkey -noout -out "$d/rogue.key" 2>/dev/null
+	openssl req -x509 -new -key "$d/rogue.key" -sha256 -days 3650 -subj "/CN=rogue-ca" -out "$d/rogue.pem" 2>/dev/null
+	mkdir -p "$d/ca_dir"; cp "$d/ca.pem" "$d/ca_dir/"
+}
+
+scenario_stir_config() {
+	gen_stir_fixtures "$STIR_DIR"
+	start_redis; start_fs
+	expect_api "mmtel status" "stir: mode=local as=on/A vs=on" "status reports the parsed <stir> block"
+	stop_fs; stop_redis
+}
+
+fs_api() { "$FS_CLI" -x "$1"; }
+
+scenario_stir_verify() {
+	gen_stir_fixtures "$STIR_DIR"
+	start_redis; start_fs
+	# Round-trip: sign, capture the header, verify it -> passed.
+	local IDH; IDH=$(fs_api "mmtel stir sign +911140445007 +911140445001" | tr -d '\r\n')
+	expect_api "mmtel stir verify $IDH +911140445001" "verstat=passed" "round-trip sign->verify passes"
+	# No Identity -> no-tn-validation
+	expect_api "mmtel stir verify - +911140445001" "verstat=no-tn-validation" "empty identity -> no validation"
+	# Corrupt the JWS signature segment (3rd base64url part), keep params intact,
+	# so rejection comes from EVP_DigestVerify (reason=bad-sig) not the ppt check.
+	local JWS="${IDH%%;*}"          # hdr.claims.sig
+	local PARAMS=";${IDH#*;}"       # ;info=<...>;alg=ES256;ppt=shaken
+	local SIG="${JWS##*.}"          # signature segment
+	local HC="${JWS%.*}"            # hdr.claims
+	local F="A"; [ "${SIG:0:1}" = "A" ] && F="B"   # flip first sig char to a different base64url char
+	local BAD="${HC}.${F}${SIG:1}${PARAMS}"
+	expect_api "mmtel stir verify $BAD +911140445001" "reason=bad-sig" "corrupted JWS signature fails EVP_DigestVerify"
+	# Dest mismatch -> reason=tn-mismatch
+	expect_api "mmtel stir verify $IDH +911140449999" "reason=tn-mismatch" "dest TN mismatch fails"
 	stop_fs; stop_redis
 }
 
@@ -912,7 +969,59 @@ scenario_cfnrc() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc"
+scenario_stir_as() {
+	gen_stir_fixtures "$STIR_DIR"
+	start_redis; start_peer normal; start_fs
+	run_uac "+911140445001" "+911140445007" 2000 orig
+	sleep 1
+	expect_log "MM_STIR sign attest=A" "orig call signs a PASSporT"
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_stir_vs() {
+	gen_stir_fixtures "$STIR_DIR"
+	start_redis; start_peer normal; start_fs
+	# term call with no inbound Identity -> verstat=no-tn-validation (wiring proof)
+	run_uac "+911140445001" "+911140445007" 2000 term
+	sleep 1
+	expect_log "MM_STIR verify verstat=no-tn-validation" "term path invokes STI-VS, stamps no-tn-validation when no Identity present"
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_stir_spam() {
+	gen_stir_fixtures "$STIR_DIR"
+	start_redis; start_peer normal; start_fs
+	# high spam score on the CALLER (+911140445007, 90 >= threshold 75) -> rerouted to voicemail.
+	# run_uac args are: dest(callee) caller ... ; the gate keys on the caller's e164, not the callee.
+	rcli SET "mmtel:spam:+911140445007" 90
+	run_uac "+911140445001" "+911140445007" 2000 term
+	sleep 1
+	expect_log "MM_STIR spam score=90 action=voicemail" "high-score caller is rerouted to voicemail"
+	# a different caller under threshold (+911140445008, 50 < 75) -> rings normally, NO spam marker
+	rcli SET "mmtel:spam:+911140445008" 50
+	run_uac "+911140445001" "+911140445008" 2000 term
+	sleep 1
+	if grep -qE "MM_STIR spam score=50" "$LOG"; then
+		FAIL=$((FAIL+1)); echo "FAIL: under-threshold call emitted spam marker (should not reroute)"
+	else PASS=$((PASS+1)); echo "PASS: under-threshold call is not rerouted"; fi
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_stir_spam_emerg() {
+	gen_stir_fixtures "$STIR_DIR"
+	start_redis; start_peer normal; start_fs
+	# high spam score on the caller (+911140445007), but the call is EMERGENCY (callee=112,
+	# a config <number>) -> mmtel_emergency set -> spam gate skipped, NOT rerouted.
+	rcli SET "mmtel:spam:+911140445007" 90
+	run_uac "112" "+911140445007" 2000 term
+	sleep 1
+	if grep -qE "MM_STIR spam" "$LOG"; then
+		FAIL=$((FAIL+1)); echo "FAIL: emergency call emitted spam marker (should be exempt)"
+	else PASS=$((PASS+1)); echo "PASS: emergency call is exempt from spam reroute"; fi
+	stop_fs; stop_peer; stop_redis
+}
+
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc stir_config stir_sign stir_verify stir_as stir_vs stir_spam stir_spam_emerg"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

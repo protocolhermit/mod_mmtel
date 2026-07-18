@@ -1,6 +1,35 @@
 #ifndef MM_CONFIG_H
 #define MM_CONFIG_H
 #include <switch.h>
+#include <openssl/evp.h>
+#include <openssl/x509.h>
+
+#define MM_STIR_CERT_MAX 8
+
+typedef struct mm_stir_cfg {
+	int  configured;                 /* <stir> present */
+	char mode[16];                   /* "local" (default) | "external" (seam stub) */
+	int  cert_cache_ttl;             /* Redis SETEX for resolved certs (default 3600) */
+	/* STI-AS */
+	int  as_enabled;
+	char as_attest[4];               /* "A" | "B" | "C" */
+	char as_x5u[256];                /* cert URL placed in the Identity header */
+	EVP_PKEY *as_key;                /* loaded EC P-256 private key, or NULL */
+	/* STI-VS */
+	int  vs_enabled;
+	int  vs_iat_freshness;           /* max PASSporT age, seconds (default 60) */
+	X509_STORE *vs_store;            /* trusted STI-CA roots, or NULL */
+	struct { char x5u[256]; X509 *cert; } vs_certs[MM_STIR_CERT_MAX]; /* operator-pinned by URL */
+	int  vs_cert_count;
+	/* spam analytics */
+	int  spam_configured;
+	int  spam_threshold;             /* 0..100 */
+	char spam_action[16];            /* "voicemail" | "announce" */
+	char spam_target[256];           /* voicemail URI (action=voicemail) */
+	char spam_announce_id[32];       /* SP4 <announce id> (action=announce) */
+} mm_stir_cfg_t;
+
+void mm_stir_cfg_free(mm_stir_cfg_t *s);
 
 struct mm_analysis;
 
@@ -72,6 +101,7 @@ typedef struct mm_cfg_gen {
 	struct mm_analysis *analysis;   /* number-analysis engine; NULL only if config lacks <number-analysis> */
 	mm_identity_t identity;         /* SP6: wildcard IMPU + ENUM/LNP resolve tables */
 	mm_emerg_cfg_t emerg;           /* SP7: emergency-session + MPS handling */
+	mm_stir_cfg_t stir;             /* SP8: STIR/SHAKEN */
 	char source[16];                /* "xml" | "redis" */
 } mm_cfg_gen_t;
 

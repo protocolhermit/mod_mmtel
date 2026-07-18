@@ -155,7 +155,7 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 	for (;;) {
 		switch_core_session_t *peer = NULL;
 		switch_call_cause_t cause = SWITCH_CAUSE_NONE;
-		char dialstr[2048];
+		char dialstr[4096];  /* Task 7: bumped from 2048; Identity header (~500 B) + rp_frag + History-Info */
 		char target[MM_TGT + 16];
 		const char *oir = switch_channel_get_variable(channel, "mmtel_oir");
 		const char *caller_num = switch_channel_get_variable(channel, "mmtel_caller_e164");
@@ -262,9 +262,15 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 				switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
 								  "MM_MPS egress rp=%s\n", rp);
 			}
-			/* format: 9 × %s = 9 args (anchored, caller_num, oir, cw, hi-open, hi-val, hi-close, rp_frag, endpoints) */
+			/* STI-AS: the classifier-signed Identity header (safe: 3 base64url segments + fixed
+			 * params, no dial-string metacharacters). Pre-armed on the originate like OIR privacy. */
+			const char *idh = switch_channel_get_variable(channel, "mmtel_identity");
+			char id_frag[2100] = "";
+			if (!zstr(idh))
+				switch_snprintf(id_frag, sizeof(id_frag), ",sip_h_Identity=%s", idh);
+			/* format: 10 × %s = 10 args (anchored, caller_num, oir, cw, hi-open, hi-val, hi-close, rp_frag, id_frag, endpoints) */
 			switch_snprintf(dialstr, sizeof(dialstr),
-				"{%signore_early_media=false,origination_caller_id_number=%s%s%s%s%s%s%s}%s",
+				"{%signore_early_media=false,origination_caller_id_number=%s%s%s%s%s%s%s%s}%s",
 				anchored ? "proxy_media=false," : "",
 				zstr(caller_num) ? "anonymous" : caller_num,
 				!zstr(oir) ? ",origination_caller_id_name=Anonymous,sip_h_Privacy=id" : "",
@@ -273,6 +279,7 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 				history[0] ? history : "",
 				history[0] ? "'" : "",
 				rp_frag,
+				id_frag,
 				endpoints);
 		}
 		{

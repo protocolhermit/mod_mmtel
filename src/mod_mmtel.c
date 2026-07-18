@@ -12,6 +12,7 @@
 #include "mm_resolve.h"
 #include "mm_reg.h"
 #include "mm_emerg.h"
+#include "mm_stir.h"
 
 SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load);
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown);
@@ -136,6 +137,63 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 			switch_channel_set_variable(channel, "mmtel_enum_target", rr.routed_uri);
 	}
 
+	/* STI-VS: verify inbound Identity on terminating calls, stamp a non-blocking verstat (SP8).
+	 * Delivery of verstat into the terminating UE's P-Asserted-Identity (coordinated with SP1 OIR
+	 * and SP3 TIR privacy handling) is a deliberate follow-up deferred from SP8 — see below. */
+	if (term && gen->stir.vs_enabled) {
+		const char *idh = switch_channel_get_variable(channel, "sip_Identity");
+		char attest[8] = "", reason[24] = "";
+		if (zstr(idh)) idh = switch_channel_get_variable(channel, "sip_h_Identity");
+		/* dest_tn is the called party (PASSporT dest.tn); caller_res.number is the calling party. */
+		mm_stir_verstat_t v = mm_stir_verify(gen, NULL, idh ? idh : "",
+		                                     callee_res.number,
+		                                     attest, sizeof(attest), reason, sizeof(reason));
+		const char *vs = (v == MM_STIR_VS_PASSED) ? "passed"
+		               : (v == MM_STIR_VS_NONE)   ? "no-tn-validation"
+		               :                             "failed";
+		switch_channel_set_variable(channel, "mmtel_verstat", vs);
+		/* ponytail: deliberately NOT setting sip_rh_P-Asserted-Identity here — SP1 OIR and SP3 TIR
+		 * already own that header for privacy-restricted calls; clobbering it risks a privacy
+		 * regression. Inject verstat into the terminating P-Asserted-Identity in a follow-up SP
+		 * coordinated with OIR/TIR. */
+		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+			"MM_STIR verify verstat=%s reason=%s attest=%s\n",
+			vs, zstr(reason) ? "-" : reason, zstr(attest) ? "-" : attest);
+	}
+
+	/* Spam-analytics reroute (SP8 Task 6): skip for emergency/MPS — never divert a priority call. */
+	if (term && gen->stir.spam_configured &&
+	    zstr(switch_channel_get_variable(channel, "mmtel_emergency")) &&
+	    zstr(switch_channel_get_variable(channel, "mmtel_mps"))) {
+		int score = 0;
+		if (mm_stir_spam_check(gen, NULL, caller_res.number, &score)) {
+			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+				"MM_STIR spam score=%d action=%s\n", score, gen->stir.spam_action);
+			if (!strcasecmp(gen->stir.spam_action, "announce")) {
+				mm_media_announce(session, gen, gen->stir.spam_announce_id);
+				switch_core_session_execute_application(session, "respond", "480 Temporarily Unavailable");
+				switch_channel_hangup(channel, SWITCH_CAUSE_CALL_REJECTED);
+			} else if (!zstr(gen->stir.spam_target)) {
+				/* Validate operator-configured URI (mirrors uri_safe in mm_resolve.c). */
+				const char *t = gen->stir.spam_target;
+				int safe = (!strncasecmp(t, "sip:", 4) || !strncasecmp(t, "sips:", 5) || !strncasecmp(t, "tel:", 4))
+				           && t[strcspn(t, ",|{}[]<>\\'\" \t\r\n")] == '\0';
+				if (safe) {
+					switch_channel_set_variable(channel, "mmtel_enum_target", t);
+					mm_services_route(session, gen, &profile, &callee_res, term);
+				} else {
+					switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_WARNING,
+						"MM_STIR spam target unsafe, rejecting: %s\n", t);
+					switch_channel_hangup(channel, SWITCH_CAUSE_CALL_REJECTED);
+				}
+			} else {
+				switch_channel_hangup(channel, SWITCH_CAUSE_CALL_REJECTED);
+			}
+			mm_config_release(gen);
+			return;
+		}
+	}
+
 	{
 		int anonymous = mm_services_caller_anonymous(channel);
 		const char *peer_e164 = term ? caller_res.number : callee_res.number;
@@ -209,6 +267,19 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 		return;
 	}
 
+	/* STI-AS: sign originating calls (SP8). Skipped for emergency to avoid delaying the session;
+	 * pre-arm the Identity header for the egress originate (like OIR privacy). */
+	if (!term && gen->stir.as_enabled) {
+		char idh[2048] = "";
+		const char *e164_orig = switch_channel_get_variable(channel, "mmtel_caller_e164");
+		const char *e164_dest = switch_channel_get_variable(channel, "mmtel_callee_e164");
+		if (mm_stir_sign(gen, e164_orig, e164_dest, idh, sizeof(idh)) == SWITCH_STATUS_SUCCESS) {
+			switch_channel_set_variable(channel, "mmtel_identity", idh);
+			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+				"MM_STIR sign attest=%s orig=%s dest=%s\n", gen->stir.as_attest, e164_orig, e164_dest);
+		}
+	}
+
 	mm_services_route(session, gen, &profile, &callee_res, term);
 	mm_config_release(gen);
 }
@@ -219,7 +290,7 @@ SWITCH_STANDARD_API(mmtel_api_function)
 	int argc;
 
 	if (zstr(cmd)) {
-		stream->write_function(stream, "-ERR usage: mmtel status|anchors|reload|flush_cache|analyze|mwi|register|unregister|reg|emerg\n");
+		stream->write_function(stream, "-ERR usage: mmtel status|anchors|reload|flush_cache|analyze|mwi|register|unregister|reg|emerg|stir\n");
 		return SWITCH_STATUS_SUCCESS;
 	}
 	mydata = strdup(cmd);
@@ -254,6 +325,20 @@ SWITCH_STANDARD_API(mmtel_api_function)
 						zstr(e->marker_var) ? "-" : e->marker_var,
 						e->mps_ns_count ? nslist : "-", eh, mh);
 				}
+			}
+			{
+				mm_stir_cfg_t *s = &gen->stir;
+				uint32_t sg = 0, pa = 0, fa = 0, sm = 0;
+				mm_stir_counts(&sg, &pa, &fa, &sm);
+				if (s->configured)
+					stream->write_function(stream,
+						"stir: mode=%s as=%s/%s vs=%s certs=%d spam=%s/%d hits=sign/%u pass/%u fail/%u spam/%u\n",
+						s->mode, s->as_enabled ? "on" : "off", s->as_attest,
+						s->vs_enabled ? "on" : "off", s->vs_cert_count,
+						s->spam_configured ? s->spam_action : "-", s->spam_threshold,
+						sg, pa, fa, sm);
+				else
+					stream->write_function(stream, "stir: not-configured\n");
 			}
 			mm_config_release(gen);
 		} else {
@@ -399,6 +484,28 @@ SWITCH_STANDARD_API(mmtel_api_function)
 			}
 			mm_config_release(gen);
 		}
+	} else if (!strcasecmp(argv[0], "stir") && argc >= 2) {
+		mm_cfg_gen_t *gen = mm_config_acquire();
+		if (!gen) { stream->write_function(stream, "-ERR no config\n"); }
+		else if (!strcasecmp(argv[1], "sign") && argc >= 4) {
+			char idh[2048] = "";
+			if (mm_stir_sign(gen, argv[2], argv[3], idh, sizeof(idh)) == SWITCH_STATUS_SUCCESS)
+				stream->write_function(stream, "%s\n", idh);
+			else
+				stream->write_function(stream, "-ERR sign failed (as disabled or key not loaded)\n");
+			mm_config_release(gen);
+		} else if (!strcasecmp(argv[1], "verify") && argc >= 3) {
+			char attest[8] = "", reason[24] = "";
+			const char *dest = argc >= 4 ? argv[3] : "";
+			mm_stir_verstat_t v = mm_stir_verify(gen, NULL, argv[2], dest,
+			                                     attest, sizeof(attest), reason, sizeof(reason));
+			const char *vs = v == MM_STIR_VS_PASSED ? "passed" : v == MM_STIR_VS_NONE ? "no-tn-validation" : "failed";
+			stream->write_function(stream, "verstat=%s reason=%s attest=%s\n", vs, reason, zstr(attest) ? "-" : attest);
+			mm_config_release(gen);
+		} else {
+			stream->write_function(stream, "-ERR usage: mmtel stir sign <orig> <dest> | verify <identity> [dest]\n");
+			mm_config_release(gen);
+		}
 	} else {
 		stream->write_function(stream, "-ERR unknown subcommand\n");
 	}
@@ -458,7 +565,7 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load)
 				   "Run the MMTel service pipeline on an ISC leg",
 				   mmtel_inbound_function, "direction=orig|term", SAF_SUPPORT_NOMEDIA);
 	SWITCH_ADD_API(api_interface, "mmtel", "MMTel AS API", mmtel_api_function,
-				   "status|anchors|reload|flush_cache [impu]|analyze <number> [calling|called] [call-source=<cs>] [pani=<hdr>]|mwi <impu> messages-waiting=yes|no [voice-new=N voice-old=N account=<uri>]|register <impu> contact=<uri> [expires=N gruu=<uri> q=.. call-id=.. associated=impu,impu]|unregister <impu> [contact=<uri>]|reg <impu>");
+				   "status|anchors|reload|flush_cache [impu]|analyze <number> [calling|called] [call-source=<cs>] [pani=<hdr>]|mwi <impu> messages-waiting=yes|no [voice-new=N voice-old=N account=<uri>]|register <impu> contact=<uri> [expires=N gruu=<uri> q=.. call-id=.. associated=impu,impu]|unregister <impu> [contact=<uri>]|reg <impu>|stir");
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_charging_on_hangup, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_anchor_on_hangup, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_reg_on_hangup, NULL);
