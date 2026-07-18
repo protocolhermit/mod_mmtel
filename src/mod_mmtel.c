@@ -210,6 +210,19 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 		return;
 	}
 
+	/* STI-AS: sign originating calls (SP8). Skipped for emergency to avoid delaying the session;
+	 * pre-arm the Identity header for the egress originate (like OIR privacy). */
+	if (!term && gen->stir.as_enabled) {
+		char idh[2048] = "";
+		const char *e164_orig = switch_channel_get_variable(channel, "mmtel_caller_e164");
+		const char *e164_dest = switch_channel_get_variable(channel, "mmtel_callee_e164");
+		if (mm_stir_sign(gen, e164_orig, e164_dest, idh, sizeof(idh)) == SWITCH_STATUS_SUCCESS) {
+			switch_channel_set_variable(channel, "mmtel_identity", idh);
+			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+				"MM_STIR sign attest=%s orig=%s dest=%s\n", gen->stir.as_attest, e164_orig, e164_dest);
+		}
+	}
+
 	mm_services_route(session, gen, &profile, &callee_res, term);
 	mm_config_release(gen);
 }
