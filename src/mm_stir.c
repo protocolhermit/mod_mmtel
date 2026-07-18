@@ -33,18 +33,6 @@ static int b64url_encode(const unsigned char *in, size_t inlen, char *out, size_
 	return (int)n;
 }
 
-/* base64url-decode into out; returns byte length or -1. Translates -_ back to +/ and re-pads. */
-static int b64url_decode(const char *in, unsigned char *out, size_t outlen)
-{
-	char tmp[4096]; size_t n = strlen(in), i, pad;
-	if (n + 4 >= sizeof(tmp)) return -1;
-	for (i = 0; i < n; i++) { char c = in[i]; tmp[i] = (c == '-') ? '+' : (c == '_') ? '/' : c; }
-	pad = (4 - (n % 4)) % 4;
-	for (i = 0; i < pad; i++) tmp[n + i] = '=';
-	tmp[n + pad] = '\0';
-	return switch_b64_decode(tmp, (char *)out, outlen);   /* returns decoded length */
-}
-
 /* Convert a DER ECDSA signature to fixed 64-byte JOSE R||S. Returns 0 on success. */
 static int ecdsa_der_to_jose(const unsigned char *der, size_t derlen, unsigned char jose[64])
 {
@@ -61,27 +49,13 @@ static int ecdsa_der_to_jose(const unsigned char *der, size_t derlen, unsigned c
 	return 0;
 }
 
-/* Convert 64-byte JOSE R||S to a DER ECDSA signature. Caller OPENSSL_free()s *der. Returns len or -1. */
-static int ecdsa_jose_to_der(const unsigned char jose[64], unsigned char **der)
-{
-	ECDSA_SIG *sig = ECDSA_SIG_new();
-	BIGNUM *r = BN_bin2bn(jose, 32, NULL), *s = BN_bin2bn(jose + 32, 32, NULL);
-	int len;
-	if (!sig || !r || !s) { if (sig) ECDSA_SIG_free(sig); if (r) BN_free(r); if (s) BN_free(s); return -1; }
-	ECDSA_SIG_set0(sig, r, s);   /* takes ownership of r,s */
-	*der = NULL;
-	len = i2d_ECDSA_SIG(sig, der);
-	ECDSA_SIG_free(sig);
-	return len;
-}
-
 switch_status_t mm_stir_sign(mm_cfg_gen_t *gen, const char *orig_tn, const char *dest_tn,
                              char *out, size_t outlen)
 {
 	mm_stir_cfg_t *st = &gen->stir;
 	char od[64], dd[64], hdr[512], claims[768], input[2048];
 	char b64h[768], b64c[1024], b64s[128], uuid[SWITCH_UUID_FORMATTED_LENGTH + 1];
-	unsigned char digest[SHA256_DIGEST_LENGTH], *der = NULL, jose[64];
+	unsigned char *der = NULL, jose[64];
 	EVP_MD_CTX *md = NULL; size_t derlen = 0; int rc = SWITCH_STATUS_FALSE;
 	switch_uuid_t uu;
 
@@ -100,7 +74,6 @@ switch_status_t mm_stir_sign(mm_cfg_gen_t *gen, const char *orig_tn, const char 
 	if (b64url_encode((unsigned char *)claims, strlen(claims), b64c, sizeof(b64c)) < 0) return SWITCH_STATUS_FALSE;
 	switch_snprintf(input, sizeof(input), "%s.%s", b64h, b64c);
 
-	SHA256((unsigned char *)input, strlen(input), digest);
 	if (!(md = EVP_MD_CTX_new())) return SWITCH_STATUS_FALSE;
 	if (EVP_DigestSignInit(md, NULL, EVP_sha256(), NULL, st->as_key) == 1 &&
 	    EVP_DigestSign(md, NULL, &derlen, (unsigned char *)input, strlen(input)) == 1 &&
