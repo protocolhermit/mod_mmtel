@@ -406,6 +406,72 @@ scenario_identity_enum_route() {
 	stop_fs; stop_peer; stop_redis
 }
 
+scenario_emerg_config() {
+	start_redis; start_fs
+	expect_api "mmtel status" "emergency: numbers=3 urn=urn:service:sos charge=off marker=sip_h_P-Emergency mps=wps,ets,q735" \
+		"emergency + priority blocks parsed, status reports them"
+	stop_fs; stop_redis
+}
+
+scenario_emerg_classify() {
+	start_redis; start_fs
+	expect_api "mmtel emerg urn:service:sos" "class=emergency subtype=sos" "service URN classifies emergency"
+	expect_api "mmtel emerg urn:service:sos.ecall" "class=emergency subtype=sos.ecall" "eCall URN classifies emergency"
+	expect_api "mmtel emerg sip:112@ims.test" "class=emergency subtype=sos" "config emergency number classifies emergency"
+	expect_api "mmtel emerg sip:+911140445007@ims.test rp=wps.4" "class=mps ns=wps priority=4" "whitelisted Resource-Priority classifies MPS"
+	expect_api "mmtel emerg sip:+911140445007@ims.test rp=foobar.4" "class=none" "non-whitelisted namespace is ignored"
+	expect_api "mmtel emerg urn:service:sos rp=wps.4" "class=emergency" "emergency wins over MPS when both present"
+	expect_api "mmtel emerg sip:+911140445007@ims.test" "class=none" "ordinary call classifies none"
+	stop_fs; stop_redis
+}
+
+scenario_emerg_bypass() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# Control: barred international, no emergency/MPS -> 603, emerg=- mps=-
+	call 9104 2
+	expect_log "MM_PIPE dir=orig .*callee=\+16502530000/international .*outbar=1 verdict=603 .*emerg=- mps=-" "control: barred international still 603, no emergency/mps"
+	# Emergency via upstream E-CSCF marker bypasses outgoing barring
+	call 9120 2
+	expect_log "MM_EMERG subtype=sos" "upstream marker classifies emergency"
+	expect_log "MM_PIPE dir=orig .*outbar=1 verdict=allow .*emerg=sos" "emergency bypasses outgoing barring"
+	# Anonymous emergency (term): ACR bypassed, no 433
+	call 9121 2
+	expect_log "MM_PIPE dir=term .*verdict=allow anon=1 .*emerg=sos" "anonymous emergency caller allowed (ACR bypassed)"
+	# MPS whitelisted namespace bypasses outgoing barring, and is NOT emergency
+	call 9122 2
+	expect_log "MM_PIPE dir=orig .*outbar=1 verdict=allow .*emerg=- mps=wps.4" "MPS whitelisted namespace bypasses barring"
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_emerg_nocharge() {
+	gen_dnfile; start_redis; start_peer normal; start_fs
+	# Emergency (upstream marker) real call routes but is un-charged
+	call 9130 3
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2
+	expect_log "MM_EMERG subtype=sos" "emergency classified on a real routed call"
+	expect_log "MM_CHARGING skipped: emergency un-charged" "no-charge guard fired (call reached mm_charging_start)"
+	expect_peer_count "Ro CCR" 0 "emergency call sends no CCR (un-charged)"
+	: > "$PEER_LOG"
+	# MPS real call is billable -> CCR-I + CCR-T
+	call 9131 3
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2
+	expect_log "MM_MPS ns=wps priority=4" "MPS classified on a real routed call"
+	expect_peer "Ro CCR type=1" "MPS call sends CCR-I (billable)"
+	expect_peer "Ro CCR type=3" "MPS call sends CCR-T (billable)"
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_emerg_egress() {
+	gen_dnfile; start_redis; start_peer normal; start_fs
+	call 9131 3
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2
+	expect_log "MM_MPS ns=wps priority=4" "MPS marked on a real routed call"
+	expect_log "MM_MPS egress rp=wps.4" "Resource-Priority carried onto the egress originate"
+	expect_api "mmtel status" "emergency:.*hits=e/[0-9]+ mps/[1-9]" "status counts an MPS session"
+	stop_fs; stop_peer; stop_redis
+}
+
 scenario_identity_seam() {
 	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
 	gen_dnfile
@@ -829,7 +895,7 @@ scenario_cfnrc() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc"
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

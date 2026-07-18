@@ -11,6 +11,7 @@
 #include "mm_media.h"
 #include "mm_resolve.h"
 #include "mm_reg.h"
+#include "mm_emerg.h"
 
 SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load);
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown);
@@ -93,6 +94,9 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 		mm_profile_canonicalize_impu(tmp, impu, sizeof(impu));
 	}
 
+	mm_emerg_result_t emerg;
+	mm_emerg_classify(session, gen, callee_raw, &emerg);
+
 	if (mm_profile_get(session, gen, impu, &profile) != SWITCH_STATUS_SUCCESS) {
 		mm_config_release(gen);
 		switch_channel_hangup(channel, SWITCH_CAUSE_NORMAL_TEMPORARY_FAILURE);
@@ -136,12 +140,14 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 		int anonymous = mm_services_caller_anonymous(channel);
 		const char *peer_e164 = term ? caller_res.number : callee_res.number;
 		const char *peer_cat = term ? caller_res.category : callee_res.category;
-		mm_svc_verdict_t verdict =
+		int bypass = (emerg.cls == MM_EMERG_EMERGENCY) ||
+		             (emerg.cls == MM_EMERG_MPS && gen->emerg.mps_bypass_barring);
+		mm_svc_verdict_t verdict = bypass ? MM_SVC_ALLOW :
 			mm_services_check_barring(&profile, term, peer_e164, peer_cat, anonymous);
 		mm_services_apply_oir(channel, &profile);
 
 		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
-			"MM_PIPE dir=%s impu=%s found=%d cs=%s loc=%s set=%s caller=%s/%s callee=%s/%s cfu=%d:%s cfb=%d cfnr=%d oir=%d inbar=%d outbar=%d verdict=%s anon=%d cw=%d aoc=%d srvcc=%d tir=%d tip=%d ect=%d\n",
+			"MM_PIPE dir=%s impu=%s found=%d cs=%s loc=%s set=%s caller=%s/%s callee=%s/%s cfu=%d:%s cfb=%d cfnr=%d oir=%d inbar=%d outbar=%d verdict=%s anon=%d cw=%d aoc=%d srvcc=%d tir=%d tip=%d ect=%d emerg=%s mps=%s\n",
 			term ? "term" : "orig", impu, profile.found, profile.call_source,
 			callee_res.location, callee_res.dn_set,
 			caller_res.number, caller_res.category, callee_res.number, callee_res.category,
@@ -149,7 +155,11 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 			profile.oir_active, profile.in_bar_active, profile.out_bar_active,
 			verdict == MM_SVC_ALLOW ? "allow" : (verdict == MM_SVC_REJECT_433 ? "433" : "603"),
 			anonymous, profile.cw_active, profile.aoc_active,
-			profile.srvcc_eligible, profile.tir_active, profile.tip_subscribed, profile.ect_allowed);
+			profile.srvcc_eligible, profile.tir_active, profile.tip_subscribed, profile.ect_allowed,
+			zstr(switch_channel_get_variable(channel, "mmtel_emergency")) ? "-" :
+			   switch_channel_get_variable(channel, "mmtel_emergency"),
+			zstr(switch_channel_get_variable(channel, "mmtel_mps")) ? "-" :
+			   switch_channel_get_variable(channel, "mmtel_mps"));
 
 		if (verdict != MM_SVC_ALLOW) {
 			if (!dry_run) {
@@ -210,12 +220,11 @@ SWITCH_STANDARD_API(mmtel_api_function)
 	int argc;
 
 	if (zstr(cmd)) {
-		stream->write_function(stream, "-ERR usage: mmtel status|anchors|reload|flush_cache|analyze|mwi|register|unregister|reg\n");
+		stream->write_function(stream, "-ERR usage: mmtel status|anchors|reload|flush_cache|analyze|mwi|register|unregister|reg|emerg\n");
 		return SWITCH_STATUS_SUCCESS;
 	}
 	mydata = strdup(cmd);
 	argc = switch_separate_string(mydata, ' ', argv, (sizeof(argv) / sizeof(argv[0])));
-	(void)argc;
 
 	if (!strcasecmp(argv[0], "status")) {
 		mm_cfg_gen_t *gen = mm_config_acquire();
@@ -232,6 +241,21 @@ SWITCH_STANDARD_API(mmtel_api_function)
 				mm_media_mode(gen), gen->st.conf_factory_match, gen->st.conf_room_prefix);
 			if (gen->analysis) mm_analysis_status(gen->analysis, stream);
 			mm_resolve_status(gen, stream);
+			{
+				mm_emerg_cfg_t *e = &gen->emerg;
+				char nslist[128] = ""; int i; size_t u = 0;
+				for (i = 0; i < e->mps_ns_count; i++)
+					u += (size_t)switch_snprintf(nslist + u, sizeof(nslist) - u, "%s%s", i ? "," : "", e->mps_ns[i]);
+				{
+					uint32_t eh = 0, mh = 0;
+					mm_emerg_counts(&eh, &mh);
+					stream->write_function(stream,
+						"emergency: numbers=%d urn=%s charge=%s marker=%s mps=%s hits=e/%u mps/%u\n",
+						e->number_count, e->urn_prefix, e->charge ? "on" : "off",
+						zstr(e->marker_var) ? "-" : e->marker_var,
+						e->mps_ns_count ? nslist : "-", eh, mh);
+				}
+			}
 			mm_config_release(gen);
 		} else {
 			stream->write_function(stream, "config: none\n");
@@ -355,6 +379,27 @@ SWITCH_STANDARD_API(mmtel_api_function)
 		       stream->write_function(stream, "+OK unregister %s\n", argv[1]); }
 	} else if (!strcasecmp(argv[0], "reg")) {
 		mm_reg_status(argv[1], stream);
+	} else if (!strcasecmp(argv[0], "emerg")) {
+		mm_cfg_gen_t *gen = mm_config_acquire();
+		if (!gen) { stream->write_function(stream, "-ERR no config\n"); }
+		else {
+			const char *req = argv[1] ? argv[1] : "";
+			const char *rp = NULL; int i;
+			for (i = 2; i < argc; i++)
+				if (!strncasecmp(argv[i], "rp=", 3)) rp = argv[i] + 3;
+			mm_emerg_result_t r;
+			mm_emerg_classify_raw(gen, req, req, rp, NULL, &r);
+			if (r.cls == MM_EMERG_EMERGENCY) {
+				stream->write_function(stream, "class=emergency subtype=%s ns=- priority=%d\n",
+					zstr(r.subtype) ? "sos" : r.subtype, r.priority);
+			} else if (r.cls == MM_EMERG_MPS) {
+				stream->write_function(stream, "class=mps ns=%s priority=%d subtype=-\n",
+					zstr(r.ns) ? "-" : r.ns, r.priority);
+			} else {
+				stream->write_function(stream, "class=none subtype=- ns=- priority=0\n");
+			}
+			mm_config_release(gen);
+		}
 	} else {
 		stream->write_function(stream, "-ERR unknown subcommand\n");
 	}
