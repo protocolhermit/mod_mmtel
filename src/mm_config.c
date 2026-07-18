@@ -295,6 +295,10 @@ static void parse_stir(switch_xml_t cfg, mm_stir_cfg_t *s, switch_memory_pool_t 
 				s->vs_cert_count++;
 			}
 		}
+		if (s->vs_enabled && !s->vs_store)
+			switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_WARNING,
+				"MM_STIR vs enabled with no trust-store: incoming certs trusted from operator-pinned "
+				"<cert> only (no chain validation), Redis cert cache disabled\n");
 	}
 	if ((sp = switch_xml_child(st, "spam"))) {
 		s->spam_configured = 1;
