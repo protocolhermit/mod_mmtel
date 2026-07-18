@@ -456,9 +456,15 @@ scenario_stir_verify() {
 	expect_api "mmtel stir verify $IDH +911140445001" "verstat=passed" "round-trip sign->verify passes"
 	# No Identity -> no-tn-validation
 	expect_api "mmtel stir verify - +911140445001" "verstat=no-tn-validation" "empty identity -> no validation"
-	# Tampered signature (flip last char) -> failed reason=bad-sig
-	local BAD="${IDH%?}X"
-	expect_api "mmtel stir verify $BAD +911140445001" "reason=bad-sig" "tampered PASSporT fails verification"
+	# Corrupt the JWS signature segment (3rd base64url part), keep params intact,
+	# so rejection comes from EVP_DigestVerify (reason=bad-sig) not the ppt check.
+	local JWS="${IDH%%;*}"          # hdr.claims.sig
+	local PARAMS=";${IDH#*;}"       # ;info=<...>;alg=ES256;ppt=shaken
+	local SIG="${JWS##*.}"          # signature segment
+	local HC="${JWS%.*}"            # hdr.claims
+	local F="A"; [ "${SIG:0:1}" = "A" ] && F="B"   # flip first sig char to a different base64url char
+	local BAD="${HC}.${F}${SIG:1}${PARAMS}"
+	expect_api "mmtel stir verify $BAD +911140445001" "reason=bad-sig" "corrupted JWS signature fails EVP_DigestVerify"
 	# Dest mismatch -> reason=tn-mismatch
 	expect_api "mmtel stir verify $IDH +911140449999" "reason=tn-mismatch" "dest TN mismatch fails"
 	stop_fs; stop_redis

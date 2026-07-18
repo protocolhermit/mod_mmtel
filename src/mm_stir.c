@@ -57,7 +57,7 @@ static int b64url_decode(const char *in, unsigned char *out, size_t outlen)
 	for (i = 0; i < pad; i++) tmp[n + i] = '=';
 	tmp[n + pad] = '\0';
 	r = switch_b64_decode(tmp, (char *)out, outlen);
-	return r > 0 ? (int)(r - 1) : 0;
+	return r > 0 ? (int)(r - 1) : -1;
 }
 
 /* Convert a DER ECDSA signature to fixed 64-byte JOSE R||S. Returns 0 on success. */
