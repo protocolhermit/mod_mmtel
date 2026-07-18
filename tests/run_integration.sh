@@ -5,6 +5,7 @@ FS_CLI=/usr/local/freeswitch/bin/fs_cli
 LOG=/tmp/mm_fs/log/freeswitch.log
 PEER_LOG=/tmp/mm_fs/peer.log
 DIR="$(cd "$(dirname "$0")" && pwd)"
+STIR_DIR="${STIR_DIR:-/tmp/mm_fs/stir}"
 VENV="$DIR/../../mod_diameter/tests/peer/venv"
 REDIS_PORT=6390
 PASS=0; FAIL=0; PEER_PID=""; REDIS_PID=""
@@ -410,6 +411,29 @@ scenario_emerg_config() {
 	start_redis; start_fs
 	expect_api "mmtel status" "emergency: numbers=3 urn=urn:service:sos charge=off marker=sip_h_P-Emergency mps=wps,ets,q735" \
 		"emergency + priority blocks parsed, status reports them"
+	stop_fs; stop_redis
+}
+
+gen_stir_fixtures() { # dir
+	local d="$1"; mkdir -p "$d"
+	# P-256 CA (trust anchor)
+	openssl ecparam -name prime256v1 -genkey -noout -out "$d/ca.key" 2>/dev/null
+	openssl req -x509 -new -key "$d/ca.key" -sha256 -days 3650 -subj "/CN=mmtel-test-ca" -out "$d/ca.pem" 2>/dev/null
+	# P-256 leaf (AS signing key) signed by the CA
+	openssl ecparam -name prime256v1 -genkey -noout -out "$d/leaf.key" 2>/dev/null
+	openssl req -new -key "$d/leaf.key" -subj "/CN=mmtel-test-leaf" -out "$d/leaf.csr" 2>/dev/null
+	openssl x509 -req -in "$d/leaf.csr" -CA "$d/ca.pem" -CAkey "$d/ca.key" -CAcreateserial \
+		-sha256 -days 3650 -out "$d/leaf.pem" 2>/dev/null
+	# an UNTRUSTED CA + leaf for the negative test (Task 5)
+	openssl ecparam -name prime256v1 -genkey -noout -out "$d/rogue.key" 2>/dev/null
+	openssl req -x509 -new -key "$d/rogue.key" -sha256 -days 3650 -subj "/CN=rogue-ca" -out "$d/rogue.pem" 2>/dev/null
+	mkdir -p "$d/ca_dir"; cp "$d/ca.pem" "$d/ca_dir/"
+}
+
+scenario_stir_config() {
+	gen_stir_fixtures "$STIR_DIR"
+	start_redis; start_fs
+	expect_api "mmtel status" "stir: mode=local as=on/A vs=on" "status reports the parsed <stir> block"
 	stop_fs; stop_redis
 }
 
@@ -912,7 +936,7 @@ scenario_cfnrc() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc"
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc stir_config"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

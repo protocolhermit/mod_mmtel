@@ -12,6 +12,7 @@
 #include "mm_resolve.h"
 #include "mm_reg.h"
 #include "mm_emerg.h"
+#include "mm_stir.h"
 
 SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load);
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown);
@@ -219,7 +220,7 @@ SWITCH_STANDARD_API(mmtel_api_function)
 	int argc;
 
 	if (zstr(cmd)) {
-		stream->write_function(stream, "-ERR usage: mmtel status|anchors|reload|flush_cache|analyze|mwi|register|unregister|reg|emerg\n");
+		stream->write_function(stream, "-ERR usage: mmtel status|anchors|reload|flush_cache|analyze|mwi|register|unregister|reg|emerg|stir\n");
 		return SWITCH_STATUS_SUCCESS;
 	}
 	mydata = strdup(cmd);
@@ -254,6 +255,20 @@ SWITCH_STANDARD_API(mmtel_api_function)
 						zstr(e->marker_var) ? "-" : e->marker_var,
 						e->mps_ns_count ? nslist : "-", eh, mh);
 				}
+			}
+			{
+				mm_stir_cfg_t *s = &gen->stir;
+				uint32_t sg = 0, pa = 0, fa = 0, sm = 0;
+				mm_stir_counts(&sg, &pa, &fa, &sm);
+				if (s->configured)
+					stream->write_function(stream,
+						"stir: mode=%s as=%s/%s vs=%s certs=%d spam=%s/%d hits=sign/%u pass/%u fail/%u spam/%u\n",
+						s->mode, s->as_enabled ? "on" : "off", s->as_attest,
+						s->vs_enabled ? "on" : "off", s->vs_cert_count,
+						s->spam_configured ? s->spam_action : "-", s->spam_threshold,
+						sg, pa, fa, sm);
+				else
+					stream->write_function(stream, "stir: not-configured\n");
 			}
 			mm_config_release(gen);
 		} else {
@@ -458,7 +473,7 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load)
 				   "Run the MMTel service pipeline on an ISC leg",
 				   mmtel_inbound_function, "direction=orig|term", SAF_SUPPORT_NOMEDIA);
 	SWITCH_ADD_API(api_interface, "mmtel", "MMTel AS API", mmtel_api_function,
-				   "status|anchors|reload|flush_cache [impu]|analyze <number> [calling|called] [call-source=<cs>] [pani=<hdr>]|mwi <impu> messages-waiting=yes|no [voice-new=N voice-old=N account=<uri>]|register <impu> contact=<uri> [expires=N gruu=<uri> q=.. call-id=.. associated=impu,impu]|unregister <impu> [contact=<uri>]|reg <impu>");
+				   "status|anchors|reload|flush_cache [impu]|analyze <number> [calling|called] [call-source=<cs>] [pani=<hdr>]|mwi <impu> messages-waiting=yes|no [voice-new=N voice-old=N account=<uri>]|register <impu> contact=<uri> [expires=N gruu=<uri> q=.. call-id=.. associated=impu,impu]|unregister <impu> [contact=<uri>]|reg <impu>|stir");
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_charging_on_hangup, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_anchor_on_hangup, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_reg_on_hangup, NULL);

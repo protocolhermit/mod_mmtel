@@ -3,7 +3,7 @@ PKGCONF := PKG_CONFIG_PATH=$(PKG_CONFIG_PATH) pkg-config
 FS_CFLAGS := $(shell $(PKGCONF) --cflags freeswitch)
 MODDIR := $(shell $(PKGCONF) --variable=modulesdir freeswitch)
 CFLAGS += -fPIC -g -O2 -Wall $(FS_CFLAGS)
-LDLIBS := -lhiredis -lpthread
+LDLIBS := -lhiredis -lpthread -lcrypto
 SRCS := $(wildcard src/*.c)
 HDRS := $(wildcard src/*.h)
 
