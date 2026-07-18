@@ -334,16 +334,20 @@ STI-VS terminating verification, and a spam-analytics reroute gate.
 
 ```xml
 <stir mode="local">
-  <!-- STI-AS: sign outgoing PASSporTs with this EC key + cert -->
+  <param name="cert-cache-ttl" value="3600"/>          <!-- Redis SETEX for resolved certs -->
+  <!-- STI-AS: sign outgoing PASSporTs with this EC P-256 private key; x5u is the public cert URL -->
   <as enabled="true" attest="A"
-      key="/tmp/mm_fs/stir/leaf.key"
-      cert="/tmp/mm_fs/stir/leaf.pem"
+      signing-key="/tmp/mm_fs/stir/leaf.key"
       x5u="https://sti-ca.example/cert.pem"/>
-  <!-- STI-VS: verify incoming Identity headers against a trust-store directory -->
+  <!-- STI-VS: verify incoming Identity headers against a trust-store directory of CA roots -->
   <vs enabled="true"
-      trust-dir="/tmp/mm_fs/stir/ca_dir"/>
-  <!-- Spam gate: Redis score threshold and reroute target -->
-  <spam enabled="true" threshold="75"
+      trust-store="/tmp/mm_fs/stir/ca_dir"
+      iat-freshness="60" on-failure="mark">
+    <!-- optional: operator-pinned cert(s) by x5u URL (local mode) -->
+    <cert x5u="https://sti-ca.example/cert.pem" file="/tmp/mm_fs/stir/leaf.pem"/>
+  </vs>
+  <!-- Spam gate: reroute callers scoring >= threshold (redis mmtel:spam:<caller-e164>) -->
+  <spam threshold="75"
         action="voicemail"
         target="sip:vm@ims.test"/>
 </stir>
