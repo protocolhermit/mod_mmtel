@@ -30,6 +30,7 @@ typedef struct mmtel_session_profile {
 	int ect_allowed;      /* TS 24.629: transferor may invoke ECT */
 	int prbt_active; char prbt_code[64];   /* TS 24.647-adjacent: personalized ringback — ponytail: 63-byte ceiling — ample for tone_stream URIs / short media codes; a long URL-style code truncates */
 	int network_ringback;                  /* AS-generated network ringback / LBT */
+	int roaming_suppressed;   /* SP9: <roaming-allowed active="false"> -> force home-routed */
 } mmtel_session_profile_t;
 
 void mm_profile_canonicalize_impu(const char *in, char *out, size_t outlen);

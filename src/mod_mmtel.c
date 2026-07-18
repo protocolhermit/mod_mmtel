@@ -13,6 +13,7 @@
 #include "mm_reg.h"
 #include "mm_emerg.h"
 #include "mm_stir.h"
+#include "mm_roam.h"
 
 SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load);
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown);
@@ -290,7 +291,7 @@ SWITCH_STANDARD_API(mmtel_api_function)
 	int argc;
 
 	if (zstr(cmd)) {
-		stream->write_function(stream, "-ERR usage: mmtel status|anchors|reload|flush_cache|analyze|mwi|register|unregister|reg|emerg|stir\n");
+		stream->write_function(stream, "-ERR usage: mmtel status|anchors|reload|flush_cache|analyze|mwi|register|unregister|reg|emerg|stir|roam\n");
 		return SWITCH_STATUS_SUCCESS;
 	}
 	mydata = strdup(cmd);
@@ -490,6 +491,22 @@ SWITCH_STANDARD_API(mmtel_api_function)
 			} else {
 				stream->write_function(stream, "class=none subtype=- ns=- priority=0\n");
 			}
+			mm_config_release(gen);
+		}
+	} else if (!strcasecmp(argv[0], "roam")) {
+		mm_cfg_gen_t *gen = mm_config_acquire();
+		if (!gen) { stream->write_function(stream, "-ERR no config\n"); }
+		else {
+			const char *vplmn = argv[1] ? argv[1] : "";
+			int suppressed = 0, i;
+			mm_roam_result_t r;
+			for (i = 2; i < argc; i++)
+				if (!strcasecmp(argv[i], "suppress=1")) suppressed = 1;
+			mm_roam_classify_raw(gen, vplmn, suppressed, &r);
+			stream->write_function(stream, "policy=%s vplmn=%s route=%s anchor=%d mode=%s\n",
+				r.policy == MM_ROAM_LBO ? "lbo" : r.policy == MM_ROAM_TRF ? "trf" : "home",
+				zstr(r.vplmn) ? "-" : r.vplmn, zstr(r.route) ? "-" : r.route,
+				r.needs_anchor, gen->roam.mode);
 			mm_config_release(gen);
 		}
 	} else if (!strcasecmp(argv[0], "stir") && argc >= 2) {
