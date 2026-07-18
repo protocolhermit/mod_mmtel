@@ -94,6 +94,17 @@ typedef struct mm_emerg_cfg {
 	int  mps_ns_count;
 } mm_emerg_cfg_t;
 
+#define MM_ROAM_MAX 32
+typedef struct { char match[64]; char policy[8]; char route[256]; int anchor; } mm_roam_entry_t;
+typedef struct mm_roam_cfg {
+	int  configured;              /* <roaming> present */
+	char mode[16];                /* "local" (default) | "external" (seam stub) */
+	char home_network_id[128];    /* reported only in SP9 */
+	char default_policy[8];       /* "home" (default) | "lbo" | "trf" */
+	mm_roam_entry_t entries[MM_ROAM_MAX];
+	int  entry_count;
+} mm_roam_cfg_t;
+
 typedef struct mm_cfg_gen {
 	switch_memory_pool_t *pool;
 	int refs;
@@ -102,6 +113,7 @@ typedef struct mm_cfg_gen {
 	mm_identity_t identity;         /* SP6: wildcard IMPU + ENUM/LNP resolve tables */
 	mm_emerg_cfg_t emerg;           /* SP7: emergency-session + MPS handling */
 	mm_stir_cfg_t stir;             /* SP8: STIR/SHAKEN */
+	mm_roam_cfg_t roam;             /* SP9: roaming (LBO/RAVEL/TRF) */
 	char source[16];                /* "xml" | "redis" */
 } mm_cfg_gen_t;
 

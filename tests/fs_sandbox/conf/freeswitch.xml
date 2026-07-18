@@ -189,6 +189,10 @@
         <namespace name="ets"/>
         <namespace name="q735"/>
       </priority>
+      <roaming mode="local" home-network-id="ims.homeplmn.example" default-policy="home">
+        <visited match="visitedplmn-a.example" policy="lbo" route="sofia/gateway/vplmn-a-brk/"/>
+        <visited match="visitedplmn-b.example" policy="trf" route="sofia/gateway/vplmn-b-trf/" anchor="true"/>
+      </roaming>
       <media mode="local">
         <param name="prbt-media-dir" value="/tmp/mm_fs/prbt"/>
         <announcements>

@@ -327,6 +327,14 @@ SWITCH_STANDARD_API(mmtel_api_function)
 				}
 			}
 			{
+				mm_roam_cfg_t *rm = &gen->roam;
+				if (rm->configured)
+					stream->write_function(stream,
+						"roaming: mode=%s home=%s default=%s partners=%d\n",
+						rm->mode, zstr(rm->home_network_id) ? "-" : rm->home_network_id,
+						rm->default_policy, rm->entry_count);
+			}
+			{
 				mm_stir_cfg_t *s = &gen->stir;
 				uint32_t sg = 0, pa = 0, fa = 0, sm = 0;
 				mm_stir_counts(&sg, &pa, &fa, &sm);
