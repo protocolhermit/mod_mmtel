@@ -144,6 +144,8 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 		             (emerg.cls == MM_EMERG_MPS && gen->emerg.mps_bypass_barring);
 		mm_svc_verdict_t verdict = bypass ? MM_SVC_ALLOW :
 			mm_services_check_barring(&profile, term, peer_e164, peer_cat, anonymous);
+		const char *ev = switch_channel_get_variable(channel, "mmtel_emergency");
+		const char *mv = switch_channel_get_variable(channel, "mmtel_mps");
 		mm_services_apply_oir(channel, &profile);
 
 		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
@@ -156,10 +158,7 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 			verdict == MM_SVC_ALLOW ? "allow" : (verdict == MM_SVC_REJECT_433 ? "433" : "603"),
 			anonymous, profile.cw_active, profile.aoc_active,
 			profile.srvcc_eligible, profile.tir_active, profile.tip_subscribed, profile.ect_allowed,
-			zstr(switch_channel_get_variable(channel, "mmtel_emergency")) ? "-" :
-			   switch_channel_get_variable(channel, "mmtel_emergency"),
-			zstr(switch_channel_get_variable(channel, "mmtel_mps")) ? "-" :
-			   switch_channel_get_variable(channel, "mmtel_mps"));
+			zstr(ev) ? "-" : ev, zstr(mv) ? "-" : mv);
 
 		if (verdict != MM_SVC_ALLOW) {
 			if (!dry_run) {

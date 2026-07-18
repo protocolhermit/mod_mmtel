@@ -2,7 +2,11 @@
 
 static volatile uint32_t g_emerg_hits = 0;
 static volatile uint32_t g_mps_hits   = 0;
-void mm_emerg_counts(uint32_t *emergency, uint32_t *mps) { *emergency = g_emerg_hits; *mps = g_mps_hits; }
+void mm_emerg_counts(uint32_t *emergency, uint32_t *mps)
+{
+	if (emergency) *emergency = g_emerg_hits;
+	if (mps)       *mps       = g_mps_hits;
+}
 
 /* strip to bare digits for emergency-number comparison */
 static void emerg_digits(const char *s, char *out, size_t outlen)
