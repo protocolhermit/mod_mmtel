@@ -424,6 +424,14 @@ SWITCH_STANDARD_API(mmtel_api_function)
 			else
 				stream->write_function(stream, "-ERR sign failed (as disabled or key not loaded)\n");
 			mm_config_release(gen);
+		} else if (!strcasecmp(argv[1], "verify") && argc >= 3) {
+			char attest[8] = "", reason[24] = "";
+			const char *dest = argc >= 4 ? argv[3] : "";
+			mm_stir_verstat_t v = mm_stir_verify(gen, NULL, argv[2], dest,
+			                                     attest, sizeof(attest), reason, sizeof(reason));
+			const char *vs = v == MM_STIR_VS_PASSED ? "passed" : v == MM_STIR_VS_NONE ? "no-tn-validation" : "failed";
+			stream->write_function(stream, "verstat=%s reason=%s attest=%s\n", vs, reason, zstr(attest) ? "-" : attest);
+			mm_config_release(gen);
 		} else {
 			stream->write_function(stream, "-ERR usage: mmtel stir sign <orig> <dest> | verify <identity> [dest]\n");
 			mm_config_release(gen);

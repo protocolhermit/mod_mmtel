@@ -446,6 +446,24 @@ scenario_stir_config() {
 	stop_fs; stop_redis
 }
 
+fs_api() { "$FS_CLI" -x "$1"; }
+
+scenario_stir_verify() {
+	gen_stir_fixtures "$STIR_DIR"
+	start_redis; start_fs
+	# Round-trip: sign, capture the header, verify it -> passed.
+	local IDH; IDH=$(fs_api "mmtel stir sign +911140445007 +911140445001" | tr -d '\r\n')
+	expect_api "mmtel stir verify $IDH +911140445001" "verstat=passed" "round-trip sign->verify passes"
+	# No Identity -> no-tn-validation
+	expect_api "mmtel stir verify - +911140445001" "verstat=no-tn-validation" "empty identity -> no validation"
+	# Tampered signature (flip last char) -> failed reason=bad-sig
+	local BAD="${IDH%?}X"
+	expect_api "mmtel stir verify $BAD +911140445001" "reason=bad-sig" "tampered PASSporT fails verification"
+	# Dest mismatch -> reason=tn-mismatch
+	expect_api "mmtel stir verify $IDH +911140449999" "reason=tn-mismatch" "dest TN mismatch fails"
+	stop_fs; stop_redis
+}
+
 scenario_emerg_classify() {
 	start_redis; start_fs
 	expect_api "mmtel emerg urn:service:sos" "class=emergency subtype=sos" "service URN classifies emergency"
@@ -945,7 +963,7 @@ scenario_cfnrc() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc stir_config stir_sign"
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc stir_config stir_sign stir_verify"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done
