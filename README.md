@@ -437,32 +437,41 @@ Function), and a `mode="external"` seam for RAVEL/AS integration.
 
 ```xml
 <roaming mode="local" home-network-id="ims.homeplmn.example" default-policy="home">
-  <!-- LBO partner: traffic is broken out locally via the VPLMN gateway -->
-  <partner network-id="visitedplmn-a.example"
+  <!-- LBO: traffic is broken out locally via the VPLMN gateway -->
+  <visited match="visitedplmn-a.example"
            policy="lbo"
            route="sofia/gateway/vplmn-a-brk/"/>
-  <!-- TRF partner: route via transit; full-media anchor is required for bearer break-out -->
-  <partner network-id="visitedplmn-b.example"
+  <!-- TRF: route via transit; full-media anchor is required for bearer break-out -->
+  <visited match="visitedplmn-b.example"
            policy="trf"
            route="sofia/gateway/vplmn-b-trf/"
-           anchor="1"/>
+           anchor="true"/>
 </roaming>
 ```
 
-`mode="local"` — classification uses the partner table above.
+Each `<visited>` entry's `match` is the visited-network id compared against the inbound
+`P-Visited-Network-ID` (`*` is a catch-all). First match wins.
+
+`mode="local"` — classification uses the `<visited>` table above.
 `mode="external"` — the `mm_roam_classify` external seam logs
 `MM_ROAM mode=external not-configured` and falls through to the local table; wire your
 live RAVEL/AS query here.
 
-`default-policy` is applied when no partner entry matches the inbound VPLMN, or when
-the subscriber's `roaming-allowed` profile flag is `false`.
+`default-policy` is applied when no `<visited>` entry matches the inbound VPLMN. A
+subscriber whose `roaming-allowed` profile flag is `false` is always forced to `home`,
+regardless of the table.
+
+**Opt-in by presence:** with **no `<roaming>` block**, roaming is fully inert — no
+classification side effects, no `MM_ROAM` marker, no `roaming:` status line — byte-identical
+to a pre-SP9 deployment.
 
 ### How it works
 
 1. **Classify** — early in `mmtel_inbound_function`, `mm_roam_classify()` reads
    `sip_h_P-Visited-Network-Id` (or `mmtel_vplmn` for test/dialplan injection) and
-   matches it against the partner table.
-2. **Anchor** — if the matched policy sets `anchor=1` (TRF) or the profile's own
+   matches it against the `<visited>` table. (Returns `home` immediately, with no side
+   effects, when no `<roaming>` block is configured.)
+2. **Anchor** — if the matched policy sets `anchor="true"` (TRF) or the profile's own
    `mm_anchor_needs` fires, the call takes the SP3 full-media anchored path.
 3. **Route** — `mm_services_route` uses `roam.route` as the egress target for LBO/TRF
    calls, logging `MM_ROAM egress route=<target> target=<callee>`.
@@ -470,7 +479,7 @@ the subscriber's `roaming-allowed` profile flag is `false`.
 ### Log markers
 
 - `MM_ROAM vplmn=<id> policy=<lbo|trf|home> route=<r> anchor=<0|1>` — per-call
-  classification result (NOTICE level).
+  classification result (NOTICE level), emitted only when `<roaming>` is configured.
 - `MM_ROAM mode=external not-configured` — external seam fires (stub log + fall-through).
 - `MM_ROAM egress route=<r> target=<callee>` — LBO/TRF breakout originate dispatched.
 
