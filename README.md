@@ -427,3 +427,71 @@ integration point.
   into the terminating UE's `P-Asserted-Identity` (coordinated with OIR/TIR privacy
   processing) is a documented follow-up; the call leg carries `mmtel_verstat` for
   downstream dialplan use but the PAI is not modified in this release.
+
+## Roaming / LBO / RAVEL / TRF (SP9)
+
+Sub-project 9 adds roaming-aware routing: LBO (Local Breakout), TRF (Transit Routing
+Function), and a `mode="external"` seam for RAVEL/AS integration.
+
+### Configuration (`<roaming>` block inside `mmtel.conf`)
+
+```xml
+<roaming mode="local" home-network-id="ims.homeplmn.example" default-policy="home">
+  <!-- LBO partner: traffic is broken out locally via the VPLMN gateway -->
+  <partner network-id="visitedplmn-a.example"
+           policy="lbo"
+           route="sofia/gateway/vplmn-a-brk/"/>
+  <!-- TRF partner: route via transit; full-media anchor is required for bearer break-out -->
+  <partner network-id="visitedplmn-b.example"
+           policy="trf"
+           route="sofia/gateway/vplmn-b-trf/"
+           anchor="1"/>
+</roaming>
+```
+
+`mode="local"` — classification uses the partner table above.
+`mode="external"` — the `mm_roam_classify` external seam logs
+`MM_ROAM mode=external not-configured` and falls through to the local table; wire your
+live RAVEL/AS query here.
+
+`default-policy` is applied when no partner entry matches the inbound VPLMN, or when
+the subscriber's `roaming-allowed` profile flag is `false`.
+
+### How it works
+
+1. **Classify** — early in `mmtel_inbound_function`, `mm_roam_classify()` reads
+   `sip_h_P-Visited-Network-Id` (or `mmtel_vplmn` for test/dialplan injection) and
+   matches it against the partner table.
+2. **Anchor** — if the matched policy sets `anchor=1` (TRF) or the profile's own
+   `mm_anchor_needs` fires, the call takes the SP3 full-media anchored path.
+3. **Route** — `mm_services_route` uses `roam.route` as the egress target for LBO/TRF
+   calls, logging `MM_ROAM egress route=<target> target=<callee>`.
+
+### Log markers
+
+- `MM_ROAM vplmn=<id> policy=<lbo|trf|home> route=<r> anchor=<0|1>` — per-call
+  classification result (NOTICE level).
+- `MM_ROAM mode=external not-configured` — external seam fires (stub log + fall-through).
+- `MM_ROAM egress route=<r> target=<callee>` — LBO/TRF breakout originate dispatched.
+
+### Debug API
+
+    mmtel roam <visited-network-id> [suppress=1]
+
+Classifies the given VPLMN against the running config. Returns
+`policy=<lbo|trf|home> vplmn=<id> route=<r> anchor=<0|1> mode=<local|external>`.
+Pass `suppress=1` to simulate a subscriber with `roaming-allowed=false` (forces `home`).
+
+    mmtel status
+
+The `roaming:` line reports `mode=<local|external> home=<id> default=<policy>
+partners=<n> hits=lbo/<n> trf/<n> home/<n>` when `<roaming>` is configured.
+
+### Accepted limitations
+
+- **The AS marks and routes but cannot force VPLMN bearer break-out.** Whether the
+  visited network actually performs LBO at the bearer layer is outside SIP AS scope.
+- **`home-network-id` is informational only.** No per-call behavior is currently keyed
+  off the home PLMN identity.
+- **`mode="external"` RAVEL query is a stub.** Wire a live RAVEL/AS HTTP query at the
+  external branch of `mm_roam_classify` in `src/mm_roam.c`.

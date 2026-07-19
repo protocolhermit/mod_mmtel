@@ -13,6 +13,7 @@
 #include "mm_reg.h"
 #include "mm_emerg.h"
 #include "mm_stir.h"
+#include "mm_roam.h"
 
 SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load);
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown);
@@ -137,6 +138,9 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 			switch_channel_set_variable(channel, "mmtel_enum_target", rr.routed_uri);
 	}
 
+	mm_roam_result_t roam;
+	mm_roam_classify(session, gen, &profile, &roam);
+
 	/* STI-VS: verify inbound Identity on terminating calls, stamp a non-blocking verstat (SP8).
 	 * Delivery of verstat into the terminating UE's P-Asserted-Identity (coordinated with SP1 OIR
 	 * and SP3 TIR privacy handling) is a deliberate follow-up deferred from SP8 — see below. */
@@ -246,7 +250,7 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 	mm_reg_dialog_incr(impu, gen->st.dialog_count_ttl);
 	switch_channel_set_variable(channel, "mmtel_dlg_impu", impu);
 
-	if (mm_anchor_needs(&profile)) {
+	if (mm_anchor_needs(&profile) || roam.needs_anchor) {
 		switch_channel_set_variable(channel, "mmtel_anchor", "1");
 		/* mmtel_served_impu already set unconditionally above (line ~174) */
 		/* Export call_source so the REFER handler can re-analyse the transfer target
@@ -290,7 +294,7 @@ SWITCH_STANDARD_API(mmtel_api_function)
 	int argc;
 
 	if (zstr(cmd)) {
-		stream->write_function(stream, "-ERR usage: mmtel status|anchors|reload|flush_cache|analyze|mwi|register|unregister|reg|emerg|stir\n");
+		stream->write_function(stream, "-ERR usage: mmtel status|anchors|reload|flush_cache|analyze|mwi|register|unregister|reg|emerg|stir|roam\n");
 		return SWITCH_STATUS_SUCCESS;
 	}
 	mydata = strdup(cmd);
@@ -324,6 +328,17 @@ SWITCH_STANDARD_API(mmtel_api_function)
 						e->number_count, e->urn_prefix, e->charge ? "on" : "off",
 						zstr(e->marker_var) ? "-" : e->marker_var,
 						e->mps_ns_count ? nslist : "-", eh, mh);
+				}
+			}
+			{
+				mm_roam_cfg_t *rm = &gen->roam;
+				if (rm->configured) {
+					uint32_t rl = 0, rt = 0, rh = 0;
+					mm_roam_counts(&rl, &rt, &rh);
+					stream->write_function(stream,
+						"roaming: mode=%s home=%s default=%s partners=%d hits=lbo/%u trf/%u home/%u\n",
+						rm->mode, zstr(rm->home_network_id) ? "-" : rm->home_network_id,
+						rm->default_policy, rm->entry_count, rl, rt, rh);
 				}
 			}
 			{
@@ -482,6 +497,22 @@ SWITCH_STANDARD_API(mmtel_api_function)
 			} else {
 				stream->write_function(stream, "class=none subtype=- ns=- priority=0\n");
 			}
+			mm_config_release(gen);
+		}
+	} else if (!strcasecmp(argv[0], "roam")) {
+		mm_cfg_gen_t *gen = mm_config_acquire();
+		if (!gen) { stream->write_function(stream, "-ERR no config\n"); }
+		else {
+			const char *vplmn = argv[1] ? argv[1] : "";
+			int suppressed = 0, i;
+			mm_roam_result_t r;
+			for (i = 2; i < argc; i++)
+				if (!strcasecmp(argv[i], "suppress=1")) suppressed = 1;
+			mm_roam_classify_raw(gen, vplmn, suppressed, &r);
+			stream->write_function(stream, "policy=%s vplmn=%s route=%s anchor=%d mode=%s\n",
+				r.policy == MM_ROAM_LBO ? "lbo" : r.policy == MM_ROAM_TRF ? "trf" : "home",
+				zstr(r.vplmn) ? "-" : r.vplmn, zstr(r.route) ? "-" : r.route,
+				r.needs_anchor, gen->roam.mode);
 			mm_config_release(gen);
 		}
 	} else if (!strcasecmp(argv[0], "stir") && argc >= 2) {

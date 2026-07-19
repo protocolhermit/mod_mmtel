@@ -140,6 +140,9 @@ switch_status_t mm_profile_parse(const char *xml_str, mmtel_session_profile_t *o
 		switch_true(switch_xml_attr_soft(node, "active"))) {
 		out->cw_active = 1;
 	}
+	if ((node = switch_xml_child(root, "roaming-allowed")) &&
+		!switch_true(switch_xml_attr_soft(node, "active")))
+		out->roaming_suppressed = 1;   /* present + inactive suppresses LBO/TRF; absent = allowed */
 	if ((node = switch_xml_child(root, "advice-of-charge")) &&
 		switch_true(switch_xml_attr_soft(node, "active"))) {
 		switch_xml_t t = switch_xml_child(node, "type");

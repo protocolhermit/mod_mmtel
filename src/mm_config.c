@@ -351,6 +351,35 @@ static void parse_emergency(switch_xml_t cfg, mm_emerg_cfg_t *e)
 	}
 }
 
+static void parse_roaming(switch_xml_t cfg, mm_roam_cfg_t *r)
+{
+	switch_xml_t rm, v;
+	memset(r, 0, sizeof(*r));
+	switch_set_string(r->mode, "local");
+	switch_set_string(r->default_policy, "home");
+	if ((rm = switch_xml_child(cfg, "roaming"))) {
+		const char *mode = switch_xml_attr_soft(rm, "mode");
+		const char *home = switch_xml_attr_soft(rm, "home-network-id");
+		const char *def  = switch_xml_attr_soft(rm, "default-policy");
+		r->configured = 1;
+		if (!zstr(mode)) switch_set_string(r->mode, mode);
+		if (!zstr(home)) switch_set_string(r->home_network_id, home);
+		if (!zstr(def))  switch_set_string(r->default_policy, def);
+		for (v = switch_xml_child(rm, "visited"); v && r->entry_count < MM_ROAM_MAX; v = v->next) {
+			const char *m  = switch_xml_attr_soft(v, "match");
+			const char *p  = switch_xml_attr_soft(v, "policy");
+			const char *rt = switch_xml_attr_soft(v, "route");
+			const char *an = switch_xml_attr_soft(v, "anchor");
+			if (zstr(m)) continue;
+			switch_set_string(r->entries[r->entry_count].match, m);
+			switch_set_string(r->entries[r->entry_count].policy, zstr(p) ? "home" : p);
+			if (!zstr(rt)) switch_set_string(r->entries[r->entry_count].route, rt);
+			r->entries[r->entry_count].anchor = switch_true(an);
+			r->entry_count++;
+		}
+	}
+}
+
 switch_status_t mm_config_load_and_swap(int startup, char *errbuf, size_t errlen)
 {
 	switch_xml_t xml = NULL, cfg = NULL;
@@ -397,6 +426,7 @@ switch_status_t mm_config_load_and_swap(int startup, char *errbuf, size_t errlen
 	if (parse_identity(cfg, &gen->identity, errbuf, errlen) != SWITCH_STATUS_SUCCESS) goto fail;
 	parse_emergency(cfg, &gen->emerg);
 	parse_stir(cfg, &gen->stir, gen->pool);
+	parse_roaming(cfg, &gen->roam);
 
 	/* atomic cutover: single pointer store under the mutex */
 	switch_mutex_lock(C.mutex);

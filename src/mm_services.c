@@ -243,9 +243,19 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 		}
 		/* A live-registered served user forks to its own devices; the ENUM/LNP-resolved `target`
 		 * computed above applies only to this non-forked single-target route. */
-		if (!forked)
-			switch_snprintf(endpoints, sizeof(endpoints), "sofia/gateway/%s/%s",
-			                gen->st.scscf_gateway, target);
+		if (!forked) {
+				const char *rr = switch_channel_get_variable(channel, "mmtel_roam_route");
+				if (!zstr(rr)) {
+					/* SP9 LBO/TRF: route via the visited-network breakout instead of the home
+					 * scscf gateway so media does not trombone back to the HPLMN. */
+					switch_snprintf(endpoints, sizeof(endpoints), "%s%s", rr, target);
+					switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+					                  "MM_ROAM egress route=%s target=%s\n", rr, target);
+				} else {
+					switch_snprintf(endpoints, sizeof(endpoints), "sofia/gateway/%s/%s",
+					                gen->st.scscf_gateway, target);
+				}
+			}
 
 		{
 			/* SP7 security: pass through only the classifier's sanitized Resource-Priority
