@@ -250,7 +250,7 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 	mm_reg_dialog_incr(impu, gen->st.dialog_count_ttl);
 	switch_channel_set_variable(channel, "mmtel_dlg_impu", impu);
 
-	if (mm_anchor_needs(&profile)) {
+	if (mm_anchor_needs(&profile) || roam.needs_anchor) {
 		switch_channel_set_variable(channel, "mmtel_anchor", "1");
 		/* mmtel_served_impu already set unconditionally above (line ~174) */
 		/* Export call_source so the REFER handler can re-analyse the transfer target
@@ -332,11 +332,14 @@ SWITCH_STANDARD_API(mmtel_api_function)
 			}
 			{
 				mm_roam_cfg_t *rm = &gen->roam;
-				if (rm->configured)
+				if (rm->configured) {
+					uint32_t rl = 0, rt = 0, rh = 0;
+					mm_roam_counts(&rl, &rt, &rh);
 					stream->write_function(stream,
-						"roaming: mode=%s home=%s default=%s partners=%d\n",
+						"roaming: mode=%s home=%s default=%s partners=%d hits=lbo/%u trf/%u home/%u\n",
 						rm->mode, zstr(rm->home_network_id) ? "-" : rm->home_network_id,
-						rm->default_policy, rm->entry_count);
+						rm->default_policy, rm->entry_count, rl, rt, rh);
+				}
 			}
 			{
 				mm_stir_cfg_t *s = &gen->stir;
