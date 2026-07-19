@@ -432,6 +432,15 @@
           <action application="mmtel_inbound" data="direction=term"/>
         </condition>
       </extension>
+      <extension name="roam_lbo_dry">
+        <condition field="destination_number" expression="^9160$">
+          <action application="set" data="mmtel_dry_run=true"/>
+          <action application="set" data="mmtel_pai=sip:+911140445001@ims.test"/>
+          <action application="set" data="mmtel_req_uri=sip:+911140445002@ims.test"/>
+          <action application="set" data="mmtel_vplmn=visitedplmn-a.example"/>
+          <action application="mmtel_inbound" data="direction=orig"/>
+        </condition>
+      </extension>
     </context>
   </section>
 </document>

@@ -138,6 +138,9 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 			switch_channel_set_variable(channel, "mmtel_enum_target", rr.routed_uri);
 	}
 
+	mm_roam_result_t roam;
+	mm_roam_classify(session, gen, &profile, &roam);
+
 	/* STI-VS: verify inbound Identity on terminating calls, stamp a non-blocking verstat (SP8).
 	 * Delivery of verstat into the terminating UE's P-Asserted-Identity (coordinated with SP1 OIR
 	 * and SP3 TIR privacy handling) is a deliberate follow-up deferred from SP8 — see below. */
