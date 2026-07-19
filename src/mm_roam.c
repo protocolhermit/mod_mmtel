@@ -53,10 +53,21 @@ switch_status_t mm_roam_classify(switch_core_session_t *session, mm_cfg_gen_t *g
                                  const mmtel_session_profile_t *profile, mm_roam_result_t *out)
 {
 	switch_channel_t *channel = switch_core_session_get_channel(session);
-	const char *vplmn = switch_channel_get_variable(channel, "mmtel_vplmn");
+	const char *vplmn;
 	int suppressed = profile ? profile->roaming_suppressed : 0;
 	const char *ps;
 
+	/* Inert when unconfigured: no <roaming> block -> no var reads, no counter, no channel var,
+	 * no MM_ROAM marker (byte-identical to SP1-8 for non-roaming deployments). out is still
+	 * zeroed with policy=HOME so the caller's anchor-OR reads needs_anchor=0. Mirrors mm_emerg,
+	 * which is silent on ordinary calls. */
+	if (!gen->roam.configured) {
+		memset(out, 0, sizeof(*out));
+		out->policy = MM_ROAM_HOME;
+		return SWITCH_STATUS_SUCCESS;
+	}
+
+	vplmn = switch_channel_get_variable(channel, "mmtel_vplmn");
 	if (zstr(vplmn)) vplmn = switch_channel_get_variable(channel, "sip_h_P-Visited-Network-Id");
 	if (zstr(vplmn)) vplmn = switch_channel_get_variable(channel, "sip_P-Visited-Network-Id");
 
