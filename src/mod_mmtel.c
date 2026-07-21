@@ -118,12 +118,10 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 			mm_profile_canonicalize_impu(ptmp, peer_impu, sizeof(peer_impu));
 		}
 		if (mm_li_check(gen, impu, peer_impu, &liw) != MM_LI_NONE) {
-			/* Internal (non-sip_h_) vars: reach the ANSWER/HANGUP events + supp-service points,
-			 * never render into an outbound SIP header. Same idiom as variable_mmtel_served_impu. */
-			switch_channel_set_variable(channel, "mmtel_li_active", "1");
+			/* Internal (non-sip_h_) var: reaches the ANSWER/HANGUP events + supp-service points to
+			 * re-find the warrant; never renders into an outbound SIP header (same idiom as
+			 * variable_mmtel_served_impu). liid is the only LI var any consumer reads. */
 			switch_channel_set_variable(channel, "mmtel_li_liid", liw.liid);
-			switch_channel_set_variable(channel, "mmtel_li_scope",
-				liw.scope == MM_LI_IRI_CC ? "iri+cc" : "iri");
 			mm_li_iri(gen, liw.liid, "setup", NULL);   /* X2: session-setup IRI */
 		}
 	}
