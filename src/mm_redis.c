@@ -201,6 +201,35 @@ int mm_redis_scan_del(const char *pattern)
 	return deleted;
 }
 
+int mm_redis_scan(const char *pattern, char keys[][256], int max)
+{
+    redisContext *c = NULL;
+    int slot = acquire(&c);
+    long long cursor = 0;
+    int n = 0;
+
+    if (slot < 0) return -1;
+    do {
+        redisReply *rep = redisCommand(c, "SCAN %lld MATCH %s COUNT 500", cursor, pattern);
+        size_t i;
+        if (!rep || rep->type != REDIS_REPLY_ARRAY || rep->elements != 2) {
+            if (rep) freeReplyObject(rep);
+            release(slot, 1);
+            set_up(0);
+            return -1;
+        }
+        cursor = strtoll(rep->element[0]->str, NULL, 10);
+        for (i = 0; i < rep->element[1]->elements && n < max; i++) {
+            switch_copy_string(keys[n], rep->element[1]->element[i]->str, 256);
+            n++;
+        }
+        freeReplyObject(rep);
+    } while (cursor != 0 && n < max);
+    release(slot, 0);
+    set_up(1);
+    return n;
+}
+
 switch_status_t mm_redis_incrby(const char *key, long delta, int ttl_s, long *out)
 {
 	redisContext *c = NULL;

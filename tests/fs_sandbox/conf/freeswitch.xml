@@ -11,6 +11,7 @@
         <load module="mod_dialplan_xml"/>
         <load module="mod_loopback"/>
         <load module="mod_sofia"/>
+        <load module="mod_sndfile"/>
         <load module="mod_conference"/>
         <load module="mod_diameter"/>
         <load module="mod_mmtel"/>
@@ -193,6 +194,11 @@
         <visited match="visitedplmn-a.example" policy="lbo" route="sofia/gateway/vplmn-a-brk/"/>
         <visited match="visitedplmn-b.example" policy="trf" route="sofia/gateway/vplmn-b-trf/" anchor="true"/>
       </roaming>
+      <lawful-intercept mode="local">
+        <param name="iri-sink" value="/tmp/mm_fs/li/iri"/>
+        <param name="cc-sink"  value="/tmp/mm_fs/li/cc"/>
+        <endpoint name="lig-1" x2="sip:x2@lig.secure.example" x3="sip:x3@lig.secure.example"/>
+      </lawful-intercept>
       <media mode="local">
         <param name="prbt-media-dir" value="/tmp/mm_fs/prbt"/>
         <announcements>

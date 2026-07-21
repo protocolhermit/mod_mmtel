@@ -105,6 +105,17 @@ typedef struct mm_roam_cfg {
 	int  entry_count;
 } mm_roam_cfg_t;
 
+#define MM_LI_EP_MAX 8
+typedef struct { char name[64]; char x2[256]; char x3[256]; } mm_li_endpoint_t;
+typedef struct mm_li_cfg {
+	int  configured;                   /* <lawful-intercept> present */
+	char mode[16];                     /* "local" (sink proof) | "external" (real LIG, stub) */
+	char iri_sink[256];                /* local-mode X2 sink dir */
+	char cc_sink[256];                 /* local-mode X3 media sink dir */
+	mm_li_endpoint_t endpoints[MM_LI_EP_MAX];  /* named delivery endpoints (topology, config-only) */
+	int  endpoint_count;
+} mm_li_cfg_t;
+
 typedef struct mm_cfg_gen {
 	switch_memory_pool_t *pool;
 	int refs;
@@ -114,6 +125,7 @@ typedef struct mm_cfg_gen {
 	mm_emerg_cfg_t emerg;           /* SP7: emergency-session + MPS handling */
 	mm_stir_cfg_t stir;             /* SP8: STIR/SHAKEN */
 	mm_roam_cfg_t roam;             /* SP9: roaming (LBO/RAVEL/TRF) */
+	mm_li_cfg_t li;                 /* SP10: lawful interception (X1/X2/X3) */
 	char source[16];                /* "xml" | "redis" */
 } mm_cfg_gen_t;
 

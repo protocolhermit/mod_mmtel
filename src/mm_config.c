@@ -380,6 +380,33 @@ static void parse_roaming(switch_xml_t cfg, mm_roam_cfg_t *r)
 	}
 }
 
+static void parse_lawful(switch_xml_t cfg, mm_li_cfg_t *l)
+{
+    switch_xml_t li, p, ep;
+    memset(l, 0, sizeof(*l));
+    switch_set_string(l->mode, "local");
+    if (!(li = switch_xml_child(cfg, "lawful-intercept"))) return;   /* absent -> inert */
+    l->configured = 1;
+    {
+        const char *m = switch_xml_attr_soft(li, "mode");
+        if (!zstr(m)) switch_set_string(l->mode, m);
+    }
+    for (p = switch_xml_child(li, "param"); p; p = p->next) {
+        const char *nm = switch_xml_attr_soft(p, "name");
+        const char *v  = switch_xml_attr_soft(p, "value");
+        if (!strcasecmp(nm, "iri-sink"))     switch_set_string(l->iri_sink, v);
+        else if (!strcasecmp(nm, "cc-sink")) switch_set_string(l->cc_sink, v);
+    }
+    for (ep = switch_xml_child(li, "endpoint"); ep && l->endpoint_count < MM_LI_EP_MAX; ep = ep->next) {
+        const char *nm = switch_xml_attr_soft(ep, "name");
+        if (zstr(nm)) continue;
+        switch_set_string(l->endpoints[l->endpoint_count].name, nm);
+        switch_set_string(l->endpoints[l->endpoint_count].x2, switch_xml_attr_soft(ep, "x2"));
+        switch_set_string(l->endpoints[l->endpoint_count].x3, switch_xml_attr_soft(ep, "x3"));
+        l->endpoint_count++;
+    }
+}
+
 switch_status_t mm_config_load_and_swap(int startup, char *errbuf, size_t errlen)
 {
 	switch_xml_t xml = NULL, cfg = NULL;
@@ -427,6 +454,7 @@ switch_status_t mm_config_load_and_swap(int startup, char *errbuf, size_t errlen
 	parse_emergency(cfg, &gen->emerg);
 	parse_stir(cfg, &gen->stir, gen->pool);
 	parse_roaming(cfg, &gen->roam);
+	parse_lawful(cfg, &gen->li);
 
 	/* atomic cutover: single pointer store under the mutex */
 	switch_mutex_lock(C.mutex);

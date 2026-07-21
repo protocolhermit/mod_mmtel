@@ -136,6 +136,20 @@ $FS_CLI -x "mmtel reload" >/dev/null 2>&1; sleep 3
 # ── 9. SP9: Roaming — exercise mm_roam classify + LBO pipeline path under valgrind ──
 $FS_CLI -x "originate loopback/9170/default &park()" >/dev/null 2>&1; sleep 2; $FS_CLI -x "hupall" >/dev/null 2>&1; sleep 1
 
+# ── 10. SP10: Lawful-intercept — IRI-only + CC-anchored intercepted calls ───
+mkdir -p /tmp/mm_fs/li/iri /tmp/mm_fs/li/cc
+$FS_CLI -x "mmtel li add sip:+911140445001@ims.test liid=VG1 scope=iri" >/dev/null 2>&1
+printf 'SEQUENTIAL\n+911140445001;+911140445007;3000;term\n' > /tmp/mm_fs/uac_li_iri.csv
+sipp 127.0.0.1:5080 -sf "$DIR/sipp/uac_call.xml" -inf /tmp/mm_fs/uac_li_iri.csv \
+	-m 1 -l 1 -timeout 60s -timeout_error -p 5071 -d 3000 >/dev/null 2>&1
+$FS_CLI -x "mmtel li remove sip:+911140445001@ims.test" >/dev/null 2>&1
+$FS_CLI -x "mmtel li add sip:+911140445001@ims.test liid=VG2 scope=iri+cc" >/dev/null 2>&1
+printf 'SEQUENTIAL\n+911140445001;+911140445007;4000;term\n' > /tmp/mm_fs/uac_li_cc.csv
+sipp 127.0.0.1:5080 -sf "$DIR/sipp/uac_call.xml" -inf /tmp/mm_fs/uac_li_cc.csv \
+	-m 1 -l 1 -timeout 60s -timeout_error -p 5072 -d 4000 >/dev/null 2>&1
+$FS_CLI -x "mmtel li remove sip:+911140445001@ims.test" >/dev/null 2>&1
+sleep 2
+
 # Unload mod_mmtel cleanly first so mod_mmtel_shutdown -> mm_redis_shutdown (redisFree) frees
 # the pooled hiredis connection buffers; otherwise a plain "shutdown now" force-kills FS before
 # module shutdown and those fixed connection sds buffers show as leaked under our own frames.
@@ -148,8 +162,8 @@ kill "$REDIS" 2>/dev/null
 OFFENDING=$(awk '
 /are (definitely|indirectly) lost/ { inrec = 1; rec = $0; next }
 inrec && /(at|by) 0x/ { rec = rec "\n" $0; next }
-inrec { if (rec !~ /fd_dict_new|os0dup_int|gnutls/ && rec ~ /mm_config|mm_redis|mm_analysis|mm_profile|mm_resolve|mm_services|mm_charging|mm_anchor|mm_transfer|mm_reg|mm_emerg|mm_stir|mm_roam|mod_mmtel/) print rec "\n"; inrec = 0; rec = "" }
-END { if (inrec && rec !~ /fd_dict_new|os0dup_int|gnutls/ && rec ~ /mm_config|mm_redis|mm_analysis|mm_profile|mm_resolve|mm_services|mm_charging|mm_anchor|mm_transfer|mm_reg|mm_emerg|mm_stir|mm_roam|mod_mmtel/) print rec }
+inrec { if (rec !~ /fd_dict_new|os0dup_int|gnutls/ && rec ~ /mm_config|mm_redis|mm_analysis|mm_profile|mm_resolve|mm_services|mm_charging|mm_anchor|mm_transfer|mm_reg|mm_emerg|mm_stir|mm_roam|mm_li|mod_mmtel/) print rec "\n"; inrec = 0; rec = "" }
+END { if (inrec && rec !~ /fd_dict_new|os0dup_int|gnutls/ && rec ~ /mm_config|mm_redis|mm_analysis|mm_profile|mm_resolve|mm_services|mm_charging|mm_anchor|mm_transfer|mm_reg|mm_emerg|mm_stir|mm_roam|mm_li|mod_mmtel/) print rec }
 ' "$VLOG")
 if [ -n "$OFFENDING" ]; then
 	echo "FAIL: leaks traced to mod_mmtel frames — see $VLOG"

@@ -1100,6 +1100,92 @@ scenario_roam_seam() {
 	mv "$F.bak" "$F"
 }
 
+scenario_li_x1() {
+    start_redis; start_fs
+    expect_api "mmtel li add sip:+911140445002@ims.test liid=W1 scope=iri" "\+OK warrant added" "X1 add warrant"
+    expect_api "mmtel li list admin" "warrant impu=sip:\+911140445002@ims.test liid=W1 scope=iri" "list shows the warrant"
+    # cluster-visibility: a second node over the same Redis would read the same key (raw GET stands in)
+    if [ -n "$(rcli GET mmtel:li:sip:+911140445002@ims.test)" ]; then PASS=$((PASS+1)); echo "PASS: warrant cluster-visible in redis";
+    else FAIL=$((FAIL+1)); echo "FAIL: warrant cluster-visible in redis"; fi
+    expect_api "mmtel li remove sip:+911140445002@ims.test" "\+OK warrant removed" "X1 remove warrant"
+    expect_api "mmtel li list admin" "warrants: 0" "list empty after remove"
+    stop_fs; stop_redis
+}
+
+scenario_li_admin() {
+    start_redis; start_fs
+    expect_api "mmtel li list" "\-ERR admin-gated" "list refused without the admin gate"
+    stop_fs; stop_redis
+}
+
+scenario_li_check() {
+    start_redis; start_fs
+    # non-target call first, on a clean log -> must be completely silent
+    call 9104 3
+    if grep -q "MM_LI" "$LOG"; then FAIL=$((FAIL+1)); echo "FAIL: non-target call emitted MM_LI";
+    else PASS=$((PASS+1)); echo "PASS: non-target call silent (no MM_LI)"; fi
+    # now warrant bob (+911140445002, the served IMPU of call 9101) and re-call
+    api "mmtel li add sip:+911140445002@ims.test liid=W1 scope=iri" >/dev/null
+    call 9101 3
+    expect_log "MM_LI iri liid=W1 event=setup" "warranted target -> setup IRI marker"
+    stop_fs; stop_redis
+}
+
+scenario_li_failopen() {
+    start_redis; start_fs
+    api "mmtel li add sip:+911140445002@ims.test liid=W1 scope=iri" >/dev/null
+    stop_redis; sleep 1
+    call 9101 3   # redis down at check time: fail-open -> call completes, no interception
+    expect_log "MM_PIPE dir=term impu=sip:\+911140445002@ims.test" "warranted call completes with redis down (fail-open)"
+    if grep -q "MM_LI iri" "$LOG"; then FAIL=$((FAIL+1)); echo "FAIL: interception attempted with redis down";
+    else PASS=$((PASS+1)); echo "PASS: no interception with redis down (fail-open)"; fi
+    stop_fs
+}
+
+scenario_li_status() {
+    start_redis; start_fs
+    expect_api "mmtel status" "li: mode=local warrants=0 hits=iri/0 cc/0" "status shows li line when configured"
+    stop_fs; stop_redis
+}
+
+scenario_li_inert() {
+    # no <lawful-intercept> block -> feature fully inert: no li: status line, no MM_LI marker.
+    local F="$DIR/fs_sandbox/conf/freeswitch.xml"
+    cp "$F" "$F.bak"
+    sed -i '/<lawful-intercept /,/<\/lawful-intercept>/d' "$F"
+    start_redis; start_fs
+    local out; out=$(api "mmtel status")
+    if echo "$out" | grep -q "^li:"; then FAIL=$((FAIL+1)); echo "FAIL: li status line present when block absent";
+    else PASS=$((PASS+1)); echo "PASS: no li status line when <lawful-intercept> absent (inert)"; fi
+    call 9101 2
+    if grep -q "MM_LI" "$LOG"; then FAIL=$((FAIL+1)); echo "FAIL: MM_LI marker emitted when block absent";
+    else PASS=$((PASS+1)); echo "PASS: no MM_LI marker when <lawful-intercept> absent (inert)"; fi
+    stop_fs; stop_redis
+    mv "$F.bak" "$F"
+}
+
+scenario_li_iri() {
+    gen_dnfile
+    mkdir -p /tmp/mm_fs/li/iri /tmp/mm_fs/li/cc
+    rm -f /tmp/mm_fs/li/iri/*.iri
+    start_redis; start_peer normal; start_fs
+    api "mmtel li add sip:+911140445001@ims.test liid=W1 scope=iri" >/dev/null
+    run_uac "+911140445001" "+911140445007" 3000 term
+    api "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2   # force CHANNEL_HANGUP_COMPLETE -> teardown IRI (mirrors scenario_charging)
+    local S=/tmp/mm_fs/li/iri/W1.iri
+    local ev
+    for ev in setup answer teardown; do
+        if grep -q "event=$ev" "$S" 2>/dev/null; then PASS=$((PASS+1)); echo "PASS: IRI sink has $ev record";
+        else FAIL=$((FAIL+1)); echo "FAIL: IRI sink missing $ev ($S)"; fi
+    done
+    # a non-target call writes no record
+    run_uac "+911140445006" "+911140445007" 2000 term
+    sleep 1
+    if ls /tmp/mm_fs/li/iri/*.iri 2>/dev/null | grep -qv "W1.iri"; then FAIL=$((FAIL+1)); echo "FAIL: non-target produced an IRI sink file";
+    else PASS=$((PASS+1)); echo "PASS: non-target produced no IRI sink file"; fi
+    stop_fs; stop_peer; stop_redis
+}
+
 scenario_roam_inert() {
 	# finding #1 regression: with NO <roaming> block the classifier must be fully inert —
 	# no MM_ROAM marker and no roaming: status line (byte-identical to SP1-8 deployments).
@@ -1117,7 +1203,88 @@ scenario_roam_inert() {
 	mv "$F.bak" "$F"
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert"
+scenario_li_supp() {
+    gen_dnfile
+    mkdir -p /tmp/mm_fs/li/iri
+    start_redis; start_peer normal; start_fs
+    api "mmtel li add sip:+911140445002@ims.test liid=W1 scope=iri" >/dev/null
+    run_uac "+911140445002" "+911140445007" 2000 term
+    expect_log "MM_LI iri liid=W1 event=supp-service:cdiv" "CDIV on a warranted target emits a supp-service IRI"
+    stop_fs; stop_peer; stop_redis
+}
+
+scenario_li_cc() {
+    gen_dnfile
+    mkdir -p /tmp/mm_fs/li/iri /tmp/mm_fs/li/cc
+    rm -f /tmp/mm_fs/li/cc/*.wav
+    start_redis; start_peer normal; start_fs
+    # iri+cc target -> full-media anchor + CC media artifact
+    api "mmtel li add sip:+911140445001@ims.test liid=W2 scope=iri+cc" >/dev/null
+    run_uac "+911140445001" "+911140445007" 4000 term
+    api "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2
+    expect_log "MM_ANCHOR mode=full impu=sip:\+911140445001@ims.test" "iri+cc target forced onto the full-media anchor"
+    if ls /tmp/mm_fs/li/cc/W2-*.wav >/dev/null 2>&1; then PASS=$((PASS+1)); echo "PASS: CC sink gained a media artifact";
+    else FAIL=$((FAIL+1)); echo "FAIL: CC sink missing media artifact"; fi
+    # iri-only target -> stays on bypass, no CC artifact
+    api "mmtel li remove sip:+911140445001@ims.test" >/dev/null
+    api "mmtel li add sip:+911140445001@ims.test liid=W3 scope=iri" >/dev/null
+    run_uac "+911140445001" "+911140445007" 3000 term
+    sleep 1
+    if ls /tmp/mm_fs/li/cc/W3-*.wav >/dev/null 2>&1; then FAIL=$((FAIL+1)); echo "FAIL: iri-only target was media-forked";
+    else PASS=$((PASS+1)); echo "PASS: iri-only target not media-forked (bypass path)"; fi
+    stop_fs; stop_peer; stop_redis
+}
+
+scenario_li_noalert() {
+    gen_dnfile
+    mkdir -p /tmp/mm_fs/li/iri
+    # baseline: identical terminating call with NO warrant
+    start_redis; start_peer normal; start_fs
+    run_uac "+911140445001" "+911140445007" 3000 term
+    grep "MM_PIPE dir=term impu=sip:+911140445001@ims.test" "$LOG" | tail -1 \
+        | sed 's/.*MM_PIPE/MM_PIPE/' > /tmp/mm_fs/li_base.txt
+    stop_fs
+    # same call WITH an iri warrant, on a fresh log
+    start_fs
+    api "mmtel li add sip:+911140445001@ims.test liid=W1 scope=iri" >/dev/null
+    run_uac "+911140445001" "+911140445007" 3000 term
+    grep "MM_PIPE dir=term impu=sip:+911140445001@ims.test" "$LOG" | tail -1 \
+        | sed 's/.*MM_PIPE/MM_PIPE/' > /tmp/mm_fs/li_warr.txt
+    if diff -q /tmp/mm_fs/li_base.txt /tmp/mm_fs/li_warr.txt >/dev/null; then
+        PASS=$((PASS+1)); echo "PASS: warranted-call pipeline decision identical to baseline (no-alerting)";
+    else
+        FAIL=$((FAIL+1)); echo "FAIL: warranted call MM_PIPE differs from baseline";
+        diff /tmp/mm_fs/li_base.txt /tmp/mm_fs/li_warr.txt || true
+    fi
+    # no LI state ever became an outbound SIP header
+    if grep -qiE "sip_(r?h)_.*(liid|lawful|intercept)" "$LOG"; then
+        FAIL=$((FAIL+1)); echo "FAIL: LI leaked into a SIP header var";
+    else
+        PASS=$((PASS+1)); echo "PASS: no LI-derived SIP header on the wire";
+    fi
+    # verstat/privacy unchanged (LI must not touch them)
+    stop_fs; stop_peer; stop_redis
+}
+
+scenario_li_seam() {
+    local F="$DIR/fs_sandbox/conf/freeswitch.xml"
+    gen_dnfile
+    mkdir -p /tmp/mm_fs/li/iri
+    rm -f /tmp/mm_fs/li/iri/*.iri
+    cp "$F" "$F.bak"
+    sed -i 's/<lawful-intercept mode="local"/<lawful-intercept mode="external"/' "$F"
+    start_redis; start_peer normal; start_fs
+    api "mmtel li add sip:+911140445001@ims.test liid=W1 scope=iri" >/dev/null
+    run_uac "+911140445001" "+911140445007" 3000 term
+    sleep 1
+    expect_log "MM_LI x2 mode=external not-configured" "external X2 logs the seam marker"
+    if grep -q "event=setup" /tmp/mm_fs/li/iri/W1.iri 2>/dev/null; then PASS=$((PASS+1)); echo "PASS: external mode still falls through to the local sink";
+    else FAIL=$((FAIL+1)); echo "FAIL: external mode lost the sink artifact"; fi
+    stop_fs; stop_peer; stop_redis
+    mv "$F.bak" "$F"
+}
+
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

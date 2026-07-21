@@ -14,6 +14,7 @@
 #include "mm_emerg.h"
 #include "mm_stir.h"
 #include "mm_roam.h"
+#include "mm_li.h"
 
 SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load);
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown);
@@ -98,6 +99,34 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 
 	mm_emerg_result_t emerg;
 	mm_emerg_classify(session, gen, callee_raw, &emerg);
+
+	mm_li_warrant_t liw;
+	memset(&liw, 0, sizeof(liw));
+	{
+		char peer_impu[256] = "";
+		/* ponytail: mirrors the served-IMPU canonicalization above (raw -> sip: URI ->
+		 * canonicalize); the served block isn't a shared helper, so this small parallel is
+		 * the smaller diff than refactoring working SP1 code. */
+		const char *peer_raw = term ? caller_raw : callee_raw;
+		if (!zstr(peer_raw)) {
+			char ptmp[256];
+			if (strchr(peer_raw, '@'))
+				switch_snprintf(ptmp, sizeof(ptmp), "%s%s",
+					strncasecmp(peer_raw, "sip", 3) ? "sip:" : "", peer_raw);
+			else
+				switch_snprintf(ptmp, sizeof(ptmp), "sip:%s@%s", peer_raw, gen->st.default_domain);
+			mm_profile_canonicalize_impu(ptmp, peer_impu, sizeof(peer_impu));
+		}
+		if (mm_li_check(gen, impu, peer_impu, &liw) != MM_LI_NONE) {
+			/* Internal (non-sip_h_) vars: reach the ANSWER/HANGUP events + supp-service points,
+			 * never render into an outbound SIP header. Same idiom as variable_mmtel_served_impu. */
+			switch_channel_set_variable(channel, "mmtel_li_active", "1");
+			switch_channel_set_variable(channel, "mmtel_li_liid", liw.liid);
+			switch_channel_set_variable(channel, "mmtel_li_scope",
+				liw.scope == MM_LI_IRI_CC ? "iri+cc" : "iri");
+			mm_li_iri(gen, liw.liid, "setup", NULL);   /* X2: session-setup IRI */
+		}
+	}
 
 	if (mm_profile_get(session, gen, impu, &profile) != SWITCH_STATUS_SUCCESS) {
 		mm_config_release(gen);
@@ -230,6 +259,7 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 				mm_media_announce(session, gen, id);   /* early-media announcement if configured */
 				switch_core_session_execute_application(session, "respond", resp);
 				switch_channel_hangup(channel, SWITCH_CAUSE_CALL_REJECTED);
+				mm_li_iri_ch(session, gen, "supp-service:barring");   /* IRI only on a real reject, not a dry_run probe */
 			}
 			mm_config_release(gen);
 			return;
@@ -250,7 +280,7 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 	mm_reg_dialog_incr(impu, gen->st.dialog_count_ttl);
 	switch_channel_set_variable(channel, "mmtel_dlg_impu", impu);
 
-	if (mm_anchor_needs(&profile) || roam.needs_anchor) {
+	if (mm_anchor_needs(&profile) || roam.needs_anchor || liw.scope == MM_LI_IRI_CC) {
 		switch_channel_set_variable(channel, "mmtel_anchor", "1");
 		/* mmtel_served_impu already set unconditionally above (line ~174) */
 		/* Export call_source so the REFER handler can re-analyse the transfer target
@@ -260,6 +290,8 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 			switch_channel_set_variable(channel, "mmtel_prbt", profile.prbt_code);
 		else if (profile.network_ringback)
 			switch_channel_set_variable(channel, "mmtel_rbt", "1");
+		if (liw.scope == MM_LI_IRI_CC)
+			mm_li_cc_attach(session, gen, &liw);   /* X3: fork media on the anchored leg */
 	}
 
 	/* CONF (TS 24.605): a call to the conference-factory URI joins a local mod_conference room
@@ -294,7 +326,7 @@ SWITCH_STANDARD_API(mmtel_api_function)
 	int argc;
 
 	if (zstr(cmd)) {
-		stream->write_function(stream, "-ERR usage: mmtel status|anchors|reload|flush_cache|analyze|mwi|register|unregister|reg|emerg|stir|roam\n");
+		stream->write_function(stream, "-ERR usage: mmtel status|anchors|reload|flush_cache|analyze|mwi|register|unregister|reg|emerg|stir|roam|li\n");
 		return SWITCH_STATUS_SUCCESS;
 	}
 	mydata = strdup(cmd);
@@ -354,6 +386,16 @@ SWITCH_STANDARD_API(mmtel_api_function)
 						sg, pa, fa, sm);
 				else
 					stream->write_function(stream, "stir: not-configured\n");
+			}
+			{
+				mm_li_cfg_t *l = &gen->li;
+				if (l->configured) {
+					uint32_t li_iri = 0, li_cc = 0;
+					mm_li_counts(&li_iri, &li_cc);
+					stream->write_function(stream,
+						"li: mode=%s warrants=%d hits=iri/%u cc/%u\n",
+						l->mode, mm_li_warrant_count(), li_iri, li_cc);
+				}
 			}
 			mm_config_release(gen);
 		} else {
@@ -537,6 +579,48 @@ SWITCH_STANDARD_API(mmtel_api_function)
 			stream->write_function(stream, "-ERR usage: mmtel stir sign <orig> <dest> | verify <identity> [dest]\n");
 			mm_config_release(gen);
 		}
+	} else if (!strcasecmp(argv[0], "li") && argc >= 2) {
+		mm_cfg_gen_t *gen = mm_config_acquire();
+		if (!gen) {
+			stream->write_function(stream, "-ERR no config\n");
+		} else if (!gen->li.configured) {
+			stream->write_function(stream, "-ERR lawful-intercept not configured\n");
+			mm_config_release(gen);
+		} else if (!strcasecmp(argv[1], "add") && argc >= 4) {
+			char liid[64] = "", scope[16] = "iri", x2[64] = "", x3[64] = "";
+			int i;
+			for (i = 3; i < argc; i++) {
+				if (!strncasecmp(argv[i], "liid=", 5))      switch_copy_string(liid, argv[i] + 5, sizeof(liid));
+				else if (!strncasecmp(argv[i], "scope=", 6)) switch_copy_string(scope, argv[i] + 6, sizeof(scope));
+				else if (!strncasecmp(argv[i], "x2=", 3))    switch_copy_string(x2, argv[i] + 3, sizeof(x2));
+				else if (!strncasecmp(argv[i], "x3=", 3))    switch_copy_string(x3, argv[i] + 3, sizeof(x3));
+			}
+			if (mm_li_warrant_add(gen, argv[2], liid, scope, x2, x3) == SWITCH_STATUS_SUCCESS)
+				stream->write_function(stream, "+OK warrant added\n");
+			else
+				stream->write_function(stream, "-ERR add failed (bad liid/ref or redis down)\n");
+			mm_config_release(gen);
+		} else if (!strcasecmp(argv[1], "remove") && argc >= 3) {
+			if (mm_li_warrant_remove(argv[2]) == SWITCH_STATUS_SUCCESS)
+				stream->write_function(stream, "+OK warrant removed\n");
+			else
+				stream->write_function(stream, "-ERR remove failed\n");
+			mm_config_release(gen);
+		} else if (!strcasecmp(argv[1], "list")) {
+			if (argc >= 3 && !strcasecmp(argv[2], "admin")) {
+				mm_li_warrant_list(stream);   /* admin-gated dump; ACL the API in production */
+			} else {
+				switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_WARNING,
+					"MM_LI list refused: missing admin gate\n");
+				stream->write_function(stream,
+					"-ERR admin-gated: use 'mmtel li list admin' (ACL the FS API in production)\n");
+			}
+			mm_config_release(gen);
+		} else {
+			stream->write_function(stream,
+				"-ERR usage: mmtel li add <impu> liid=<id> scope=iri|iri+cc [x2=<ref> x3=<ref>] | remove <impu> | list admin\n");
+			mm_config_release(gen);
+		}
 	} else {
 		stream->write_function(stream, "-ERR unknown subcommand\n");
 	}
@@ -596,10 +680,12 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load)
 				   "Run the MMTel service pipeline on an ISC leg",
 				   mmtel_inbound_function, "direction=orig|term", SAF_SUPPORT_NOMEDIA);
 	SWITCH_ADD_API(api_interface, "mmtel", "MMTel AS API", mmtel_api_function,
-				   "status|anchors|reload|flush_cache [impu]|analyze <number> [calling|called] [call-source=<cs>] [pani=<hdr>]|mwi <impu> messages-waiting=yes|no [voice-new=N voice-old=N account=<uri>]|register <impu> contact=<uri> [expires=N gruu=<uri> q=.. call-id=.. associated=impu,impu]|unregister <impu> [contact=<uri>]|reg <impu>|stir");
+				   "status|anchors|reload|flush_cache [impu]|analyze <number> [calling|called] [call-source=<cs>] [pani=<hdr>]|mwi <impu> messages-waiting=yes|no [voice-new=N voice-old=N account=<uri>]|register <impu> contact=<uri> [expires=N gruu=<uri> q=.. call-id=.. associated=impu,impu]|unregister <impu> [contact=<uri>]|reg <impu>|stir|li");
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_charging_on_hangup, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_anchor_on_hangup, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_reg_on_hangup, NULL);
+	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_ANSWER, NULL, mm_li_on_answer, NULL);
+	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_li_on_hangup, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CUSTOM, "sofia::transferor", mm_transfer_on_refer, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CUSTOM, "sofia::register",   mm_reg_on_register, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CUSTOM, "sofia::unregister", mm_reg_on_register, NULL);
@@ -613,6 +699,8 @@ SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown)
 	switch_event_unbind_callback(mm_charging_on_hangup);
 	switch_event_unbind_callback(mm_anchor_on_hangup);
 	switch_event_unbind_callback(mm_reg_on_hangup);
+	switch_event_unbind_callback(mm_li_on_answer);
+	switch_event_unbind_callback(mm_li_on_hangup);
 	switch_event_unbind_callback(mm_transfer_on_refer);
 	switch_event_unbind_callback(mm_reg_on_register);
 	mm_charging_shutdown();   /* cancel pending quota tasks before this .so unmaps */

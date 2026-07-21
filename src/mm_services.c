@@ -3,6 +3,7 @@
 #include "mm_anchor.h"
 #include "mm_media.h"
 #include "mm_reg.h"
+#include "mm_li.h"
 
 int mm_services_caller_anonymous(switch_channel_t *channel)
 {
@@ -95,6 +96,7 @@ static void mm_divert(switch_core_session_t *session, mm_cfg_gen_t *gen,
 	mm_analysis_run(gen->analysis, target, 1, p->call_source, pani, cur);
 	switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
 					  "MM_DIVERT cause=%d -> %s (diversion %d)\n", hi_cause, cur->number, *diversions);
+	mm_li_iri_ch(session, gen, "supp-service:cdiv");
 }
 
 switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *gen,
@@ -181,10 +183,12 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 			switch_channel_set_variable(channel, "sip_rh_P-Asserted-Identity", "<sip:anonymous@anonymous.invalid>");
 		}
 
-		if (term && p->cw_active && diversions == 0)
+		if (term && p->cw_active && diversions == 0) {
 			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
 			                  "MM_CW active=1 busy=%d%s\n", callee_busy,
 			                  cw ? " alert_info_armed=call-waiting" : "");
+			mm_li_iri_ch(session, gen, "supp-service:cw");
+		}
 
 		if (term && diversions == 0 && callee_busy && !p->cw_active) {
 			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
