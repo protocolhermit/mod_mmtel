@@ -504,3 +504,109 @@ partners=<n> hits=lbo/<n> trf/<n> home/<n>` when `<roaming>` is configured.
   off the home PLMN identity.
 - **`mode="external"` RAVEL query is a stub.** Wire a live RAVEL/AS HTTP query at the
   external branch of `mm_roam_classify` in `src/mm_roam.c`.
+
+## Lawful Interception — X1 / X2 / X3 (SP10)
+
+Sub-project 10 adds carrier-mandatory Lawful Interception (`mmtel.md` §12.1; TS 33.107 /
+TS 33.108) as a **silent, warrant-driven overlay** — invisible to the intercepted
+subscriber, with real LIG (LI Gateway) transport left as a `mode="external"` seam.
+
+- **X1 (administration)** — provision/list/revoke interception warrants keyed by target
+  IMPU. Warrants are **dynamic runtime state in Redis** (cluster-visible; any node
+  intercepts the target regardless of which node the call lands on), **never config** —
+  provisioned via the `mmtel li` API.
+- **X2 (IRI — Intercept Related Information)** — silently mirror the target's SIP signaling
+  events (setup, answer, supplementary-service changes, teardown) as IRI records.
+- **X3 (CC — Content of Communication)** — for an `iri+cc` warrant, media-anchor the call
+  and replicate the RTP to a sink.
+
+### Configuration (`<lawful-intercept>` block inside `mmtel.conf`)
+
+Only the **delivery/transport** config lives here — **warrants are never in config**.
+
+```xml
+<lawful-intercept mode="local">                 <!-- local (sink proof) | external (real LIG, stub) -->
+  <param name="iri-sink" value="/opt/mmtel/li/iri"/>   <!-- local-mode X2 sink dir -->
+  <param name="cc-sink"  value="/opt/mmtel/li/cc"/>    <!-- local-mode X3 media sink dir -->
+  <!-- named delivery endpoints referenced by warrant x2=/x3= (keeps LIG topology out of Redis) -->
+  <endpoint name="lig-1" x2="sip:x2@lig.secure.example" x3="sip:x3@lig.secure.example"/>
+</lawful-intercept>
+```
+
+**Opt-in by presence:** with **no `<lawful-intercept>` block**, the feature is fully inert —
+no Redis lookup is even attempted, no `MM_LI` marker, no `li:` status line — byte-identical
+to a pre-SP10 deployment.
+
+### Provisioning warrants (X1)
+
+    mmtel li add <impu> liid=<id> scope=iri|iri+cc [x2=<ref> x3=<ref>]
+    mmtel li remove <impu>
+    mmtel li list admin        -- ADMIN-GATED (see Security below)
+
+`scope=iri` captures signaling only; `scope=iri+cc` additionally forces the media anchor and
+forks the RTP. `x2`/`x3` are **references** into the config `<endpoint>` table (topology stays
+in config, not in the warrant). Warrants persist until explicitly revoked (no TTL).
+
+### How it works
+
+1. **Silent check** — early in `mmtel_inbound_function` (right after the served IMPU resolve
+   and the SP7 emergency classify), `mm_li_check` does one Redis GET on the served IMPU and,
+   for termination, the peer/caller IMPU (intercept the target whether calling or called).
+   A miss is the common zero-cost path; **Redis-down fails open** (no interception, the call
+   is unaffected).
+2. **X2 IRI** — on a hit, IRI records are emitted at `setup` / `answer` / `teardown` (via the
+   CHANNEL_ANSWER and CHANNEL_HANGUP_COMPLETE binds) and at supplementary-service decision
+   points (`cdiv` / `cw` / `barring`). `mode="local"` appends to the IRI sink file;
+   `mode="external"` logs a seam marker and falls through to the sink so nothing is lost.
+3. **X3 CC** — an `iri+cc` warrant ORs into the SP3 full-media anchor decision and
+   `switch_ivr_record_session` forks the media to `<cc-sink>/<liid>-<uuid>.wav`. An `iri`-only
+   target stays on the bypass fast path.
+
+### No-alerting (silence by construction)
+
+Interception adds **no** SIP header toward the target, no announcement, no charging change, no
+`verstat`/`Privacy` change. LI state rides a single internal channel var (`mmtel_li_liid`, no
+`sip_h_` prefix — never reaches the wire) plus call-local C state; all `MM_LI` markers are
+`DEBUG`-level, and target identities are never logged. The **only** observable difference for a
+`cc` target is that the call is media-anchored (an operational reality of X3).
+
+### Log markers (all DEBUG)
+
+- `MM_LI iri liid=<id> event=<setup|answer|teardown|supp-service:cdiv|cw|barring>` — an IRI record.
+- `MM_LI cc liid=<id> sink=<path>` — X3 media fork attached.
+- `MM_LI x2 mode=external not-configured` / `MM_LI x3 mode=external not-configured` — seam stub fires.
+
+### Status
+
+    mmtel status
+
+The `li:` line reports `mode=<local|external> warrants=<n> hits=iri/<n> cc/<n>` when
+`<lawful-intercept>` is configured — **counts only, never identities**.
+
+### Security
+
+LI is the highest-sensitivity subsystem — the security posture is the feature:
+
+- **Warrant store is access-gated.** `mmtel li list` is refused without the explicit `admin`
+  argument. This in-module keyword is a documented marker: **real access control is an ACL on
+  the FreeSWITCH event-socket / API in production** (an in-module command carries no caller
+  identity to authorize). ACL the `mmtel:li:` Redis key-space separately from the rest of `mmtel:*`.
+- **No tipping-off, by construction** (see No-alerting above).
+- **Topology hiding.** Warrants carry endpoint *references*, not LIG addresses; the address
+  table is config-only. A Redis compromise yields target identities (ACL-protected) but not the
+  delivery topology.
+- **Fail-open on infrastructure, fail-closed on authorisation.** Redis down ⇒ no interception
+  that call (never break service); a warrant that *is* read is always honoured.
+
+### Accepted limitations
+
+- **Real X1/X2/X3 wire transport is a seam.** SP10 proves the interception logic against local
+  sinks; the ETSI TS 102 232 / 3GPP TS 33.108 encodings and IPsec tunnel are the `mode="external"`
+  integration job (deferred). Endpoint ref→address resolution against the config `<endpoint>`
+  table lands with that transport — in `mode="local"` no LIG address is materialised anywhere.
+- **X3 forces the anchor.** A `cc` target's calls always take the full-media anchored path and
+  pay its media cost — unavoidable for content replication on a bypass-media AS.
+- **Delivery is best-effort.** A failed IRI/CC write is logged for the operator but never
+  degrades or drops the target's call (silence outranks delivery guarantees at the AS layer).
+- **Node-local anchor.** A `cc` intercept survives only on the node carrying the anchored call
+  (SP12 scope).
