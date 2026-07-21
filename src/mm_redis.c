@@ -182,9 +182,13 @@ int mm_redis_scan_del(const char *pattern)
 			set_up(0);
 			return -1;
 		}
-		cursor = strtoll(rep->element[0]->str, NULL, 10);
+		cursor = (rep->element[0]->type == REDIS_REPLY_STRING && rep->element[0]->str)
+		         ? strtoll(rep->element[0]->str, NULL, 10) : 0;
 		for (i = 0; i < rep->element[1]->elements; i++) {
-			redisReply *d = redisCommand(c, "DEL %s", rep->element[1]->element[i]->str);
+			redisReply *e = rep->element[1]->element[i];
+			redisReply *d;
+			if (e->type != REDIS_REPLY_STRING || !e->str) continue;
+			d = redisCommand(c, "DEL %s", e->str);
 			if (!d) {
 				freeReplyObject(rep);
 				release(slot, 1);
@@ -218,9 +222,15 @@ int mm_redis_scan(const char *pattern, char keys[][256], int max)
             set_up(0);
             return -1;
         }
-        cursor = strtoll(rep->element[0]->str, NULL, 10);
+        /* Guard each reply element before dereferencing ->str (mirrors mm_redis_get's type
+         * check): a correct Redis returns string elements, but a malformed reply must not
+         * NULL-deref on this warrant-enumeration path. Bad cursor -> end scan; bad key -> skip. */
+        cursor = (rep->element[0]->type == REDIS_REPLY_STRING && rep->element[0]->str)
+                 ? strtoll(rep->element[0]->str, NULL, 10) : 0;
         for (i = 0; i < rep->element[1]->elements && n < max; i++) {
-            switch_copy_string(keys[n], rep->element[1]->element[i]->str, 256);
+            redisReply *e = rep->element[1]->element[i];
+            if (e->type != REDIS_REPLY_STRING || !e->str) continue;
+            switch_copy_string(keys[n], e->str, 256);
             n++;
         }
         freeReplyObject(rep);
