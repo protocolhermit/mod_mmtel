@@ -1,20 +1,41 @@
 #include "mm_redis.h"
+#include "mm_crc16.h"
 #include <hiredis/hiredis.h>
 
 #define MM_REDIS_MAX_POOL 32
+#define MM_CNODE_MAX      64
+#define MM_REDIS_SLOTS    16384
+#define MM_EXEC_MAX_REDIRECT 5
 
-static struct {
+typedef struct {
 	char host[64];
 	int port;
-	int timeout_ms;
-	int pool_size;
-	char prefix[32];
+	redisContext *conns[MM_REDIS_MAX_POOL];
+	int in_use[MM_REDIS_MAX_POOL];
+	int is_master;                 /* learned from CLUSTER SLOTS */
+} mm_cnode_t;
+
+static struct {
+	/* --- SP1 single-endpoint state (used when ha.cluster == 0) --- */
+	char host[64];
+	int port;
 	char endpoint[80];
 	redisContext *conns[MM_REDIS_MAX_POOL];
 	int in_use[MM_REDIS_MAX_POOL];
-	switch_mutex_t *mutex;
 	int up;            /* last-op health, drives the status line + warn-on-transition */
+
+	/* --- shared --- */
+	int timeout_ms;
+	int pool_size;
+	char prefix[32];
+	switch_mutex_t *mutex;
 	mm_redis_ha_cfg_t ha;   /* cluster/DR config; ha.cluster==0 => SP1 single-endpoint */
+
+	/* --- cluster state (used when ha.cluster == 1) --- */
+	mm_cnode_t nodes[MM_CNODE_MAX];
+	int node_count;
+	int16_t slot_owner[MM_REDIS_SLOTS];   /* node index per slot, -1 = unknown */
+	int slot_map_valid;
 } R;
 
 static redisContext *rconnect(void)
@@ -75,6 +96,218 @@ static void release(int slot, int broken)
 	switch_mutex_unlock(R.mutex);
 }
 
+/* ==== cluster client (used when R.ha.cluster == 1) ==== */
+
+static redisContext *cnode_connect(mm_cnode_t *nd)
+{
+	struct timeval tv = { R.timeout_ms / 1000, (R.timeout_ms % 1000) * 1000 };
+	redisContext *c = redisConnectWithTimeout(nd->host, nd->port, tv);
+	if (!c || c->err) { if (c) redisFree(c); return NULL; }
+	redisSetTimeout(c, tv);
+	return c;
+}
+
+/* Find or create a node table entry for host:port. Caller holds R.mutex. */
+static int cnode_find_or_add(const char *host, int port)
+{
+	int i;
+	for (i = 0; i < R.node_count; i++)
+		if (R.nodes[i].port == port && !strcmp(R.nodes[i].host, host)) return i;
+	if (R.node_count >= MM_CNODE_MAX) return -1;
+	i = R.node_count++;
+	memset(&R.nodes[i], 0, sizeof(R.nodes[i]));
+	switch_snprintf(R.nodes[i].host, sizeof(R.nodes[i].host), "%s", host);
+	R.nodes[i].port = port;
+	return i;
+}
+
+/* Acquire a live connection from node idx's pool; returns slot or -1. */
+static int cnode_acquire(int idx, redisContext **out)
+{
+	mm_cnode_t *nd = &R.nodes[idx];
+	int i;
+	switch_mutex_lock(R.mutex);
+	for (i = 0; i < R.pool_size; i++) {
+		if (nd->in_use[i]) continue;
+		nd->in_use[i] = 1;
+		switch_mutex_unlock(R.mutex);
+		if (!nd->conns[i]) nd->conns[i] = cnode_connect(nd);
+		if (nd->conns[i]) { *out = nd->conns[i]; return i; }
+		switch_mutex_lock(R.mutex);
+		nd->in_use[i] = 0;
+	}
+	switch_mutex_unlock(R.mutex);
+	return -1;
+}
+
+static void cnode_release(int idx, int slot, int broken)
+{
+	mm_cnode_t *nd = &R.nodes[idx];
+	switch_mutex_lock(R.mutex);
+	if (broken && nd->conns[slot]) { redisFree(nd->conns[slot]); nd->conns[slot] = NULL; }
+	nd->in_use[slot] = 0;
+	switch_mutex_unlock(R.mutex);
+}
+
+/* Issue CLUSTER SLOTS against any reachable node and (re)build slot_owner[].
+ * Caller must NOT hold R.mutex. Returns 0 on success, -1 if no node answered. */
+static int slot_map_build(void)
+{
+	int seed, got = 0;
+	/* Try each known node until one answers CLUSTER SLOTS. */
+	for (seed = 0; seed < R.node_count && !got; seed++) {
+		redisContext *c = NULL;
+		int ps = cnode_acquire(seed, &c);
+		redisReply *rep;
+		size_t i;
+		if (ps < 0) continue;
+		rep = redisCommand(c, "CLUSTER SLOTS");
+		if (!rep || rep->type != REDIS_REPLY_ARRAY) {
+			if (rep) freeReplyObject(rep);
+			cnode_release(seed, ps, 1);
+			continue;
+		}
+		switch_mutex_lock(R.mutex);
+		memset(R.slot_owner, -1, sizeof(R.slot_owner));
+		for (i = 0; i < rep->elements; i++) {
+			redisReply *range = rep->element[i];   /* [start, end, [ip,port,id], ...replicas] */
+			int start, end, s, idx;
+			const char *mip; int mport;
+			if (range->type != REDIS_REPLY_ARRAY || range->elements < 3) continue;
+			start = (int)range->element[0]->integer;
+			end   = (int)range->element[1]->integer;
+			if (range->element[2]->type != REDIS_REPLY_ARRAY ||
+			    range->element[2]->elements < 2) continue;
+			mip   = range->element[2]->element[0]->str;
+			mport = (int)range->element[2]->element[1]->integer;
+			if (!mip) continue;
+			idx = cnode_find_or_add(mip, mport);
+			if (idx < 0) continue;
+			R.nodes[idx].is_master = 1;
+			for (s = start; s <= end && s < MM_REDIS_SLOTS; s++) R.slot_owner[s] = (int16_t)idx;
+		}
+		R.slot_map_valid = 1;
+		switch_mutex_unlock(R.mutex);
+		freeReplyObject(rep);
+		cnode_release(seed, ps, 0);
+		got = 1;
+	}
+	return got ? 0 : -1;
+}
+
+/* Parse "MOVED 3999 127.0.0.1:6381" / "ASK 3999 127.0.0.1:6381" -> host,port.
+ * Returns 1 on parse success. */
+static int parse_redirect(const char *err, char *host, size_t hlen, int *port)
+{
+	const char *sp = strrchr(err, ' ');   /* last field is host:port */
+	const char *colon;
+	if (!sp) return 0;
+	sp++;
+	colon = strrchr(sp, ':');
+	if (!colon) return 0;
+	switch_snprintf(host, hlen, "%.*s", (int)(colon - sp), sp);
+	*port = atoi(colon + 1);
+	return *port > 0;
+}
+
+/* Execute one single-key command in cluster mode, following MOVED/ASK.
+ * Caller frees the returned reply; NULL => hard failure (health already updated).
+ *
+ * ponytail: ASK is followed with a LOCAL forced-node index (forced_idx) that pins the
+ * one immediate retry to the ASK target without touching the shared slot_owner[] map —
+ * mutating the shared map for an ASK would misroute other threads' ops that legitimately
+ * hash to the pinned slot. MOVED (a real ownership change) does refresh the map globally.
+ * Swap in hiredis-cluster if multi-key/ASK churn ever grows. */
+static redisReply *mm_exec_cluster(const char *key, const char *fmt, va_list ap)
+{
+	int slot = mm_key_hash_slot(key);
+	int idx, redirects = 0, asking = 0, forced_idx = -1;
+	if (!R.slot_map_valid && slot_map_build() < 0) { set_up(0); return NULL; }
+
+	for (;;) {
+		redisContext *c = NULL;
+		int ps;
+		redisReply *rep;
+		va_list ap2;
+
+		if (forced_idx >= 0) {
+			idx = forced_idx;
+			forced_idx = -1;             /* one-shot: this retry only */
+		} else {
+			switch_mutex_lock(R.mutex);
+			idx = (slot >= 0) ? R.slot_owner[slot] : -1;
+			switch_mutex_unlock(R.mutex);
+			if (idx < 0) {                       /* unknown slot: rebuild once */
+				if (redirects++ >= MM_EXEC_MAX_REDIRECT || slot_map_build() < 0) { set_up(0); return NULL; }
+				switch_mutex_lock(R.mutex); idx = R.slot_owner[slot]; switch_mutex_unlock(R.mutex);
+				if (idx < 0) { set_up(0); return NULL; }
+			}
+		}
+
+		ps = cnode_acquire(idx, &c);
+		if (ps < 0) {                        /* node unreachable: rebuild map, retry bounded */
+			if (redirects++ >= MM_EXEC_MAX_REDIRECT) { set_up(0); return NULL; }
+			slot_map_build();
+			continue;
+		}
+		if (asking) { redisReply *a = redisCommand(c, "ASKING"); if (a) freeReplyObject(a); asking = 0; }
+
+		va_copy(ap2, ap);
+		rep = redisvCommand(c, fmt, ap2);
+		va_end(ap2);
+
+		if (!rep) { cnode_release(idx, ps, 1); set_up(0); return NULL; }
+
+		if (rep->type == REDIS_REPLY_ERROR && rep->str &&
+		    (!strncmp(rep->str, "MOVED ", 6) || !strncmp(rep->str, "ASK ", 4))) {
+			int is_ask = (rep->str[0] == 'A');
+			char rhost[64]; int rport;
+			int ok = parse_redirect(rep->str, rhost, sizeof(rhost), &rport);
+			freeReplyObject(rep);
+			cnode_release(idx, ps, 0);
+			if (!ok || redirects++ >= MM_EXEC_MAX_REDIRECT) { set_up(0); return NULL; }
+			if (is_ask) {
+				int t;
+				switch_mutex_lock(R.mutex);
+				t = cnode_find_or_add(rhost, rport);
+				switch_mutex_unlock(R.mutex);
+				if (t < 0) { set_up(0); return NULL; }
+				forced_idx = t;              /* pin next iteration to the ASK target */
+				asking = 1;
+			} else {
+				slot_map_build();            /* MOVED: refresh and retry */
+				slot = mm_key_hash_slot(key);
+			}
+			continue;
+		}
+
+		cnode_release(idx, ps, 0);
+		set_up(1);
+		return rep;
+	}
+}
+
+/* Public single-key executor: dispatches to cluster or SP1 single-endpoint. */
+static redisReply *mm_exec(const char *key, const char *fmt, ...)
+{
+	va_list ap;
+	redisReply *rep;
+	va_start(ap, fmt);
+	if (R.ha.cluster) {
+		rep = mm_exec_cluster(key, fmt, ap);
+	} else {
+		redisContext *c = NULL;
+		int slot = acquire(&c);
+		if (slot < 0) { va_end(ap); return NULL; }
+		rep = redisvCommand(c, fmt, ap);
+		if (!rep) { release(slot, 1); set_up(0); va_end(ap); return NULL; }
+		release(slot, 0);
+		set_up(1);
+	}
+	va_end(ap);
+	return rep;
+}
+
 switch_status_t mm_redis_init(switch_memory_pool_t *pool, const char *host, int port,
 							  int timeout_ms, int pool_size, const char *key_prefix,
 							  const mm_redis_ha_cfg_t *ha)
@@ -99,28 +332,36 @@ switch_status_t mm_redis_init(switch_memory_pool_t *pool, const char *host, int 
 			release(slot, rep == NULL);
 		}
 	}
+	if (R.ha.cluster) {
+		int i;
+		switch_mutex_lock(R.mutex);
+		memset(R.slot_owner, -1, sizeof(R.slot_owner));
+		for (i = 0; i < R.ha.primary_count; i++)
+			cnode_find_or_add(R.ha.primary[i].host, R.ha.primary[i].port);
+		switch_mutex_unlock(R.mutex);
+		if (slot_map_build() == 0) set_up(1);   /* one node answered => cluster reachable */
+	}
 	return SWITCH_STATUS_SUCCESS;  /* redis down is non-fatal by design */
 }
 
 void mm_redis_shutdown(void)
 {
-	int i;
+	int i, j;
 	for (i = 0; i < MM_REDIS_MAX_POOL; i++) {
 		if (R.conns[i]) { redisFree(R.conns[i]); R.conns[i] = NULL; }
 	}
+	for (i = 0; i < R.node_count; i++)
+		for (j = 0; j < MM_REDIS_MAX_POOL; j++)
+			if (R.nodes[i].conns[j]) { redisFree(R.nodes[i].conns[j]); R.nodes[i].conns[j] = NULL; }
 }
 
 switch_status_t mm_redis_get(const char *key, char **out_val)
 {
-	redisContext *c = NULL;
-	redisReply *rep;
-	int slot = acquire(&c);
+	redisReply *rep = mm_exec(key, "GET %s", key);
 	switch_status_t st;
 
 	*out_val = NULL;
-	if (slot < 0) return SWITCH_STATUS_FALSE;
-	rep = redisCommand(c, "GET %s", key);
-	if (!rep) { release(slot, 1); set_up(0); return SWITCH_STATUS_FALSE; }
+	if (!rep) return SWITCH_STATUS_FALSE;
 	if (rep->type == REDIS_REPLY_STRING) {
 		*out_val = malloc(rep->len + 1);
 		memcpy(*out_val, rep->str, rep->len);
@@ -132,57 +373,39 @@ switch_status_t mm_redis_get(const char *key, char **out_val)
 		st = SWITCH_STATUS_FALSE;
 	}
 	freeReplyObject(rep);
-	release(slot, 0);
-	set_up(1);
 	return st;
 }
 
 switch_status_t mm_redis_setex(const char *key, int ttl_s, const char *val)
 {
-	redisContext *c = NULL;
-	redisReply *rep;
-	int slot = acquire(&c);
-
-	if (slot < 0) return SWITCH_STATUS_FALSE;
-	if (ttl_s > 0) rep = redisCommand(c, "SETEX %s %d %b", key, ttl_s, val, strlen(val));
-	else rep = redisCommand(c, "SET %s %b", key, val, strlen(val));
-	if (!rep) { release(slot, 1); set_up(0); return SWITCH_STATUS_FALSE; }
+	redisReply *rep = (ttl_s > 0)
+		? mm_exec(key, "SETEX %s %d %b", key, ttl_s, val, strlen(val))
+		: mm_exec(key, "SET %s %b", key, val, strlen(val));
+	if (!rep) return SWITCH_STATUS_FALSE;
 	freeReplyObject(rep);
-	release(slot, 0);
-	set_up(1);
 	return SWITCH_STATUS_SUCCESS;
 }
 
 switch_status_t mm_redis_del(const char *key)
 {
-	redisContext *c = NULL;
-	redisReply *rep;
-	int slot = acquire(&c);
-
-	if (slot < 0) return SWITCH_STATUS_FALSE;
-	rep = redisCommand(c, "DEL %s", key);
-	if (!rep) { release(slot, 1); set_up(0); return SWITCH_STATUS_FALSE; }
+	redisReply *rep = mm_exec(key, "DEL %s", key);
+	if (!rep) return SWITCH_STATUS_FALSE;
 	freeReplyObject(rep);
-	release(slot, 0);
-	set_up(1);
 	return SWITCH_STATUS_SUCCESS;
 }
 
-int mm_redis_scan_del(const char *pattern)
+/* SCAN+DEL on one connection: each matched key is DELeted on the node it was scanned
+ * from (in cluster mode that node owns the slot, so the DEL is correctly routed).
+ * Returns count deleted, or -1 on a broken/malformed reply (caller marks conn broken). */
+static int scan_del_one_node(redisContext *c, const char *pattern)
 {
-	redisContext *c = NULL;
-	int slot = acquire(&c);
 	long long cursor = 0;
 	int deleted = 0;
-
-	if (slot < 0) return -1;
 	do {
 		redisReply *rep = redisCommand(c, "SCAN %lld MATCH %s COUNT 500", cursor, pattern);
 		size_t i;
 		if (!rep || rep->type != REDIS_REPLY_ARRAY || rep->elements != 2) {
 			if (rep) freeReplyObject(rep);
-			release(slot, 1);
-			set_up(0);
 			return -1;
 		}
 		cursor = (rep->element[0]->type == REDIS_REPLY_STRING && rep->element[0]->str)
@@ -192,37 +415,55 @@ int mm_redis_scan_del(const char *pattern)
 			redisReply *d;
 			if (e->type != REDIS_REPLY_STRING || !e->str) continue;
 			d = redisCommand(c, "DEL %s", e->str);
-			if (!d) {
-				freeReplyObject(rep);
-				release(slot, 1);
-				set_up(0);
-				return -1;
-			}
+			if (!d) { freeReplyObject(rep); return -1; }
 			deleted += (int)d->integer;
 			freeReplyObject(d);
 		}
 		freeReplyObject(rep);
 	} while (cursor != 0);
-	release(slot, 0);
-	set_up(1);
 	return deleted;
 }
 
-int mm_redis_scan(const char *pattern, char keys[][256], int max)
+int mm_redis_scan_del(const char *pattern)
 {
-    redisContext *c = NULL;
-    int slot = acquire(&c);
-    long long cursor = 0;
-    int n = 0;
+	if (R.ha.cluster) {
+		/* SCAN is not slot-routed: iterate every master; delete each key on its owner. */
+		int idx, deleted = 0, any = 0;
+		if (!R.slot_map_valid && slot_map_build() < 0) return -1;
+		for (idx = 0; idx < R.node_count; idx++) {
+			redisContext *c = NULL; int ps, r;
+			if (!R.nodes[idx].is_master) continue;
+			ps = cnode_acquire(idx, &c);
+			if (ps < 0) continue;
+			r = scan_del_one_node(c, pattern);
+			cnode_release(idx, ps, r < 0);
+			if (r < 0) continue;
+			deleted += r; any = 1;
+		}
+		if (any) set_up(1);
+		return any ? deleted : -1;
+	}
+	{   /* SP1 single-endpoint path (unchanged behaviour) */
+		redisContext *c = NULL;
+		int slot = acquire(&c), r;
+		if (slot < 0) return -1;
+		r = scan_del_one_node(c, pattern);
+		release(slot, r < 0);
+		set_up(r >= 0);
+		return r;
+	}
+}
 
-    if (slot < 0) return -1;
+/* Run the SCAN cursor loop on one connection, appending keys starting at index n.
+ * Returns the new count, or -1 on a malformed/broken reply (caller marks conn broken). */
+static int scan_one_node_collect(redisContext *c, const char *pattern, char keys[][256], int max, int n)
+{
+    long long cursor = 0;
     do {
         redisReply *rep = redisCommand(c, "SCAN %lld MATCH %s COUNT 500", cursor, pattern);
         size_t i;
         if (!rep || rep->type != REDIS_REPLY_ARRAY || rep->elements != 2) {
             if (rep) freeReplyObject(rep);
-            release(slot, 1);
-            set_up(0);
             return -1;
         }
         /* Guard each reply element before dereferencing ->str (mirrors mm_redis_get's type
@@ -238,30 +479,52 @@ int mm_redis_scan(const char *pattern, char keys[][256], int max)
         }
         freeReplyObject(rep);
     } while (cursor != 0 && n < max);
-    release(slot, 0);
-    set_up(1);
     return n;
+}
+
+int mm_redis_scan(const char *pattern, char keys[][256], int max)
+{
+    int n = 0;
+    if (R.ha.cluster) {
+        /* SCAN is not slot-routed: iterate every master node and union results. */
+        int idx, any = 0;
+        if (!R.slot_map_valid && slot_map_build() < 0) return -1;
+        for (idx = 0; idx < R.node_count && n < max; idx++) {
+            redisContext *c = NULL; int ps, r;
+            if (!R.nodes[idx].is_master) continue;
+            ps = cnode_acquire(idx, &c);
+            if (ps < 0) continue;
+            r = scan_one_node_collect(c, pattern, keys, max, n);
+            cnode_release(idx, ps, r < 0);
+            if (r < 0) continue;
+            n = r; any = 1;
+        }
+        if (any) set_up(1);
+        return any ? n : -1;
+    }
+    {   /* SP1 single-endpoint path (unchanged behaviour) */
+        redisContext *c = NULL;
+        int slot = acquire(&c), r;
+        if (slot < 0) return -1;
+        r = scan_one_node_collect(c, pattern, keys, max, 0);
+        release(slot, r < 0);
+        set_up(r >= 0);
+        return r;
+    }
 }
 
 switch_status_t mm_redis_incrby(const char *key, long delta, int ttl_s, long *out)
 {
-	redisContext *c = NULL;
-	redisReply *rep;
-	int slot = acquire(&c);
-
-	if (slot < 0) return SWITCH_STATUS_FALSE;
-	rep = redisCommand(c, "INCRBY %s %ld", key, delta);
-	if (!rep) { release(slot, 1); set_up(0); return SWITCH_STATUS_FALSE; }
-	if (rep->type != REDIS_REPLY_INTEGER) { freeReplyObject(rep); release(slot, 0); set_up(1); return SWITCH_STATUS_FALSE; }
+	redisReply *rep = mm_exec(key, "INCRBY %s %ld", key, delta);
+	if (!rep) return SWITCH_STATUS_FALSE;
+	if (rep->type != REDIS_REPLY_INTEGER) { freeReplyObject(rep); return SWITCH_STATUS_FALSE; }
 	*out = (long)rep->integer;
 	freeReplyObject(rep);
 	if (ttl_s > 0) {
-		rep = redisCommand(c, "EXPIRE %s %d", key, ttl_s);
-		if (!rep) { release(slot, 1); set_up(0); return SWITCH_STATUS_FALSE; }
+		rep = mm_exec(key, "EXPIRE %s %d", key, ttl_s);
+		if (!rep) return SWITCH_STATUS_FALSE;
 		freeReplyObject(rep);
 	}
-	release(slot, 0);
-	set_up(1);
 	return SWITCH_STATUS_SUCCESS;
 }
 
