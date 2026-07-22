@@ -14,6 +14,7 @@ static struct {
 	int in_use[MM_REDIS_MAX_POOL];
 	switch_mutex_t *mutex;
 	int up;            /* last-op health, drives the status line + warn-on-transition */
+	mm_redis_ha_cfg_t ha;   /* cluster/DR config; ha.cluster==0 => SP1 single-endpoint */
 } R;
 
 static redisContext *rconnect(void)
@@ -75,9 +76,11 @@ static void release(int slot, int broken)
 }
 
 switch_status_t mm_redis_init(switch_memory_pool_t *pool, const char *host, int port,
-							  int timeout_ms, int pool_size, const char *key_prefix)
+							  int timeout_ms, int pool_size, const char *key_prefix,
+							  const mm_redis_ha_cfg_t *ha)
 {
 	memset(&R, 0, sizeof(R));
+	if (ha) R.ha = *ha;
 	switch_snprintf(R.host, sizeof(R.host), "%s", host);
 	R.port = port;
 	R.timeout_ms = timeout_ms > 0 ? timeout_ms : 100;

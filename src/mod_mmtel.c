@@ -688,6 +688,8 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load)
 		if ((env = getenv("MMTEL_REDIS_TIMEOUT_MS"))) rtmo = atoi(env);
 		if ((env = getenv("MMTEL_REDIS_POOL_SIZE"))) rpool = atoi(env);
 		if ((env = getenv("MMTEL_REDIS_KEY_PREFIX"))) switch_snprintf(prefix, sizeof(prefix), "%s", env);
+		mm_redis_ha_cfg_t ha;
+		memset(&ha, 0, sizeof(ha));
 		switch_xml_t bxml, bcfg;
 		if ((bxml = switch_xml_open_cfg("mmtel.conf", &bcfg, NULL))) {
 			switch_xml_t settings = switch_xml_child(bcfg, "settings"), param;
@@ -702,9 +704,10 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load)
 					else if (!strcasecmp(name, "redis-key-prefix")) switch_snprintf(prefix, sizeof(prefix), "%s", val);
 				}
 			}
+			mm_config_parse_ha(bcfg, &ha);
 			switch_xml_free(bxml);
 		}
-		mm_redis_init(pool, host, rport, rtmo, rpool, prefix);
+		mm_redis_init(pool, host, rport, rtmo, rpool, prefix, &ha);
 	}
 	{
 		char err[256];
