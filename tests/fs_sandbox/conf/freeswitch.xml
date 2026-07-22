@@ -124,6 +124,12 @@
       </profiles>
     </configuration>
     <configuration name="mmtel.conf" description="MMTel AS">
+      <!-- SP12 HA/DR (off by default; tests inject a live <ha> block):
+      <ha redis-cluster="true" failover-threshold="3" failback-probe-secs="10">
+        <primary><node host="127.0.0.1" port="7000"/><node host="127.0.0.1" port="7001"/><node host="127.0.0.1" port="7002"/></primary>
+        <dr><node host="127.0.0.1" port="7100"/><node host="127.0.0.1" port="7101"/><node host="127.0.0.1" port="7102"/></dr>
+      </ha>
+      -->
       <settings>
         <param name="scscf-gateway" value="scscf"/>
         <param name="profile-cache-ttl" value="300"/>

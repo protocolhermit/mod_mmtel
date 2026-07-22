@@ -30,4 +30,10 @@ int mm_redis_up(void);
 const char *mm_redis_prefix(void);
 const char *mm_redis_endpoint(void);
 
+int mm_redis_ha_cluster(void);
+int mm_redis_ha_active_dr(void);
+int mm_redis_ha_nodes_reachable(void);
+int mm_redis_ha_slot_coverage(void);
+int mm_redis_ha_failover_count(void);
+
 #endif

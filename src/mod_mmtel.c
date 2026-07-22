@@ -344,6 +344,15 @@ SWITCH_STANDARD_API(mmtel_api_function)
 		stream->write_function(stream, "mod_mmtel: up\n");
 		if (mm_redis_up()) stream->write_function(stream, "redis: connected (%s)\n", mm_redis_endpoint());
 		else stream->write_function(stream, "redis: down (%s)\n", mm_redis_endpoint());
+		if (mm_redis_ha_cluster()) {
+			stream->write_function(stream,
+				"ha: cluster=on active-dc=%s nodes-reachable=%d slot-coverage=%d/16384 failovers=%d\n",
+				mm_redis_ha_active_dr() ? "dr" : "primary",
+				mm_redis_ha_nodes_reachable(), mm_redis_ha_slot_coverage(),
+				mm_redis_ha_failover_count());
+		} else {
+			stream->write_function(stream, "ha: cluster=off\n");
+		}
 		if (gen) {
 			stream->write_function(stream,
 				"config: source=%s scscf-gateway=%s profile-cache-ttl=%d max-diversions=%d no-reply-timer=%d on-hss-failure=%s on-ocs-failure=%s default-domain=%s\n",

@@ -36,6 +36,8 @@ static struct {
 	int node_count;
 	int16_t slot_owner[MM_REDIS_SLOTS];   /* node index per slot, -1 = unknown */
 	int slot_map_valid;
+	int active_dr;         /* 1 = currently serving DR cluster (Task 5) */
+	int failover_count;    /* cumulative primary->DR switches (Task 5) */
 } R;
 
 static redisContext *rconnect(void)
@@ -546,3 +548,31 @@ int mm_redis_up(void)
 
 const char *mm_redis_prefix(void)   { return R.prefix; }
 const char *mm_redis_endpoint(void) { return R.endpoint; }
+
+int mm_redis_ha_cluster(void) { return R.ha.cluster; }
+int mm_redis_ha_active_dr(void) { return R.active_dr; }
+
+int mm_redis_ha_nodes_reachable(void)
+{
+	int i, j, live = 0;
+	switch_mutex_lock(R.mutex);
+	for (i = 0; i < R.node_count; i++) {
+		int has = 0;
+		for (j = 0; j < R.pool_size; j++) if (R.nodes[i].conns[j]) { has = 1; break; }
+		/* count a node reachable if it has an open conn OR was just added (untried) */
+		if (has || R.nodes[i].is_master) live++;
+	}
+	switch_mutex_unlock(R.mutex);
+	return live;
+}
+
+int mm_redis_ha_slot_coverage(void)
+{
+	int s, c = 0;
+	switch_mutex_lock(R.mutex);
+	for (s = 0; s < MM_REDIS_SLOTS; s++) if (R.slot_owner[s] >= 0) c++;
+	switch_mutex_unlock(R.mutex);
+	return c;
+}
+
+int mm_redis_ha_failover_count(void) { return R.failover_count; }
