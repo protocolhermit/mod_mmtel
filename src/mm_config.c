@@ -407,6 +407,26 @@ static void parse_lawful(switch_xml_t cfg, mm_li_cfg_t *l)
     }
 }
 
+static void parse_imssf(switch_xml_t cfg, mm_imssf_cfg_t *m)
+{
+	switch_xml_t im, t, p;
+	memset(m, 0, sizeof(*m));
+	if (!(im = switch_xml_child(cfg, "im-ssf"))) return;   /* absent -> inert */
+	m->configured = 1;
+	m->enabled = switch_true(switch_xml_attr_soft(im, "enabled"));
+	for (t = switch_xml_child(im, "trigger"); t; t = t->next) {
+		const char *dp = switch_xml_attr_soft(t, "dp");
+		if      (!strcasecmp(dp, "setup"))      m->arm[0] = 1;
+		else if (!strcasecmp(dp, "answer"))     m->arm[1] = 1;
+		else if (!strcasecmp(dp, "disconnect")) m->arm[2] = 1;
+		else if (!strcasecmp(dp, "ss"))         m->arm[3] = 1;
+	}
+	for (p = switch_xml_child(im, "param"); p; p = p->next) {
+		if (!strcasecmp(switch_xml_attr_soft(p, "name"), "require-subscription"))
+			m->require_subscription = switch_true(switch_xml_attr_soft(p, "value"));
+	}
+}
+
 switch_status_t mm_config_load_and_swap(int startup, char *errbuf, size_t errlen)
 {
 	switch_xml_t xml = NULL, cfg = NULL;
@@ -455,6 +475,7 @@ switch_status_t mm_config_load_and_swap(int startup, char *errbuf, size_t errlen
 	parse_stir(cfg, &gen->stir, gen->pool);
 	parse_roaming(cfg, &gen->roam);
 	parse_lawful(cfg, &gen->li);
+	parse_imssf(cfg, &gen->imssf);
 
 	/* atomic cutover: single pointer store under the mutex */
 	switch_mutex_lock(C.mutex);

@@ -15,6 +15,7 @@
 #include "mm_stir.h"
 #include "mm_roam.h"
 #include "mm_li.h"
+#include "mm_imssf.h"
 
 SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load);
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown);
@@ -258,6 +259,7 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 				switch_core_session_execute_application(session, "respond", resp);
 				switch_channel_hangup(channel, SWITCH_CAUSE_CALL_REJECTED);
 				mm_li_iri_ch(session, gen, "supp-service:barring");   /* IRI only on a real reject, not a dry_run probe */
+				mm_imssf_fire(session, gen, MM_IMSSF_DP_SS, "barring");
 			}
 			mm_config_release(gen);
 			return;
@@ -271,6 +273,12 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 
 	/* Registration-state gating: reachability + busy snapshot BEFORE counting this call. */
 	switch_channel_set_variable(channel, "mmtel_served_impu", impu);
+	switch_channel_set_variable(channel, "mmtel_direction", term ? "term" : "orig");
+	if (profile.camel_active) {
+		switch_channel_set_variable(channel, "mmtel_camel_active", "1");
+		if (!zstr(profile.camel_service_key))
+			switch_channel_set_variable(channel, "mmtel_camel_service_key", profile.camel_service_key);
+	}
 	if (term) {
 		int busy = mm_reg_dialog_count(impu) >= 1;
 		switch_channel_set_variable(channel, "mmtel_callee_busy", busy ? "1" : "0");
@@ -314,6 +322,7 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 		}
 	}
 
+	mm_imssf_fire(session, gen, MM_IMSSF_DP_SETUP, "pre-route");
 	mm_services_route(session, gen, &profile, &callee_res, term);
 	mm_config_release(gen);
 }
@@ -324,7 +333,7 @@ SWITCH_STANDARD_API(mmtel_api_function)
 	int argc;
 
 	if (zstr(cmd)) {
-		stream->write_function(stream, "-ERR usage: mmtel status|anchors|reload|flush_cache|analyze|mwi|register|unregister|reg|emerg|stir|roam|li\n");
+		stream->write_function(stream, "-ERR usage: mmtel status|anchors|reload|flush_cache|analyze|mwi|register|unregister|reg|emerg|stir|roam|li|imssf\n");
 		return SWITCH_STATUS_SUCCESS;
 	}
 	mydata = strdup(cmd);
@@ -393,6 +402,19 @@ SWITCH_STANDARD_API(mmtel_api_function)
 					stream->write_function(stream,
 						"li: mode=%s warrants=%d hits=iri/%u cc/%u\n",
 						l->mode, mm_li_warrant_count(), li_iri, li_cc);
+				}
+			}
+			{
+				mm_imssf_cfg_t *m = &gen->imssf;
+				if (m->configured) {
+					uint32_t c[MM_IMSSF_DP_COUNT] = { 0 };
+					mm_imssf_counts(c);
+					stream->write_function(stream,
+						"imssf: enabled=%s armed=setup/%d,answer/%d,disconnect/%d,ss/%d require-subscription=%s hits=s/%u,a/%u,d/%u,ss/%u\n",
+						m->enabled ? "on" : "off",
+						m->arm[0], m->arm[1], m->arm[2], m->arm[3],
+						m->require_subscription ? "on" : "off",
+						c[0], c[1], c[2], c[3]);
 				}
 			}
 			mm_config_release(gen);
@@ -619,6 +641,24 @@ SWITCH_STANDARD_API(mmtel_api_function)
 				"-ERR usage: mmtel li add <impu> liid=<id> scope=iri|iri+cc [x2=<ref> x3=<ref>] | remove <impu> | list admin\n");
 			mm_config_release(gen);
 		}
+	} else if (!strcasecmp(argv[0], "imssf")) {
+		mm_cfg_gen_t *gen = mm_config_acquire();
+		if (!gen) { stream->write_function(stream, "-ERR no config\n"); }
+		else if (argv[1] && !strcasecmp(argv[1], "test") && argv[2]) {
+			mm_imssf_dp_t dp = MM_IMSSF_DP_SETUP;
+			int i;
+			for (i = 3; i < argc; i++) {
+				if      (!strcasecmp(argv[i], "dp=setup"))      dp = MM_IMSSF_DP_SETUP;
+				else if (!strcasecmp(argv[i], "dp=answer"))     dp = MM_IMSSF_DP_ANSWER;
+				else if (!strcasecmp(argv[i], "dp=disconnect")) dp = MM_IMSSF_DP_DISCONNECT;
+				else if (!strcasecmp(argv[i], "dp=ss"))         dp = MM_IMSSF_DP_SS;
+			}
+			mm_imssf_test(gen, argv[2], dp, stream);
+			mm_config_release(gen);
+		} else {
+			stream->write_function(stream, "-ERR usage: mmtel imssf test <impu> [dp=setup|answer|disconnect|ss]\n");
+			mm_config_release(gen);
+		}
 	} else {
 		stream->write_function(stream, "-ERR unknown subcommand\n");
 	}
@@ -678,12 +718,15 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load)
 				   "Run the MMTel service pipeline on an ISC leg",
 				   mmtel_inbound_function, "direction=orig|term", SAF_SUPPORT_NOMEDIA);
 	SWITCH_ADD_API(api_interface, "mmtel", "MMTel AS API", mmtel_api_function,
-				   "status|anchors|reload|flush_cache [impu]|analyze <number> [calling|called] [call-source=<cs>] [pani=<hdr>]|mwi <impu> messages-waiting=yes|no [voice-new=N voice-old=N account=<uri>]|register <impu> contact=<uri> [expires=N gruu=<uri> q=.. call-id=.. associated=impu,impu]|unregister <impu> [contact=<uri>]|reg <impu>|stir|li");
+				   "status|anchors|reload|flush_cache [impu]|analyze <number> [calling|called] [call-source=<cs>] [pani=<hdr>]|mwi <impu> messages-waiting=yes|no [voice-new=N voice-old=N account=<uri>]|register <impu> contact=<uri> [expires=N gruu=<uri> q=.. call-id=.. associated=impu,impu]|unregister <impu> [contact=<uri>]|reg <impu>|stir|li|imssf");
+	switch_event_reserve_subclass(MM_IMSSF_EVENT_SUBCLASS);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_charging_on_hangup, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_anchor_on_hangup, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_reg_on_hangup, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_ANSWER, NULL, mm_li_on_answer, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_li_on_hangup, NULL);
+	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_ANSWER, NULL, mm_imssf_on_answer, NULL);
+	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_imssf_on_hangup, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CUSTOM, "sofia::transferor", mm_transfer_on_refer, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CUSTOM, "sofia::register",   mm_reg_on_register, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CUSTOM, "sofia::unregister", mm_reg_on_register, NULL);
@@ -699,6 +742,9 @@ SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown)
 	switch_event_unbind_callback(mm_reg_on_hangup);
 	switch_event_unbind_callback(mm_li_on_answer);
 	switch_event_unbind_callback(mm_li_on_hangup);
+	switch_event_unbind_callback(mm_imssf_on_answer);
+	switch_event_unbind_callback(mm_imssf_on_hangup);
+	switch_event_free_subclass(MM_IMSSF_EVENT_SUBCLASS);
 	switch_event_unbind_callback(mm_transfer_on_refer);
 	switch_event_unbind_callback(mm_reg_on_register);
 	mm_charging_shutdown();   /* cancel pending quota tasks before this .so unmaps */

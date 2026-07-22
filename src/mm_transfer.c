@@ -5,6 +5,7 @@
 #include "mm_services.h"
 #include "mm_charging.h"
 #include "mm_anchor.h"
+#include "mm_imssf.h"
 
 /* Empirical (S0b probe + Task 11 FS source inspection): sofia::transferor event headers for ECT.
  * Blind REFER (sofia.c:9526):
@@ -168,6 +169,7 @@ void mm_transfer_on_refer(switch_event_t *event)
 			switch_core_session_rwunlock(xs); mm_config_release(gen); return;
 		}
 	}
+	mm_imssf_fire(xs, gen, MM_IMSSF_DP_SS, "ect");
 	switch_core_session_rwunlock(xs);
 
 	if (!is_attended) {

@@ -1284,7 +1284,116 @@ scenario_li_seam() {
     mv "$F.bak" "$F"
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert"
+scenario_imssf_status() {
+	start_redis; start_fs
+	expect_api "mmtel status" "imssf: enabled=on armed=setup/1,answer/1,disconnect/1,ss/1 require-subscription=off hits=s/0,a/0,d/0,ss/0" \
+		"status reports the parsed <im-ssf> block"
+	stop_fs; stop_redis
+}
+
+scenario_imssf_test() {
+	start_redis; start_fs
+	expect_api "mmtel imssf test sip:+911140445001@ims.test dp=setup" "dp=setup enabled=1 armed=1 require-subscription=0 served=sip:\+911140445001@ims.test -> would-fire" \
+		"imssf test reports an armed setup DP as would-fire"
+	expect_log "MM_IMSSF dp=setup served=sip:\+911140445001@ims.test .* detail=test" \
+		"imssf test fires a setup event marker"
+	stop_fs; stop_redis
+}
+
+scenario_imssf_inert() {
+	# no <im-ssf> block -> feature fully inert: no imssf: status line, no MM_IMSSF marker.
+	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
+	cp "$F" "$F.bak"
+	sed -i '/<im-ssf /,/<\/im-ssf>/d' "$F"
+	start_redis; start_fs
+	local out; out=$(api "mmtel status")
+	if echo "$out" | grep -q "^imssf:"; then FAIL=$((FAIL+1)); echo "FAIL: imssf status line present when block absent";
+	else PASS=$((PASS+1)); echo "PASS: no imssf status line when <im-ssf> absent (inert)"; fi
+	call 9101 2
+	if grep -q "MM_IMSSF" "$LOG"; then FAIL=$((FAIL+1)); echo "FAIL: MM_IMSSF marker emitted when block absent";
+	else PASS=$((PASS+1)); echo "PASS: no MM_IMSSF marker when <im-ssf> absent (inert)"; fi
+	stop_fs; stop_redis
+	mv "$F.bak" "$F"
+}
+
+# Arm ONLY the setup DP -> a call fires exactly a setup event and no answer/disconnect.
+scenario_imssf_arming() {
+	gen_dnfile
+	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
+	cp "$F" "$F.bak"
+	# drop the answer/disconnect/ss triggers, keep setup
+	sed -i '/<trigger dp="answer"\/>/d;/<trigger dp="disconnect"\/>/d;/<trigger dp="ss"\/>/d' "$F"
+	start_redis; start_peer normal; start_fs
+	run_uac "+911140445001" "+911140445007" 3000 term
+	api "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2
+	if grep -q "MM_IMSSF dp=setup" "$LOG"; then PASS=$((PASS+1)); echo "PASS: setup DP fired";
+	else FAIL=$((FAIL+1)); echo "FAIL: setup DP did not fire"; fi
+	if grep -qE "MM_IMSSF dp=(answer|disconnect)" "$LOG"; then FAIL=$((FAIL+1)); echo "FAIL: disarmed DP fired";
+	else PASS=$((PASS+1)); echo "PASS: disarmed answer/disconnect DPs silent"; fi
+	stop_fs; stop_peer; stop_redis
+	mv "$F.bak" "$F"
+}
+
+# All core DPs armed -> a completed call fires setup, answer, disconnect with the served impu.
+scenario_imssf_full() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	run_uac "+911140445001" "+911140445007" 3000 term
+	api "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2
+	local dp
+	for dp in setup answer disconnect; do
+		if grep -q "MM_IMSSF dp=$dp served=sip:+911140445001@ims.test" "$LOG"; then PASS=$((PASS+1)); echo "PASS: $dp DP fired with served impu";
+		else FAIL=$((FAIL+1)); echo "FAIL: $dp DP missing or wrong served impu"; fi
+	done
+	stop_fs; stop_peer; stop_redis
+}
+
+# Charging correlation: the answer DP carries the Ro CCR-I Session-Id (non-empty).
+scenario_imssf_correlation() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	run_uac "+911140445001" "+911140445007" 3000 term
+	api "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2
+	if grep -E "MM_IMSSF dp=answer .*ro-session-id=[^-]" "$LOG" >/dev/null; then PASS=$((PASS+1)); echo "PASS: answer DP carries a Ro session-id";
+	else FAIL=$((FAIL+1)); echo "FAIL: answer DP missing ro-session-id"; fi
+	stop_fs; stop_peer; stop_redis
+}
+
+# A diverting call (CFU on +911140445002) additionally fires an ss (cdiv) event.
+scenario_imssf_ss() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	run_uac "+911140445002" "+911140445007" 2000 term
+	sleep 1
+	if grep -q "MM_IMSSF dp=ss .*detail=cdiv" "$LOG"; then PASS=$((PASS+1)); echo "PASS: CDIV fires an ss DP (detail=cdiv)";
+	else FAIL=$((FAIL+1)); echo "FAIL: CDIV did not fire an ss DP"; fi
+	stop_fs; stop_peer; stop_redis
+}
+
+# require-subscription="true": a CAMEL subscriber fires (with service-key), a plain one does not.
+scenario_imssf_subscription() {
+	gen_dnfile
+	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
+	cp "$F" "$F.bak"
+	sed -i 's/name="require-subscription" value="false"/name="require-subscription" value="true"/' "$F"
+	start_redis; start_peer normal; start_fs
+	# CAMEL subscriber -> fires, and the setup event carries service-key=101
+	run_uac "+911140445070" "+911140445007" 2500 term
+	sleep 1
+	if grep -q "MM_IMSSF dp=setup served=sip:+911140445070@ims.test" "$LOG"; then PASS=$((PASS+1)); echo "PASS: CAMEL subscriber fires";
+	else FAIL=$((FAIL+1)); echo "FAIL: CAMEL subscriber did not fire"; fi
+	expect_api "mmtel imssf test sip:+911140445070@ims.test dp=setup" "would-fire" "imssf test still would-fire for armed DP"
+	# plain subscriber -> no events, on a fresh log
+	stop_fs; start_fs
+	run_uac "+911140445071" "+911140445007" 2500 term
+	sleep 1
+	if grep -q "MM_IMSSF dp=setup served=sip:+911140445071@ims.test" "$LOG"; then FAIL=$((FAIL+1)); echo "FAIL: non-CAMEL subscriber fired under require-subscription";
+	else PASS=$((PASS+1)); echo "PASS: non-CAMEL subscriber suppressed under require-subscription"; fi
+	stop_fs; stop_peer; stop_redis
+	mv "$F.bak" "$F"
+}
+
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

@@ -235,6 +235,13 @@
         </vs>
         <spam threshold="75" action="voicemail" target="sip:vm@ims.test" announce-id="spam"/>
       </stir>
+      <im-ssf enabled="true">
+        <trigger dp="setup"/>
+        <trigger dp="answer"/>
+        <trigger dp="disconnect"/>
+        <trigger dp="ss"/>
+        <param name="require-subscription" value="false"/>
+      </im-ssf>
     </configuration>
     <configuration name="conference.conf" description="Conference">
       <profiles>

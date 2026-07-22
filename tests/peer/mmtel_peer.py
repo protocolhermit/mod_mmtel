@@ -109,6 +109,13 @@ PROFILES = {
         '<rule id="cfnrc"><conditions><not-reachable/></conditions>'
         '<target>sip:+911140445099@ims.test</target></rule>'
         '</communication-diversion>'),
+    # SP11: CAMEL subscriber — require-subscription="true" must fire for this one.
+    "sip:+911140445070@ims.test": simservs(
+        "csDelhi",
+        '<camel-subscription-info active="true"><service-key>101</service-key>'
+        '</camel-subscription-info>'),
+    # SP11: plain subscriber (no camel) — require-subscription="true" must NOT fire.
+    "sip:+911140445071@ims.test": simservs("csDelhi"),
 }
 
 

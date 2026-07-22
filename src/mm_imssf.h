@@ -1,0 +1,36 @@
+#ifndef MM_IMSSF_H
+#define MM_IMSSF_H
+#include <switch.h>
+#include "mm_config.h"
+
+#define MM_IMSSF_EVENT_SUBCLASS "mmtel::imssf"
+
+/* DP index MUST match mm_imssf_cfg_t.arm[] order in mm_config.h. */
+typedef enum {
+	MM_IMSSF_DP_SETUP = 0,    /* CAMEL DP2 Collected_Info analogue — call setup, pre-route */
+	MM_IMSSF_DP_ANSWER,       /* DP7 O_Answer / T_Answer analogue */
+	MM_IMSSF_DP_DISCONNECT,   /* DP9 O_Disconnect / T_Disconnect analogue */
+	MM_IMSSF_DP_SS,           /* supplementary-service invocation (CDIV/ECT/CW/barring) */
+	MM_IMSSF_DP_COUNT
+} mm_imssf_dp_t;
+
+/* Fire an mmtel::imssf event for an armed DP off a live session (setup / ss).
+ * Non-blocking; no-op when the feature is off, the DP is disarmed, or the
+ * subscription gate fails. */
+void mm_imssf_fire(switch_core_session_t *session, mm_cfg_gen_t *gen,
+                   mm_imssf_dp_t dp, const char *detail);
+
+/* CHANNEL_ANSWER / CHANNEL_HANGUP_COMPLETE binds: fire ANSWER / DISCONNECT
+ * from event headers (no live session needed). Acquire config internally. */
+void mm_imssf_on_answer(switch_event_t *event);
+void mm_imssf_on_hangup(switch_event_t *event);
+
+/* Debug hook for `mmtel imssf test`: build + fire one DP against the running
+ * config (respecting arming + subscription gates) and print the header set. */
+void mm_imssf_test(mm_cfg_gen_t *gen, const char *impu, mm_imssf_dp_t dp,
+                   switch_stream_handle_t *stream);
+
+/* Per-DP process-global fire counters (index by mm_imssf_dp_t). */
+void mm_imssf_counts(uint32_t out[MM_IMSSF_DP_COUNT]);
+
+#endif

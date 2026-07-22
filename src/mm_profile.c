@@ -165,6 +165,12 @@ switch_status_t mm_profile_parse(const char *xml_str, mmtel_session_profile_t *o
 	}
 	if ((node = switch_xml_child(root, "network-ringback")) &&
 		switch_true(switch_xml_attr_soft(node, "active"))) out->network_ringback = 1;
+	if ((node = switch_xml_child(root, "camel-subscription-info")) &&
+		switch_true(switch_xml_attr_soft(node, "active"))) {
+		switch_xml_t sk = switch_xml_child(node, "service-key");
+		out->camel_active = 1;
+		if (sk && !zstr(sk->txt)) switch_set_string(out->camel_service_key, sk->txt);
+	}
 	switch_xml_free(root);
 	return SWITCH_STATUS_SUCCESS;
 }

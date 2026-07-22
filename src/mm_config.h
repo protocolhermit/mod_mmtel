@@ -116,6 +116,13 @@ typedef struct mm_li_cfg {
 	int  endpoint_count;
 } mm_li_cfg_t;
 
+typedef struct mm_imssf_cfg {
+	int  configured;              /* <im-ssf> present */
+	int  enabled;                 /* enabled="true" */
+	int  arm[4];                  /* [0]=setup [1]=answer [2]=disconnect [3]=ss */
+	int  require_subscription;    /* gate emit on profile camel-subscription-info */
+} mm_imssf_cfg_t;
+
 typedef struct mm_cfg_gen {
 	switch_memory_pool_t *pool;
 	int refs;
@@ -126,6 +133,7 @@ typedef struct mm_cfg_gen {
 	mm_stir_cfg_t stir;             /* SP8: STIR/SHAKEN */
 	mm_roam_cfg_t roam;             /* SP9: roaming (LBO/RAVEL/TRF) */
 	mm_li_cfg_t li;                 /* SP10: lawful interception (X1/X2/X3) */
+	mm_imssf_cfg_t imssf;           /* SP11: IM-SSF DP event hook */
 	char source[16];                /* "xml" | "redis" */
 } mm_cfg_gen_t;
 

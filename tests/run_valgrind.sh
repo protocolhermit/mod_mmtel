@@ -136,6 +136,13 @@ $FS_CLI -x "mmtel reload" >/dev/null 2>&1; sleep 3
 # ── 9. SP9: Roaming — exercise mm_roam classify + LBO pipeline path under valgrind ──
 $FS_CLI -x "originate loopback/9170/default &park()" >/dev/null 2>&1; sleep 2; $FS_CLI -x "hupall" >/dev/null 2>&1; sleep 1
 
+# ── 11. SP11: IM-SSF — all four DPs (setup/answer/disconnect/ss) under the leak gate ──
+# +911140445002 has CFU active → triggers setup + answer + disconnect + ss(cdiv) events.
+printf 'SEQUENTIAL\n+911140445002;+911140445007;2500;term\n' > /tmp/mm_fs/uac_imssf.csv
+sipp 127.0.0.1:5080 -sf "$DIR/sipp/uac_call.xml" -inf /tmp/mm_fs/uac_imssf.csv \
+	-m 1 -l 1 -timeout 120s -p 5073 >/dev/null 2>&1
+$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 3
+
 # ── 10. SP10: Lawful-intercept — IRI-only + CC-anchored intercepted calls ───
 mkdir -p /tmp/mm_fs/li/iri /tmp/mm_fs/li/cc
 $FS_CLI -x "mmtel li add sip:+911140445001@ims.test liid=VG1 scope=iri" >/dev/null 2>&1
