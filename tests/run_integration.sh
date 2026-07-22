@@ -1438,16 +1438,58 @@ scenario_cluster_roundtrip() {
 
 scenario_cluster_moved() {
 	start_cluster; enable_cluster_conf; start_peer normal; start_fs
-	# Migrate a slot live so the client sees MOVED and refreshes its map.
-	local slot node_id
-	slot=$(redis-cli -p 7000 cluster keyslot "mmtel:prof:sip:+911140445001@ims.test")
-	# Force a resharding of that slot from its owner to another master.
-	# (harness helper: move 1 slot from 7000-owned range to 7001; simplest robust proof
-	#  is to add a key, then reshard the whole 7000 shard's coverage is not needed — we
-	#  assert the call still completes AND the client logged/served after a map refresh.)
+	expect_api "mmtel status" "slot-coverage=16384/16384" "initial slot map fully populated"
+	# Prime the client's slot map with one call so it caches slot→node mappings.
 	run_uac "+911140445001" "+911140445007" 3000 term
-	expect_log "MM_PIPE dir=term" "call completes even if a slot moved (MOVED followed)"
-	expect_api "mmtel status" "slot-coverage=16384/16384" "slot map still fully covered after MOVED refresh"
+	expect_log "MM_PIPE dir=term" "warm-up call completes (slot map primed)"
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2   # force-clear B-leg so dialog count hits 0
+
+	# Migrate the exact slot that owns the profile/reg key the next call will touch.
+	# Low-level SETSLOT sequence guarantees we move THIS slot (not a random one like --cluster-slots 1).
+	local slot src_port dst_port src_id dst_id
+	slot=$(redis-cli -p 7000 cluster keyslot "mmtel:prof:sip:+911140445001@ims.test")
+	# Find the owner by parsing CLUSTER NODES: handle both range (N-M) and single-slot (N) entries.
+	src_id=$(redis-cli -p 7000 cluster nodes 2>/dev/null | awk -v s="$slot" '
+		/master/ {
+			id=$1
+			for(i=9;i<=NF;i++){
+				if($i ~ /^[0-9]+-[0-9]+$/){split($i,r,"-"); if(s+0>=r[1]+0 && s+0<=r[2]+0){print id; exit}}
+				if($i+0==s+0 && $i ~ /^[0-9]+$/){print id; exit}
+			}
+		}')
+	src_port=$(redis-cli -p 7000 cluster nodes 2>/dev/null | awk -v id="$src_id" '
+		$1==id {split($2,a,"@"); split(a[1],b,":"); print b[2]; exit}')
+	# Destination: any master that isn't the source.
+	dst_id=$(redis-cli -p 7000 cluster nodes 2>/dev/null | awk -v skip="$src_id" '
+		/master/ && $1 != skip {print $1; exit}')
+	dst_port=$(redis-cli -p 7000 cluster nodes 2>/dev/null | awk -v id="$dst_id" '
+		$1==id {split($2,a,"@"); split(a[1],b,":"); print b[2]; exit}')
+
+	if [ -z "$src_id" ] || [ -z "$dst_id" ]; then
+		FAIL=$((FAIL+1)); echo "FAIL: could not resolve cluster node IDs (slot=$slot src_port=$src_port dst_port=$dst_port)"
+		stop_fs; stop_peer; stop_cluster; restore_conf; return
+	fi
+
+	# Low-level slot migration: mark migrating/importing, move any cached keys, then finalize.
+	# After this the old owner (src) returns MOVED for slot $slot — the client's map is stale.
+	redis-cli -p $src_port CLUSTER SETSLOT $slot MIGRATING $dst_id >/dev/null
+	redis-cli -p $dst_port CLUSTER SETSLOT $slot IMPORTING $src_id >/dev/null
+	local keys; keys=$(redis-cli -p $src_port CLUSTER GETKEYSINSLOT $slot 100 2>/dev/null)
+	[ -n "$keys" ] && redis-cli -p $src_port MIGRATE 127.0.0.1 $dst_port "" 0 5000 KEYS $keys >/dev/null 2>&1
+	redis-cli -p $src_port CLUSTER SETSLOT $slot NODE $dst_id >/dev/null
+	redis-cli -p $dst_port CLUSTER SETSLOT $slot NODE $dst_id >/dev/null
+	redis-cli -p 7000 CLUSTER SETSLOT $slot NODE $dst_id >/dev/null 2>/dev/null  # propagate to third node
+	redis-cli -p 7001 CLUSTER SETSLOT $slot NODE $dst_id >/dev/null 2>/dev/null
+	redis-cli -p 7002 CLUSTER SETSLOT $slot NODE $dst_id >/dev/null 2>/dev/null
+	sleep 1   # let cluster state propagate
+
+	# Second call: client routes to old owner (stale map), gets MOVED $slot, follows redirect,
+	# retries against new owner, succeeds, and refreshes its slot map.
+	run_uac "+911140445001" "+911140445007" 3000 term
+	expect_rc $? "call completes after MOVED redirect (client followed MOVED)"
+	expect_log "MM_PIPE dir=term" "MM_PIPE dir=term present on post-reshard call"
+	# Refreshed map must still cover all 16384 slots (the slot moved, not vanished).
+	expect_api "mmtel status" "slot-coverage=16384/16384" "slot map fully covered after MOVED-triggered refresh"
 	stop_fs; stop_peer; stop_cluster; restore_conf
 }
 
