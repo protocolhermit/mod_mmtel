@@ -610,3 +610,94 @@ LI is the highest-sensitivity subsystem — the security posture is the feature:
   degrades or drops the target's call (silence outranks delivery guarantees at the AS layer).
 - **Node-local anchor.** A `cc` intercept survives only on the node carrying the anchored call
   (SP12 scope).
+
+## IM-SSF — legacy IN / CAMEL event hook (SP11)
+
+Sub-project 11 adds the IM-SSF (IP Multimedia Service Switching Function) event hook
+(`mmtel.md` §15) — a thin, **notification-only** overlay that lets an operator keep a legacy
+CAMEL/INAP IN platform in the loop while running VoLTE on mod_mmtel. At IN-relevant points of a
+call, mod_mmtel fires a FreeSWITCH custom event (`mmtel::imssf`); a **separate SIGTRAN sidecar**
+consumes the stream and translates it to MAP/CAP/INAP over SIGTRAN. **No SS7 stack is linked in
+the module** — it only produces events (the §15 "keep it out of the module" mandate).
+
+- **Four Trigger-Detection-Points** — `setup` (CAMEL DP2 analogue, pre-route), `answer` (DP7),
+  `disconnect` (DP9), and `ss` (supplementary-service invocation at CDIV / CW / barring / ECT).
+- **Config-driven arming** — only the DPs the legacy platform needs are armed; a DP not listed
+  does not fire (bounds event volume to what the sidecar consumes).
+- **Per-subscriber gate** — optional `require-subscription` fires only for subscribers whose
+  profile carries an active `camel-subscription-info`, passing the opaque `service-key` through
+  to the sidecar so it can route to the right SCP logic.
+
+### Configuration (`<im-ssf>` block inside `mmtel.conf`)
+
+```xml
+<im-ssf enabled="true">
+  <!-- arm only the DPs the legacy platform needs; an absent DP does not fire -->
+  <trigger dp="setup"/>
+  <trigger dp="answer"/>
+  <trigger dp="disconnect"/>
+  <trigger dp="ss"/>
+  <param name="require-subscription" value="true"/>   <!-- true = fire only for subscribers whose
+                                                            profile carries camel-subscription-info -->
+</im-ssf>
+```
+
+**Opt-in by presence:** with **no `<im-ssf>` block**, the feature is fully inert — no event, no
+`MM_IMSSF` marker, no `imssf:` status line — byte-identical to a pre-SP11 deployment.
+
+### Per-subscriber CAMEL arming (simservs profile)
+
+```xml
+<camel-subscription-info active="true">
+  <service-key>101</service-key>          <!-- opaque; passed through verbatim in the event -->
+</camel-subscription-info>
+```
+
+When `require-subscription="true"`, only subscribers with an active `camel-subscription-info` emit
+events; the `service-key` rides the `imssf-service-key` header for the sidecar to route to the
+right SCP. Absent element + `require-subscription="true"` ⇒ no events for that subscriber.
+
+### The `mmtel::imssf` event
+
+Each armed DP fires a custom event carrying: `imssf-dp` (`setup|answer|disconnect|ss`),
+`imssf-served-impu`, `imssf-caller`, `imssf-callee`, `imssf-category`, `imssf-direction`
+(`orig|term`), `imssf-ro-session-id` (Ro charging-correlation id — present from `answer` onward,
+empty at `setup` since CCR-I has not yet fired), `imssf-service-key`, `imssf-detail`
+(e.g. the SS decision point), and `imssf-timestamp`. A sidecar binds the event with
+`switch_event_bind` on `mmtel::imssf` or an ESL subscription — the same trust boundary
+FreeSWITCH already applies to CDR/CHANNEL events.
+
+### Debug API + status
+
+    mmtel imssf test <impu> [dp=setup|answer|disconnect|ss]
+
+Builds and fires one `mmtel::imssf` event against the running config (honouring the arming gate;
+subscription treated as satisfied) and prints what would be emitted — without placing a call. The
+test path fires and logs the marker but does **not** bump the operator counters.
+
+    mmtel status
+
+The `imssf:` line reports `enabled=<on|off> armed=setup/<0|1>,answer/…,disconnect/…,ss/… ` plus
+`require-subscription=<on|off>` and a per-DP `hits=s/<n>,a/<n>,d/<n>,ss/<n>` fired-event counter
+when `<im-ssf>` is configured.
+
+### Log markers
+
+- `MM_IMSSF dp=<setup|answer|disconnect|ss> served=<impu> ro-session-id=<id|-> detail=<...>` —
+  a fired event (NOTICE).
+- `MM_IMSSF event fire failed dp=<...>` / `event create failed dp=<...>` — best-effort emit
+  failure (DEBUG); the call is never affected.
+
+### Accepted limitations
+
+- **Notification, not control.** SP11 emits events; it does not await an SCP decision to gate
+  call progress. Synchronous CAMEL prepaid control (Apply-Charging / Release from the SCP) needs
+  a request/response INAP path and is out of scope — Ro online charging (SP1) covers real-time
+  credit control in the modern stack.
+- **Sidecar owns SS7.** All MAP/CAP/INAP/TCAP/SIGTRAN encoding and connectivity live in the
+  separate consumer process. mod_mmtel neither links nor tests an SS7 stack.
+- **At-least-once, best-effort delivery.** Events ride the FreeSWITCH event bus; a sidecar that
+  is down misses events (the bus does not persist them). Guaranteed delivery / replay is a
+  sidecar concern (durable subscription), not the module's.
+- **No feedback path.** The hook is fire-and-forget, so a malicious or compromised sidecar cannot
+  influence call routing through it — a deliberate safety property of the notification-only design.
