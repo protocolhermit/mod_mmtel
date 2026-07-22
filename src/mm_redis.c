@@ -13,6 +13,7 @@ typedef struct {
 	redisContext *conns[MM_REDIS_MAX_POOL];
 	int in_use[MM_REDIS_MAX_POOL];
 	int is_master;                 /* learned from CLUSTER SLOTS */
+	int cluster_side;              /* 0 = primary, 1 = dr (Task 5) */
 } mm_cnode_t;
 
 static struct {
@@ -38,6 +39,9 @@ static struct {
 	int slot_map_valid;
 	int active_dr;         /* 1 = currently serving DR cluster (Task 5) */
 	int failover_count;    /* cumulative primary->DR switches (Task 5) */
+	int active_side;       /* 0 = primary, 1 = dr (the side slot_owner currently maps) */
+	int primary_fail_run;  /* consecutive primary-side hard failures */
+	time_t last_probe;     /* last primary re-probe (fail-back cadence) */
 } R;
 
 static redisContext *rconnect(void)
@@ -110,7 +114,7 @@ static redisContext *cnode_connect(mm_cnode_t *nd)
 }
 
 /* Find or create a node table entry for host:port. Caller holds R.mutex. */
-static int cnode_find_or_add(const char *host, int port)
+static int cnode_find_or_add(const char *host, int port, int side)
 {
 	int i;
 	for (i = 0; i < R.node_count; i++)
@@ -120,6 +124,7 @@ static int cnode_find_or_add(const char *host, int port)
 	memset(&R.nodes[i], 0, sizeof(R.nodes[i]));
 	switch_snprintf(R.nodes[i].host, sizeof(R.nodes[i].host), "%s", host);
 	R.nodes[i].port = port;
+	R.nodes[i].cluster_side = side;
 	return i;
 }
 
@@ -159,9 +164,11 @@ static int slot_map_build(void)
 	/* Try each known node until one answers CLUSTER SLOTS. */
 	for (seed = 0; seed < R.node_count && !got; seed++) {
 		redisContext *c = NULL;
-		int ps = cnode_acquire(seed, &c);
+		int ps;
 		redisReply *rep;
 		size_t i;
+		if (R.nodes[seed].cluster_side != R.active_side) continue;
+		ps = cnode_acquire(seed, &c);
 		if (ps < 0) continue;
 		rep = redisCommand(c, "CLUSTER SLOTS");
 		if (!rep || rep->type != REDIS_REPLY_ARRAY) {
@@ -183,7 +190,7 @@ static int slot_map_build(void)
 			mip   = range->element[2]->element[0]->str;
 			mport = (int)range->element[2]->element[1]->integer;
 			if (!mip) continue;
-			idx = cnode_find_or_add(mip, mport);
+			idx = cnode_find_or_add(mip, mport, R.active_side);
 			if (idx < 0) continue;
 			R.nodes[idx].is_master = 1;
 			for (s = start; s <= end && s < MM_REDIS_SLOTS; s++) R.slot_owner[s] = (int16_t)idx;
@@ -195,6 +202,40 @@ static int slot_map_build(void)
 		got = 1;
 	}
 	return got ? 0 : -1;
+}
+
+/* Seed the node table for `side` from config and (re)build its slot map.
+ * Caller must NOT hold R.mutex. Returns 0 if the side is reachable.
+ * ponytail: one slot_owner rebuilt per active side; a two-map cache is only
+ * worth it if failover flaps hot. */
+static int activate_side(int side)
+{
+	mm_redis_node_t *seeds = side ? R.ha.dr : R.ha.primary;
+	int count = side ? R.ha.dr_count : R.ha.primary_count, i;
+	switch_mutex_lock(R.mutex);
+	R.active_side = side;
+	R.slot_map_valid = 0;
+	memset(R.slot_owner, -1, sizeof(R.slot_owner));
+	for (i = 0; i < count; i++) cnode_find_or_add(seeds[i].host, seeds[i].port, side);
+	switch_mutex_unlock(R.mutex);
+	return slot_map_build();
+}
+
+/* Called on a cluster op's terminal outcome. ok=1 success, ok=0 hard failure.
+ * On the primary side, N consecutive failures switch to DR (if configured).
+ * Caller must NOT hold R.mutex (activate_side does blocking I/O). */
+static void ha_note(int ok)
+{
+	if (ok) { R.primary_fail_run = 0; return; }
+	if (R.active_side != 0) return;              /* already on DR: nothing above it */
+	if (++R.primary_fail_run < R.ha.failover_threshold) return;
+	if (R.ha.dr_count == 0) return;              /* HA-only: no DR to switch to */
+	R.failover_count++;
+	switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_WARNING,
+		"MM_HA failover redis-dc=dr (primary failed %d times)\n", R.primary_fail_run);
+	R.active_dr = 1;
+	activate_side(1);
+	R.primary_fail_run = 0;
 }
 
 /* Parse "MOVED 3999 127.0.0.1:6381" / "ASK 3999 127.0.0.1:6381" -> host,port.
@@ -248,6 +289,10 @@ static redisReply *mm_exec_cluster(const char *key, const char *fmt, va_list ap)
 
 		ps = cnode_acquire(idx, &c);
 		if (ps < 0) {                        /* node unreachable: rebuild map, retry bounded */
+			int was_dr = R.active_dr;
+			asking = 0;                      /* ASK target unreachable: don't carry ASKING over */
+			ha_note(0);
+			if (!was_dr && R.active_dr) continue;   /* switched to DR: retry there */
 			if (redirects++ >= MM_EXEC_MAX_REDIRECT) { set_up(0); return NULL; }
 			slot_map_build();
 			continue;
@@ -258,7 +303,7 @@ static redisReply *mm_exec_cluster(const char *key, const char *fmt, va_list ap)
 		rep = redisvCommand(c, fmt, ap2);
 		va_end(ap2);
 
-		if (!rep) { cnode_release(idx, ps, 1); set_up(0); return NULL; }
+		if (!rep) { cnode_release(idx, ps, 1); ha_note(0); set_up(0); return NULL; }
 
 		if (rep->type == REDIS_REPLY_ERROR && rep->str &&
 		    (!strncmp(rep->str, "MOVED ", 6) || !strncmp(rep->str, "ASK ", 4))) {
@@ -271,7 +316,7 @@ static redisReply *mm_exec_cluster(const char *key, const char *fmt, va_list ap)
 			if (is_ask) {
 				int t;
 				switch_mutex_lock(R.mutex);
-				t = cnode_find_or_add(rhost, rport);
+				t = cnode_find_or_add(rhost, rport, R.active_side);
 				switch_mutex_unlock(R.mutex);
 				if (t < 0) { set_up(0); return NULL; }
 				forced_idx = t;              /* pin next iteration to the ASK target */
@@ -284,6 +329,7 @@ static redisReply *mm_exec_cluster(const char *key, const char *fmt, va_list ap)
 		}
 
 		cnode_release(idx, ps, 0);
+		ha_note(1);
 		set_up(1);
 		return rep;
 	}
@@ -339,7 +385,7 @@ switch_status_t mm_redis_init(switch_memory_pool_t *pool, const char *host, int 
 		switch_mutex_lock(R.mutex);
 		memset(R.slot_owner, -1, sizeof(R.slot_owner));
 		for (i = 0; i < R.ha.primary_count; i++)
-			cnode_find_or_add(R.ha.primary[i].host, R.ha.primary[i].port);
+			cnode_find_or_add(R.ha.primary[i].host, R.ha.primary[i].port, 0);
 		switch_mutex_unlock(R.mutex);
 		if (slot_map_build() == 0) set_up(1);   /* one node answered => cluster reachable */
 	}
@@ -558,8 +604,12 @@ int mm_redis_ha_nodes_reachable(void)
 	switch_mutex_lock(R.mutex);
 	for (i = 0; i < R.node_count; i++) {
 		int has = 0;
+		if (R.nodes[i].cluster_side != R.active_side) continue;   /* only the active cluster */
 		for (j = 0; j < R.pool_size; j++) if (R.nodes[i].conns[j]) { has = 1; break; }
-		/* count a node reachable if it has an open conn OR was just added (untried) */
+		/* count a node reachable if it has an open conn OR was just added (untried).
+		 * ponytail: is_master can be stale on a same-side node that died since the last
+		 * slot_map_build, so this can still overcount by 1 until the next rebuild clears it;
+		 * a live PING-per-node here isn't worth the status-line cost. */
 		if (has || R.nodes[i].is_master) live++;
 	}
 	switch_mutex_unlock(R.mutex);
@@ -576,3 +626,22 @@ int mm_redis_ha_slot_coverage(void)
 }
 
 int mm_redis_ha_failover_count(void) { return R.failover_count; }
+
+void mm_redis_ha_probe(void)
+{
+	if (!R.ha.cluster || !R.active_dr) return;   /* only meaningful while on DR */
+	R.last_probe = switch_epoch_time_now(NULL);
+	/* Try to rebuild the primary side; if it answers, fail back. */
+	{
+		int saved_side = R.active_side, saved_dr = R.active_dr;
+		if (activate_side(0) == 0) {
+			R.active_dr = 0;
+			switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE,
+				"MM_HA failback redis-dc=primary\n");
+		} else {
+			/* primary still down: restore DR as active */
+			R.active_side = saved_side; R.active_dr = saved_dr;
+			activate_side(1);
+		}
+	}
+}

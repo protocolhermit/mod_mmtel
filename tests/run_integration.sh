@@ -42,6 +42,41 @@ s=re.sub(r'(<configuration name="mmtel\.conf"[^>]*>(?:(?!<settings>).)*?)(<setti
 open(f,'w').write(s)
 PY
 }
+CL_DR_BASE=7100
+start_dr_cluster() { "$DIR/cluster/start_cluster.sh" $CL_DR_BASE $CL_N /tmp/mm_fs/cl_dr; }
+stop_dr_cluster()  { "$DIR/cluster/start_cluster.sh" stop $CL_DR_BASE $CL_N; }
+# Cluster mode with a <dr> seed set. Same robust regex insert as enable_cluster_conf.
+enable_cluster_conf_dr() {
+	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
+	cp "$F" "$F.hasave"
+	python3 - "$F" <<'PY'
+import sys,re
+f=sys.argv[1]; s=open(f).read()
+ha='''      <ha redis-cluster="true" failover-threshold="2" failback-probe-secs="5">
+        <primary>
+          <node host="127.0.0.1" port="7000"/>
+          <node host="127.0.0.1" port="7001"/>
+          <node host="127.0.0.1" port="7002"/>
+        </primary>
+        <dr>
+          <node host="127.0.0.1" port="7100"/>
+          <node host="127.0.0.1" port="7101"/>
+          <node host="127.0.0.1" port="7102"/>
+        </dr>
+      </ha>
+'''
+s=re.sub(r'(<configuration name="mmtel\.conf"[^>]*>(?:(?!<settings>).)*?)(<settings>)',
+         r'\1'+ha+r'\2', s, count=1, flags=re.DOTALL)
+open(f,'w').write(s)
+PY
+}
+# Seed a profile key on both clusters so DR reads see replicated state
+# (test stands in for ops-configured Redis replication).
+seed_both_clusters() {
+	local impu="$1" val="$2"
+	redis-cli -c -p $CL_PRI_BASE set "mmtel:prof:$impu" "$val" >/dev/null 2>&1
+	redis-cli -c -p $CL_DR_BASE  set "mmtel:prof:$impu" "$val" >/dev/null 2>&1
+}
 restore_conf() { local F="$DIR/fs_sandbox/conf/freeswitch.xml"; [ -f "$F.hasave" ] && mv "$F.hasave" "$F"; }
 start_fs()   { $FS_CLI -x "fsctl shutdown now" >/dev/null 2>&1; rm -rf /tmp/mm_fs/log; "$DIR/fs_sandbox/start_fs.sh" "${1:-}"; local i;
                for i in $(seq 1 30); do $FS_CLI -x "status" 2>/dev/null | grep -q UP && break; sleep 1; done;
@@ -1513,7 +1548,43 @@ scenario_cluster_single_regression() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription cluster_roundtrip cluster_moved cluster_nodedown cluster_single_regression"
+scenario_cluster_dr_failover() {
+	start_cluster; start_dr_cluster; enable_cluster_conf_dr; start_peer normal; start_fs
+	expect_api "mmtel status" "active-dc=primary" "starts on primary"
+	# Kill the entire primary cluster; the next ops must trip to DR.
+	stop_cluster; sleep 1
+	# >= failover-threshold=2 hard failures drive the switch: a call plus a status refresh.
+	run_uac "+911140445001" "+911140445007" 3000 term
+	api "mmtel status" >/dev/null
+	expect_log "MM_HA failover redis-dc=dr" "primary exhaustion trips failover marker"
+	expect_api "mmtel status" "active-dc=dr" "status shows active-dc dr after failover"
+	stop_fs; stop_peer; stop_dr_cluster; restore_conf
+}
+
+scenario_cluster_failback() {
+	start_cluster; start_dr_cluster; enable_cluster_conf_dr; start_peer normal; start_fs
+	stop_cluster; sleep 1
+	run_uac "+911140445001" "+911140445007" 2500 term
+	api "mmtel status" >/dev/null
+	expect_api "mmtel status" "active-dc=dr" "on dr after primary loss"
+	start_cluster; sleep 2                 # primary back
+	expect_api "mmtel ha probe" "active-dc=primary" "ha probe fails back to primary"
+	expect_log "MM_HA failback redis-dc=primary" "failback marker emitted once"
+	stop_fs; stop_peer; stop_cluster; stop_dr_cluster; restore_conf
+}
+
+scenario_cluster_failopen() {
+	start_cluster; start_dr_cluster; enable_cluster_conf_dr; start_peer normal; start_fs
+	stop_cluster; stop_dr_cluster; sleep 1   # both down
+	# A call still completes via SP1 fail-open degradation (profile miss -> direct UDR path).
+	# The pipeline running to completion (MM_PIPE) is the fail-open proof; "mod_mmtel: up" is
+	# a status-line-only string, never a log line, so it can't be asserted via expect_log.
+	run_uac "+911140445001" "+911140445007" 3000 term
+	expect_log "MM_PIPE dir=term" "call completes fail-open with both clusters down"
+	stop_fs; stop_peer; restore_conf
+}
+
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription cluster_roundtrip cluster_moved cluster_nodedown cluster_single_regression cluster_dr_failover cluster_failback cluster_failopen"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

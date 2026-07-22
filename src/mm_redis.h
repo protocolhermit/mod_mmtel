@@ -35,5 +35,7 @@ int mm_redis_ha_active_dr(void);
 int mm_redis_ha_nodes_reachable(void);
 int mm_redis_ha_slot_coverage(void);
 int mm_redis_ha_failover_count(void);
+/* Force a primary re-probe; on success while on DR, fail back to primary. */
+void mm_redis_ha_probe(void);
 
 #endif
