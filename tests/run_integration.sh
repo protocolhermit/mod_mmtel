@@ -1573,6 +1573,37 @@ scenario_cluster_failback() {
 	stop_fs; stop_peer; stop_cluster; stop_dr_cluster; restore_conf
 }
 
+# Regression guard for Fix 1: after a failover -> fail-back cycle, BOTH clusters are alive
+# and both sides' masters carry is_master==1. Before the active-side SCAN filter, li list
+# unioned keys from both DCs and double-counted every warrant (2 distinct -> "warrants: 4").
+# Seed the SAME two mmtel:li:<impu> keys on both clusters, cycle DR then back, and assert the
+# active side reports the DISTINCT count. Fails ("warrants: 4") without Fix 1, passes with it.
+seed_li_both() {   # seed the SAME two warrant keys on whichever cluster ports are passed
+	local w1='{"liid":"W1","scope":"iri","x2":"","x3":"","added":0}'
+	local w2='{"liid":"W2","scope":"iri","x2":"","x3":"","added":0}'
+	local base
+	for base in "$@"; do
+		redis-cli -c -p $base set "mmtel:li:sip:+911140445010@ims.test" "$w1" >/dev/null 2>&1
+		redis-cli -c -p $base set "mmtel:li:sip:+911140445011@ims.test" "$w2" >/dev/null 2>&1
+	done
+}
+scenario_cluster_failback_scan() {
+	start_cluster; start_dr_cluster; enable_cluster_conf_dr; start_peer normal; start_fs
+	seed_li_both $CL_DR_BASE                # DR keeps its copy across the whole cycle
+	# failover to DR, then fail back to primary (leaves BOTH clusters alive with the SAME keys).
+	stop_cluster; sleep 1
+	run_uac "+911140445001" "+911140445007" 2500 term
+	api "mmtel status" >/dev/null
+	expect_api "mmtel status" "active-dc=dr" "failback-scan: on dr after primary loss"
+	start_cluster; sleep 2
+	seed_li_both $CL_PRI_BASE               # primary came back fresh: give it the same warrants
+	expect_api "mmtel ha probe" "active-dc=primary" "failback-scan: probe fails back to primary"
+	# The load-bearing assertion: with both DCs alive and identical warrants, the active-side
+	# SCAN must count 2 distinct warrants. Without Fix 1 it unions both DCs -> "warrants: 4".
+	expect_api "mmtel li list admin" "warrants: 2" "failback-scan: li list counts distinct warrants (not doubled across DCs)"
+	stop_fs; stop_peer; stop_cluster; stop_dr_cluster; restore_conf
+}
+
 scenario_cluster_failopen() {
 	start_cluster; start_dr_cluster; enable_cluster_conf_dr; start_peer normal; start_fs
 	stop_cluster; stop_dr_cluster; sleep 1   # both down
@@ -1584,7 +1615,7 @@ scenario_cluster_failopen() {
 	stop_fs; stop_peer; restore_conf
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription cluster_roundtrip cluster_moved cluster_nodedown cluster_single_regression cluster_dr_failover cluster_failback cluster_failopen"
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription cluster_roundtrip cluster_moved cluster_nodedown cluster_single_regression cluster_dr_failover cluster_failback cluster_failback_scan cluster_failopen"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

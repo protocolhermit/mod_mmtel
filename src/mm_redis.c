@@ -216,6 +216,10 @@ static int activate_side(int side)
 	R.active_side = side;
 	R.slot_map_valid = 0;
 	memset(R.slot_owner, -1, sizeof(R.slot_owner));
+	/* Clear the previously-active side's stale masters so SCAN/reachability don't
+	 * count both DCs after a fail-back. slot_map_build re-sets is_master for `side`. */
+	for (i = 0; i < R.node_count; i++)
+		if (R.nodes[i].cluster_side != side) R.nodes[i].is_master = 0;
 	for (i = 0; i < count; i++) cnode_find_or_add(seeds[i].host, seeds[i].port, side);
 	switch_mutex_unlock(R.mutex);
 	return slot_map_build();
@@ -370,7 +374,7 @@ switch_status_t mm_redis_init(switch_memory_pool_t *pool, const char *host, int 
 	switch_snprintf(R.endpoint, sizeof(R.endpoint), "%s:%d", R.host, R.port);
 	switch_mutex_init(&R.mutex, SWITCH_MUTEX_NESTED, pool);
 	R.up = -1;                     /* first set_up() always logs */
-	{
+	if (!R.ha.cluster) {           /* SP1 single-endpoint bootstrap; cluster health comes from slot_map_build below */
 		redisContext *c = NULL;
 		int slot = acquire(&c);
 		if (slot >= 0) {
@@ -480,6 +484,7 @@ int mm_redis_scan_del(const char *pattern)
 		if (!R.slot_map_valid && slot_map_build() < 0) return -1;
 		for (idx = 0; idx < R.node_count; idx++) {
 			redisContext *c = NULL; int ps, r;
+			if (R.nodes[idx].cluster_side != R.active_side) continue;   /* active DC only: don't union both sides after fail-back */
 			if (!R.nodes[idx].is_master) continue;
 			ps = cnode_acquire(idx, &c);
 			if (ps < 0) continue;
@@ -539,6 +544,7 @@ int mm_redis_scan(const char *pattern, char keys[][256], int max)
         if (!R.slot_map_valid && slot_map_build() < 0) return -1;
         for (idx = 0; idx < R.node_count && n < max; idx++) {
             redisContext *c = NULL; int ps, r;
+            if (R.nodes[idx].cluster_side != R.active_side) continue;   /* active DC only: don't union both sides after fail-back */
             if (!R.nodes[idx].is_master) continue;
             ps = cnode_acquire(idx, &c);
             if (ps < 0) continue;
@@ -579,16 +585,38 @@ switch_status_t mm_redis_incrby(const char *key, long delta, int ttl_s, long *ou
 int mm_redis_up(void)
 {
 	/* status probe: cheap PING so "down" recovers/degrades live */
-	redisContext *c = NULL;
-	int slot = acquire(&c);
-	if (slot < 0) return 0;
+	if (R.ha.cluster) {
+		/* Probe an active-side master, not R.host:R.port (a cluster deploy never
+		 * configures the single endpoint). Try masters until one answers. */
+		int idx;
+		if (!R.slot_map_valid && slot_map_build() < 0) { set_up(0); return 0; }
+		for (idx = 0; idx < R.node_count; idx++) {
+			redisContext *c = NULL; int ps; redisReply *rep; int ok;
+			if (R.nodes[idx].cluster_side != R.active_side) continue;
+			if (!R.nodes[idx].is_master) continue;
+			ps = cnode_acquire(idx, &c);
+			if (ps < 0) continue;
+			rep = redisCommand(c, "PING");
+			ok = rep != NULL;
+			if (rep) freeReplyObject(rep);
+			cnode_release(idx, ps, !ok);
+			if (ok) { set_up(1); return 1; }
+		}
+		set_up(0);
+		return 0;
+	}
 	{
-		redisReply *rep = redisCommand(c, "PING");
-		int ok = rep != NULL;
-		if (rep) freeReplyObject(rep);
-		release(slot, !ok);
-		set_up(ok);
-		return ok;
+		redisContext *c = NULL;
+		int slot = acquire(&c);
+		if (slot < 0) return 0;
+		{
+			redisReply *rep = redisCommand(c, "PING");
+			int ok = rep != NULL;
+			if (rep) freeReplyObject(rep);
+			release(slot, !ok);
+			set_up(ok);
+			return ok;
+		}
 	}
 }
 
@@ -607,9 +635,10 @@ int mm_redis_ha_nodes_reachable(void)
 		if (R.nodes[i].cluster_side != R.active_side) continue;   /* only the active cluster */
 		for (j = 0; j < R.pool_size; j++) if (R.nodes[i].conns[j]) { has = 1; break; }
 		/* count a node reachable if it has an open conn OR was just added (untried).
-		 * ponytail: is_master can be stale on a same-side node that died since the last
-		 * slot_map_build, so this can still overcount by 1 until the next rebuild clears it;
-		 * a live PING-per-node here isn't worth the status-line cost. */
+		 * Cross-side stale masters are now cleared in activate_side, so a fail-back no
+		 * longer overcounts the other DC. ponytail: is_master can still be briefly stale on
+		 * a same-side node that died since the last slot_map_build (overcount by 1 until the
+		 * next rebuild); a live PING-per-node here isn't worth the status-line cost. */
 		if (has || R.nodes[i].is_master) live++;
 	}
 	switch_mutex_unlock(R.mutex);

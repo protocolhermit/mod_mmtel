@@ -9,6 +9,15 @@ SRV=redis-server
 if [ "${1:-}" = "stop" ]; then
 	base=$2; n=$3
 	for i in $(seq 0 $((n-1))); do $CLI -p $((base+i)) shutdown nosave 2>/dev/null; done
+	# Wait for each port to actually release so the next scenario can rebind (mirrors stop_redis).
+	for i in $(seq 0 $((n-1))); do
+		p=$((base+i))
+		for _ in $(seq 1 40); do
+			(exec 3<>/dev/tcp/127.0.0.1/$p) 2>/dev/null || break   # connect failed => port free
+			exec 3>&- 3<&- 2>/dev/null
+			sleep 0.1
+		done
+	done
 	exit 0
 fi
 
