@@ -54,6 +54,11 @@ Call-forwarding-on-not-reachable (CFNRc) is a `<communication-diversion>` rule w
     mmtel register <impu> contact=<uri> [expires=N gruu=<uri> q=<0..1> call-id=<id> associated=<impu,impu>]
     mmtel unregister <impu> [contact=<uri>]
     mmtel reg <impu>
+    mmtel ha probe
+
+`mmtel ha probe` (SP12) forces a primary-cluster re-probe and, if the primary
+answers while the module is serving DR, fails back to primary. See "HA clustering
++ DR (SP12)" below.
 
 `register`/`unregister`/`reg` drive the registration-state store (below). A
 third-party SIP REGISTER arriving on the isc profile is ingested automatically via
@@ -701,3 +706,45 @@ when `<im-ssf>` is configured.
   sidecar concern (durable subscription), not the module's.
 - **No feedback path.** The hook is fire-and-forget, so a malicious or compromised sidecar cannot
   influence call routing through it — a deliberate safety property of the notification-only design.
+
+## HA clustering + DR (SP12)
+
+The Redis state store can run as a single endpoint (default, SP1) or as a Redis
+Cluster with cross-DC disaster-recovery failover. Enable via an `<ha>` block in
+`mmtel.conf`, inserted before `<settings>`:
+
+    <ha redis-cluster="true" failover-threshold="2" failback-probe-secs="5">
+      <primary>
+        <node host="10.0.0.1" port="7000"/>
+        <node host="10.0.0.2" port="7000"/>
+        <node host="10.0.0.3" port="7000"/>
+      </primary>
+      <dr>
+        <node host="10.1.0.1" port="7000"/>
+        <node host="10.1.0.2" port="7000"/>
+        <node host="10.1.0.3" port="7000"/>
+      </dr>
+    </ha>
+
+- `redis-cluster="false"` or no `<ha>` block → single-endpoint path, byte-identical
+  to SP1.
+- `<dr>` omitted → HA-only (cluster client, no DR side to fail over to).
+- Nodes are seeds; the full slot topology is discovered from `CLUSTER SLOTS`.
+- `failover-threshold` = consecutive hard primary failures before switching to DR.
+- `failback-probe-secs` = re-probe cadence for a downed primary (also forced by
+  `mmtel ha probe`).
+
+**Behaviour:** on `failover-threshold` consecutive primary failures the client
+rebuilds its slot map from the `<dr>` seeds and serves DR (`MM_HA failover` logged,
+`active-dc=dr` in `mmtel status`). `mmtel ha probe` fails back to primary once it
+answers (`MM_HA failback`). With both clusters down, ops fail open exactly like the
+SP1 "redis down" path and calls still complete on the degraded/UDR path. Cross-DC
+data consistency relies on ops-configured Redis replication between the clusters.
+
+**Status line:**
+
+    ha: cluster=on active-dc=primary nodes-reachable=3 slot-coverage=16384/16384 failovers=0
+
+**Accepted limitation:** in-flight anchored calls (node-local dialog/media state)
+drop on a hard node/DC failover — persistent state survives via Redis, but there is
+no mid-call dialog reconstruction.

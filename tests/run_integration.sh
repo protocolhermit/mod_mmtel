@@ -15,6 +15,69 @@ stop_peer()  { [ -n "$PEER_PID" ] && { kill "$PEER_PID" 2>/dev/null; sleep 2; ki
 start_redis() { redis-cli -p $REDIS_PORT shutdown nosave 2>/dev/null; sleep 0.5; redis-server --port $REDIS_PORT --save '' --appendonly no >/tmp/mm_fs/redis.log 2>&1 & REDIS_PID=$!; sleep 1; }
 stop_redis()  { [ -n "$REDIS_PID" ] && kill "$REDIS_PID" 2>/dev/null; wait "$REDIS_PID" 2>/dev/null; REDIS_PID=""; }
 rcli()        { redis-cli -p $REDIS_PORT "$@"; }
+CL_PRI_BASE=7000; CL_N=3
+start_cluster() { "$DIR/cluster/start_cluster.sh" $CL_PRI_BASE $CL_N /tmp/mm_fs/cl_primary; }
+stop_cluster()  { "$DIR/cluster/start_cluster.sh" stop $CL_PRI_BASE $CL_N; }
+clcli()         { redis-cli -c -p $CL_PRI_BASE "$@"; }
+# Swap the sandbox mmtel <settings>/<ha> into cluster mode for one scenario.
+enable_cluster_conf() {
+	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
+	cp "$F" "$F.hasave"
+	# Insert an <ha> block right after the mmtel <settings> close.
+	python3 - "$F" <<'PY'
+import sys,re
+f=sys.argv[1]; s=open(f).read()
+ha='''      <ha redis-cluster="true" failover-threshold="3" failback-probe-secs="10">
+        <primary>
+          <node host="127.0.0.1" port="7000"/>
+          <node host="127.0.0.1" port="7001"/>
+          <node host="127.0.0.1" port="7002"/>
+        </primary>
+      </ha>
+'''
+# Insert <ha> right before the <settings> open tag inside the mmtel.conf block.
+# Uses a regex so the match is robust to comments inserted between <configuration> and <settings>.
+s=re.sub(r'(<configuration name="mmtel\.conf"[^>]*>(?:(?!<settings>).)*?)(<settings>)',
+         r'\1'+ha+r'\2', s, count=1, flags=re.DOTALL)
+open(f,'w').write(s)
+PY
+}
+CL_DR_BASE=7100
+start_dr_cluster() { "$DIR/cluster/start_cluster.sh" $CL_DR_BASE $CL_N /tmp/mm_fs/cl_dr; }
+stop_dr_cluster()  { "$DIR/cluster/start_cluster.sh" stop $CL_DR_BASE $CL_N; }
+# Cluster mode with a <dr> seed set. Same robust regex insert as enable_cluster_conf.
+enable_cluster_conf_dr() {
+	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
+	cp "$F" "$F.hasave"
+	python3 - "$F" <<'PY'
+import sys,re
+f=sys.argv[1]; s=open(f).read()
+ha='''      <ha redis-cluster="true" failover-threshold="2" failback-probe-secs="5">
+        <primary>
+          <node host="127.0.0.1" port="7000"/>
+          <node host="127.0.0.1" port="7001"/>
+          <node host="127.0.0.1" port="7002"/>
+        </primary>
+        <dr>
+          <node host="127.0.0.1" port="7100"/>
+          <node host="127.0.0.1" port="7101"/>
+          <node host="127.0.0.1" port="7102"/>
+        </dr>
+      </ha>
+'''
+s=re.sub(r'(<configuration name="mmtel\.conf"[^>]*>(?:(?!<settings>).)*?)(<settings>)',
+         r'\1'+ha+r'\2', s, count=1, flags=re.DOTALL)
+open(f,'w').write(s)
+PY
+}
+# Seed a profile key on both clusters so DR reads see replicated state
+# (test stands in for ops-configured Redis replication).
+seed_both_clusters() {
+	local impu="$1" val="$2"
+	redis-cli -c -p $CL_PRI_BASE set "mmtel:prof:$impu" "$val" >/dev/null 2>&1
+	redis-cli -c -p $CL_DR_BASE  set "mmtel:prof:$impu" "$val" >/dev/null 2>&1
+}
+restore_conf() { local F="$DIR/fs_sandbox/conf/freeswitch.xml"; [ -f "$F.hasave" ] && mv "$F.hasave" "$F"; }
 start_fs()   { $FS_CLI -x "fsctl shutdown now" >/dev/null 2>&1; rm -rf /tmp/mm_fs/log; "$DIR/fs_sandbox/start_fs.sh" "${1:-}"; local i;
                for i in $(seq 1 30); do $FS_CLI -x "status" 2>/dev/null | grep -q UP && break; sleep 1; done;
                sleep 4; }   # extra seconds for the Diameter peer connection
@@ -1393,7 +1456,166 @@ scenario_imssf_subscription() {
 	mv "$F.bak" "$F"
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription"
+scenario_cluster_roundtrip() {
+	start_cluster; enable_cluster_conf; start_peer normal; start_fs
+	expect_api "mmtel status" "ha: cluster=on active-dc=primary" "status shows cluster on, active-dc primary"
+	expect_api "mmtel status" "slot-coverage=16384/16384" "slot map fully covers 16384 slots"
+	# A full routed call exercises profile GET/SETEX + reg-state on the cluster.
+	run_uac "+911140445001" "+911140445007" 3000 term
+	expect_log "MM_PIPE dir=term" "module served a call against the cluster"
+	# Keys landed on more than one master (sharding proof).
+	local m0 m1 m2
+	m0=$(redis-cli -p 7000 dbsize); m1=$(redis-cli -p 7001 dbsize); m2=$(redis-cli -p 7002 dbsize)
+	if [ $((m0>0)) -eq 1 ] && [ $(( (m1>0)+(m2>0) )) -ge 1 ]; then PASS=$((PASS+1)); echo "PASS: keys sharded across masters (m0=$m0 m1=$m1 m2=$m2)";
+	else FAIL=$((FAIL+1)); echo "FAIL: keys not sharded (m0=$m0 m1=$m1 m2=$m2)"; fi
+	stop_fs; stop_peer; stop_cluster; restore_conf
+}
+
+scenario_cluster_moved() {
+	start_cluster; enable_cluster_conf; start_peer normal; start_fs
+	expect_api "mmtel status" "slot-coverage=16384/16384" "initial slot map fully populated"
+	# Prime the client's slot map with one call so it caches slot→node mappings.
+	run_uac "+911140445001" "+911140445007" 3000 term
+	expect_log "MM_PIPE dir=term" "warm-up call completes (slot map primed)"
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2   # force-clear B-leg so dialog count hits 0
+
+	# Migrate the exact slot that owns the profile/reg key the next call will touch.
+	# Low-level SETSLOT sequence guarantees we move THIS slot (not a random one like --cluster-slots 1).
+	local slot src_port dst_port src_id dst_id
+	slot=$(redis-cli -p 7000 cluster keyslot "mmtel:prof:sip:+911140445001@ims.test")
+	# Find the owner by parsing CLUSTER NODES: handle both range (N-M) and single-slot (N) entries.
+	src_id=$(redis-cli -p 7000 cluster nodes 2>/dev/null | awk -v s="$slot" '
+		/master/ {
+			id=$1
+			for(i=9;i<=NF;i++){
+				if($i ~ /^[0-9]+-[0-9]+$/){split($i,r,"-"); if(s+0>=r[1]+0 && s+0<=r[2]+0){print id; exit}}
+				if($i+0==s+0 && $i ~ /^[0-9]+$/){print id; exit}
+			}
+		}')
+	src_port=$(redis-cli -p 7000 cluster nodes 2>/dev/null | awk -v id="$src_id" '
+		$1==id {split($2,a,"@"); split(a[1],b,":"); print b[2]; exit}')
+	# Destination: any master that isn't the source.
+	dst_id=$(redis-cli -p 7000 cluster nodes 2>/dev/null | awk -v skip="$src_id" '
+		/master/ && $1 != skip {print $1; exit}')
+	dst_port=$(redis-cli -p 7000 cluster nodes 2>/dev/null | awk -v id="$dst_id" '
+		$1==id {split($2,a,"@"); split(a[1],b,":"); print b[2]; exit}')
+
+	if [ -z "$src_id" ] || [ -z "$dst_id" ]; then
+		FAIL=$((FAIL+1)); echo "FAIL: could not resolve cluster node IDs (slot=$slot src_port=$src_port dst_port=$dst_port)"
+		stop_fs; stop_peer; stop_cluster; restore_conf; return
+	fi
+
+	# Low-level slot migration: mark migrating/importing, move any cached keys, then finalize.
+	# After this the old owner (src) returns MOVED for slot $slot — the client's map is stale.
+	redis-cli -p $src_port CLUSTER SETSLOT $slot MIGRATING $dst_id >/dev/null
+	redis-cli -p $dst_port CLUSTER SETSLOT $slot IMPORTING $src_id >/dev/null
+	local keys; keys=$(redis-cli -p $src_port CLUSTER GETKEYSINSLOT $slot 100 2>/dev/null)
+	[ -n "$keys" ] && redis-cli -p $src_port MIGRATE 127.0.0.1 $dst_port "" 0 5000 KEYS $keys >/dev/null 2>&1
+	redis-cli -p $src_port CLUSTER SETSLOT $slot NODE $dst_id >/dev/null
+	redis-cli -p $dst_port CLUSTER SETSLOT $slot NODE $dst_id >/dev/null
+	redis-cli -p 7000 CLUSTER SETSLOT $slot NODE $dst_id >/dev/null 2>/dev/null  # propagate to third node
+	redis-cli -p 7001 CLUSTER SETSLOT $slot NODE $dst_id >/dev/null 2>/dev/null
+	redis-cli -p 7002 CLUSTER SETSLOT $slot NODE $dst_id >/dev/null 2>/dev/null
+	sleep 1   # let cluster state propagate
+
+	# Second call: client routes to old owner (stale map), gets MOVED $slot, follows redirect,
+	# retries against new owner, succeeds, and refreshes its slot map.
+	run_uac "+911140445001" "+911140445007" 3000 term
+	expect_rc $? "call completes after MOVED redirect (client followed MOVED)"
+	expect_log "MM_PIPE dir=term" "MM_PIPE dir=term present on post-reshard call"
+	# Refreshed map must still cover all 16384 slots (the slot moved, not vanished).
+	expect_api "mmtel status" "slot-coverage=16384/16384" "slot map fully covered after MOVED-triggered refresh"
+	stop_fs; stop_peer; stop_cluster; restore_conf
+}
+
+scenario_cluster_nodedown() {
+	start_cluster; enable_cluster_conf; start_peer normal; start_fs
+	expect_api "mmtel status" "ha: cluster=on" "cluster up before node kill"
+	redis-cli -p 7002 shutdown nosave 2>/dev/null; sleep 1
+	# With replicas=0 the killed master's slots are gone, but a call whose keys hash to a
+	# surviving master still completes; the client re-routes and status still reports serving.
+	run_uac "+911140445007" "+911140445001" 3000 term
+	expect_api "mmtel status" "ha: cluster=on active-dc=primary" "status still serving with one master down"
+	stop_fs; stop_peer; stop_cluster; restore_conf
+}
+
+scenario_cluster_single_regression() {
+	# redis-cluster off (default sandbox conf): the SP1 path must be byte-identical.
+	start_redis; start_peer normal; start_fs
+	expect_api "mmtel status" "ha: cluster=off" "cluster off => single-endpoint HA line"
+	run_uac "+911140445001" "+911140445007" 3000 term
+	expect_log "MM_PIPE dir=term" "SP1 single-endpoint call unaffected by SP12"
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_cluster_dr_failover() {
+	start_cluster; start_dr_cluster; enable_cluster_conf_dr; start_peer normal; start_fs
+	expect_api "mmtel status" "active-dc=primary" "starts on primary"
+	# Kill the entire primary cluster; the next ops must trip to DR.
+	stop_cluster; sleep 1
+	# >= failover-threshold=2 hard failures drive the switch: a call plus a status refresh.
+	run_uac "+911140445001" "+911140445007" 3000 term
+	api "mmtel status" >/dev/null
+	expect_log "MM_HA failover redis-dc=dr" "primary exhaustion trips failover marker"
+	expect_api "mmtel status" "active-dc=dr" "status shows active-dc dr after failover"
+	stop_fs; stop_peer; stop_dr_cluster; restore_conf
+}
+
+scenario_cluster_failback() {
+	start_cluster; start_dr_cluster; enable_cluster_conf_dr; start_peer normal; start_fs
+	stop_cluster; sleep 1
+	run_uac "+911140445001" "+911140445007" 2500 term
+	api "mmtel status" >/dev/null
+	expect_api "mmtel status" "active-dc=dr" "on dr after primary loss"
+	start_cluster; sleep 2                 # primary back
+	expect_api "mmtel ha probe" "active-dc=primary" "ha probe fails back to primary"
+	expect_log "MM_HA failback redis-dc=primary" "failback marker emitted once"
+	stop_fs; stop_peer; stop_cluster; stop_dr_cluster; restore_conf
+}
+
+# Regression guard for Fix 1: after a failover -> fail-back cycle, BOTH clusters are alive
+# and both sides' masters carry is_master==1. Before the active-side SCAN filter, li list
+# unioned keys from both DCs and double-counted every warrant (2 distinct -> "warrants: 4").
+# Seed the SAME two mmtel:li:<impu> keys on both clusters, cycle DR then back, and assert the
+# active side reports the DISTINCT count. Fails ("warrants: 4") without Fix 1, passes with it.
+seed_li_both() {   # seed the SAME two warrant keys on whichever cluster ports are passed
+	local w1='{"liid":"W1","scope":"iri","x2":"","x3":"","added":0}'
+	local w2='{"liid":"W2","scope":"iri","x2":"","x3":"","added":0}'
+	local base
+	for base in "$@"; do
+		redis-cli -c -p $base set "mmtel:li:sip:+911140445010@ims.test" "$w1" >/dev/null 2>&1
+		redis-cli -c -p $base set "mmtel:li:sip:+911140445011@ims.test" "$w2" >/dev/null 2>&1
+	done
+}
+scenario_cluster_failback_scan() {
+	start_cluster; start_dr_cluster; enable_cluster_conf_dr; start_peer normal; start_fs
+	seed_li_both $CL_DR_BASE                # DR keeps its copy across the whole cycle
+	# failover to DR, then fail back to primary (leaves BOTH clusters alive with the SAME keys).
+	stop_cluster; sleep 1
+	run_uac "+911140445001" "+911140445007" 2500 term
+	api "mmtel status" >/dev/null
+	expect_api "mmtel status" "active-dc=dr" "failback-scan: on dr after primary loss"
+	start_cluster; sleep 2
+	seed_li_both $CL_PRI_BASE               # primary came back fresh: give it the same warrants
+	expect_api "mmtel ha probe" "active-dc=primary" "failback-scan: probe fails back to primary"
+	# The load-bearing assertion: with both DCs alive and identical warrants, the active-side
+	# SCAN must count 2 distinct warrants. Without Fix 1 it unions both DCs -> "warrants: 4".
+	expect_api "mmtel li list admin" "warrants: 2" "failback-scan: li list counts distinct warrants (not doubled across DCs)"
+	stop_fs; stop_peer; stop_cluster; stop_dr_cluster; restore_conf
+}
+
+scenario_cluster_failopen() {
+	start_cluster; start_dr_cluster; enable_cluster_conf_dr; start_peer normal; start_fs
+	stop_cluster; stop_dr_cluster; sleep 1   # both down
+	# A call still completes via SP1 fail-open degradation (profile miss -> direct UDR path).
+	# The pipeline running to completion (MM_PIPE) is the fail-open proof; "mod_mmtel: up" is
+	# a status-line-only string, never a log line, so it can't be asserted via expect_log.
+	run_uac "+911140445001" "+911140445007" 3000 term
+	expect_log "MM_PIPE dir=term" "call completes fail-open with both clusters down"
+	stop_fs; stop_peer; restore_conf
+}
+
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription cluster_roundtrip cluster_moved cluster_nodedown cluster_single_regression cluster_dr_failover cluster_failback cluster_failback_scan cluster_failopen"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

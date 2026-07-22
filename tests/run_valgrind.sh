@@ -15,6 +15,33 @@ redis-server --port 6390 --save '' --appendonly no >/tmp/mm_fs/redis.log 2>&1 & 
 "$VENV/bin/python" "$DIR/peer/mmtel_peer.py" normal >/tmp/mm_fs/peer.log 2>&1 & PEER=$!
 sleep 2
 
+# ── SP12: bring up primary + DR clusters and inject the <ha> block so the run
+#          exercises the cluster client + DR failover code under the leak gate. ──
+"$DIR/cluster/start_cluster.sh" 7000 3 /tmp/mm_fs/cl_primary
+"$DIR/cluster/start_cluster.sh" 7100 3 /tmp/mm_fs/cl_dr
+VG_CONF="$DIR/fs_sandbox/conf/freeswitch.xml"
+cp "$VG_CONF" "$VG_CONF.vgsave"
+python3 - "$VG_CONF" <<'PY'
+import sys,re
+f=sys.argv[1]; s=open(f).read()
+ha='''      <ha redis-cluster="true" failover-threshold="2" failback-probe-secs="5">
+        <primary>
+          <node host="127.0.0.1" port="7000"/>
+          <node host="127.0.0.1" port="7001"/>
+          <node host="127.0.0.1" port="7002"/>
+        </primary>
+        <dr>
+          <node host="127.0.0.1" port="7100"/>
+          <node host="127.0.0.1" port="7101"/>
+          <node host="127.0.0.1" port="7102"/>
+        </dr>
+      </ha>
+'''
+s=re.sub(r'(<configuration name="mmtel\.conf"[^>]*>(?:(?!<settings>).)*?)(<settings>)',
+         r'\1'+ha+r'\2', s, count=1, flags=re.DOTALL)
+open(f,'w').write(s)
+PY
+
 valgrind --leak-check=full --log-file="$VLOG" \
   /usr/local/freeswitch/bin/freeswitch -nf -nonat \
   -conf "$DIR/fs_sandbox/conf" -log /tmp/mm_fs/log -db /tmp/mm_fs/db -run /tmp/mm_fs/run &
@@ -34,6 +61,17 @@ printf 'SEQUENTIAL\n+911140445001;+911140445007;4000;term\n' > /tmp/mm_fs/uac.cs
 sipp 127.0.0.1:5080 -sf "$DIR/sipp/uac_call.xml" -inf /tmp/mm_fs/uac.csv \
 	-m 1 -l 1 -timeout 120s -p 5061 >/dev/null 2>&1
 sleep 4
+
+# ── SP12: one cluster-mode call + one DR-failover call ──────────────────────
+printf 'SEQUENTIAL\n+911140445001;+911140445007;4000;term\n' > /tmp/mm_fs/uac_cluster.csv
+sipp 127.0.0.1:5080 -sf "$DIR/sipp/uac_call.xml" -inf /tmp/mm_fs/uac_cluster.csv \
+	-m 1 -l 1 -timeout 120s -p 5062 >/dev/null 2>&1
+sleep 3
+"$DIR/cluster/start_cluster.sh" stop 7000 3      # kill primary -> exercise failover -> DR
+sipp 127.0.0.1:5080 -sf "$DIR/sipp/uac_call.xml" -inf /tmp/mm_fs/uac_cluster.csv \
+	-m 1 -l 1 -timeout 120s -p 5074 >/dev/null 2>&1
+$FS_CLI -x "mmtel status" >/dev/null 2>&1   # second primary failure completes the >=2 threshold
+sleep 3
 
 # ── 2. Anchored call (+911140445020 is SRVCC-eligible / anchor-eligible) ────
 printf 'SEQUENTIAL\n+911140445020;+911140445005;4000;term\n' > /tmp/mm_fs/uac_anchor.csv
@@ -165,6 +203,9 @@ $FS_CLI -x "fsctl shutdown now"
 wait $FS
 kill "$PEER" 2>/dev/null; sleep 2; kill -9 "$PEER" 2>/dev/null; wait "$PEER" 2>/dev/null || true
 kill "$REDIS" 2>/dev/null
+"$DIR/cluster/start_cluster.sh" stop 7000 3 2>/dev/null
+"$DIR/cluster/start_cluster.sh" stop 7100 3 2>/dev/null
+[ -f "$VG_CONF.vgsave" ] && mv "$VG_CONF.vgsave" "$VG_CONF"
 
 OFFENDING=$(awk '
 /are (definitely|indirectly) lost/ { inrec = 1; rec = $0; next }

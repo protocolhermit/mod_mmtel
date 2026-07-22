@@ -138,6 +138,47 @@ static void parse_settings(switch_xml_t cfg, mm_settings_t *st)
 	}
 }
 
+static void parse_seed_list(switch_xml_t parent, mm_redis_node_t *nodes, int *count, int max)
+{
+	switch_xml_t n;
+	*count = 0;
+	if (!parent) return;
+	for (n = switch_xml_child(parent, "node"); n && *count < max; n = n->next) {
+		const char *h = switch_xml_attr_soft(n, "host");
+		const char *p = switch_xml_attr_soft(n, "port");
+		if (zstr(h)) continue;
+		switch_snprintf(nodes[*count].host, sizeof(nodes[*count].host), "%s", h);
+		nodes[*count].port = zstr(p) ? 6379 : atoi(p);
+		(*count)++;
+	}
+}
+
+void mm_config_parse_ha(switch_xml_t cfg, mm_redis_ha_cfg_t *ha)
+{
+	switch_xml_t hx;
+	memset(ha, 0, sizeof(*ha));
+	ha->failover_threshold = 3;
+	ha->failback_probe_secs = 10;
+	if (!cfg || !(hx = switch_xml_child(cfg, "ha"))) return;
+
+	ha->cluster = !strcasecmp(switch_xml_attr_soft(hx, "redis-cluster"), "true");
+	{
+		const char *ft = switch_xml_attr_soft(hx, "failover-threshold");
+		const char *fp = switch_xml_attr_soft(hx, "failback-probe-secs");
+		if (!zstr(ft)) ha->failover_threshold = atoi(ft);
+		if (!zstr(fp)) ha->failback_probe_secs = atoi(fp);
+	}
+	parse_seed_list(switch_xml_child(hx, "primary"), ha->primary, &ha->primary_count, MM_REDIS_SEED_MAX);
+	parse_seed_list(switch_xml_child(hx, "dr"),      ha->dr,      &ha->dr_count,      MM_REDIS_SEED_MAX);
+
+	/* Guard: cluster requested but no primary seeds — fall back to single-endpoint. */
+	if (ha->cluster && ha->primary_count == 0) {
+		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_WARNING,
+			"mmtel: <ha redis-cluster=\"true\"> has no <primary> nodes; using single-endpoint\n");
+		ha->cluster = 0;
+	}
+}
+
 static switch_status_t build_analysis(switch_xml_t cfg, mm_cfg_gen_t *gen,
 									  char *errbuf, size_t errlen)
 {

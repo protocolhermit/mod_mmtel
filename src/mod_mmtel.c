@@ -333,7 +333,7 @@ SWITCH_STANDARD_API(mmtel_api_function)
 	int argc;
 
 	if (zstr(cmd)) {
-		stream->write_function(stream, "-ERR usage: mmtel status|anchors|reload|flush_cache|analyze|mwi|register|unregister|reg|emerg|stir|roam|li|imssf\n");
+		stream->write_function(stream, "-ERR usage: mmtel status|anchors|reload|flush_cache|analyze|mwi|register|unregister|reg|emerg|stir|roam|li|imssf|ha probe\n");
 		return SWITCH_STATUS_SUCCESS;
 	}
 	mydata = strdup(cmd);
@@ -344,6 +344,15 @@ SWITCH_STANDARD_API(mmtel_api_function)
 		stream->write_function(stream, "mod_mmtel: up\n");
 		if (mm_redis_up()) stream->write_function(stream, "redis: connected (%s)\n", mm_redis_endpoint());
 		else stream->write_function(stream, "redis: down (%s)\n", mm_redis_endpoint());
+		if (mm_redis_ha_cluster()) {
+			stream->write_function(stream,
+				"ha: cluster=on active-dc=%s nodes-reachable=%d slot-coverage=%d/16384 failovers=%d\n",
+				mm_redis_ha_active_dr() ? "dr" : "primary",
+				mm_redis_ha_nodes_reachable(), mm_redis_ha_slot_coverage(),
+				mm_redis_ha_failover_count());
+		} else {
+			stream->write_function(stream, "ha: cluster=off\n");
+		}
 		if (gen) {
 			stream->write_function(stream,
 				"config: source=%s scscf-gateway=%s profile-cache-ttl=%d max-diversions=%d no-reply-timer=%d on-hss-failure=%s on-ocs-failure=%s default-domain=%s\n",
@@ -659,6 +668,14 @@ SWITCH_STANDARD_API(mmtel_api_function)
 			stream->write_function(stream, "-ERR usage: mmtel imssf test <impu> [dp=setup|answer|disconnect|ss]\n");
 			mm_config_release(gen);
 		}
+	} else if (!strcasecmp(argv[0], "ha")) {
+		if (argc >= 2 && !strcasecmp(argv[1], "probe")) {
+			mm_redis_ha_probe();
+			stream->write_function(stream, "ha: probe done, active-dc=%s\n",
+				mm_redis_ha_active_dr() ? "dr" : "primary");
+		} else {
+			stream->write_function(stream, "-ERR usage: mmtel ha probe\n");
+		}
 	} else {
 		stream->write_function(stream, "-ERR unknown subcommand\n");
 	}
@@ -688,6 +705,8 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load)
 		if ((env = getenv("MMTEL_REDIS_TIMEOUT_MS"))) rtmo = atoi(env);
 		if ((env = getenv("MMTEL_REDIS_POOL_SIZE"))) rpool = atoi(env);
 		if ((env = getenv("MMTEL_REDIS_KEY_PREFIX"))) switch_snprintf(prefix, sizeof(prefix), "%s", env);
+		mm_redis_ha_cfg_t ha;
+		memset(&ha, 0, sizeof(ha));
 		switch_xml_t bxml, bcfg;
 		if ((bxml = switch_xml_open_cfg("mmtel.conf", &bcfg, NULL))) {
 			switch_xml_t settings = switch_xml_child(bcfg, "settings"), param;
@@ -702,9 +721,10 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load)
 					else if (!strcasecmp(name, "redis-key-prefix")) switch_snprintf(prefix, sizeof(prefix), "%s", val);
 				}
 			}
+			mm_config_parse_ha(bcfg, &ha);
 			switch_xml_free(bxml);
 		}
-		mm_redis_init(pool, host, rport, rtmo, rpool, prefix);
+		mm_redis_init(pool, host, rport, rtmo, rpool, prefix, &ha);
 	}
 	{
 		char err[256];
@@ -718,7 +738,7 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load)
 				   "Run the MMTel service pipeline on an ISC leg",
 				   mmtel_inbound_function, "direction=orig|term", SAF_SUPPORT_NOMEDIA);
 	SWITCH_ADD_API(api_interface, "mmtel", "MMTel AS API", mmtel_api_function,
-				   "status|anchors|reload|flush_cache [impu]|analyze <number> [calling|called] [call-source=<cs>] [pani=<hdr>]|mwi <impu> messages-waiting=yes|no [voice-new=N voice-old=N account=<uri>]|register <impu> contact=<uri> [expires=N gruu=<uri> q=.. call-id=.. associated=impu,impu]|unregister <impu> [contact=<uri>]|reg <impu>|stir|li|imssf");
+				   "status|anchors|reload|flush_cache [impu]|analyze <number> [calling|called] [call-source=<cs>] [pani=<hdr>]|mwi <impu> messages-waiting=yes|no [voice-new=N voice-old=N account=<uri>]|register <impu> contact=<uri> [expires=N gruu=<uri> q=.. call-id=.. associated=impu,impu]|unregister <impu> [contact=<uri>]|reg <impu>|stir|li|imssf|ha probe");
 	switch_event_reserve_subclass(MM_IMSSF_EVENT_SUBCLASS);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_charging_on_hangup, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_anchor_on_hangup, NULL);

@@ -1,6 +1,7 @@
 #ifndef MM_CONFIG_H
 #define MM_CONFIG_H
 #include <switch.h>
+#include "mm_redis.h"
 #include <openssl/evp.h>
 #include <openssl/x509.h>
 
@@ -142,5 +143,6 @@ mm_cfg_gen_t *mm_config_acquire(void);     /* takes a reference; release when do
 void mm_config_release(mm_cfg_gen_t *gen);
 switch_status_t mm_config_load_and_swap(int startup, char *errbuf, size_t errlen);
 void mm_config_shutdown(void);
+void mm_config_parse_ha(switch_xml_t cfg, mm_redis_ha_cfg_t *ha);
 
 #endif
