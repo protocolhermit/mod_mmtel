@@ -14,6 +14,10 @@ typedef enum {
 	MM_IMSSF_DP_COUNT
 } mm_imssf_dp_t;
 
+/* mm_imssf_cfg_t.arm[] in mm_config.h is a literal int arm[4] (it can't reference this
+ * enum without an include cycle). Pin the contract: adding a DP must bump arm[]'s size. */
+_Static_assert(MM_IMSSF_DP_COUNT == 4, "mm_imssf_cfg_t.arm[] size must equal MM_IMSSF_DP_COUNT");
+
 /* Fire an mmtel::imssf event for an armed DP off a live session (setup / ss).
  * Non-blocking; no-op when the feature is off, the DP is disarmed, or the
  * subscription gate fails. */

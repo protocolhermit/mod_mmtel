@@ -14,7 +14,7 @@ void mm_imssf_counts(uint32_t out[MM_IMSSF_DP_COUNT])
 static void imssf_emit(mm_cfg_gen_t *gen, mm_imssf_dp_t dp, int subscribed,
                        const char *served, const char *caller, const char *callee,
                        const char *category, const char *direction, const char *ro_sid,
-                       const char *service_key, const char *detail)
+                       const char *service_key, const char *detail, int count)
 {
 	mm_imssf_cfg_t *m;
 	switch_event_t *event = NULL;
@@ -44,7 +44,7 @@ static void imssf_emit(mm_cfg_gen_t *gen, mm_imssf_dp_t dp, int subscribed,
 		"%" SWITCH_TIME_T_FMT, switch_epoch_time_now(NULL));
 
 	if (switch_event_fire(&event) == SWITCH_STATUS_SUCCESS) {
-		g_hits[dp]++;
+		if (count) g_hits[dp]++;   /* debug `imssf test` path fires + logs but must not perturb operator counters */
 		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE,
 			"MM_IMSSF dp=%s served=%s ro-session-id=%s detail=%s\n",
 			dp_names[dp], zstr(served) ? "-" : served, zstr(ro_sid) ? "-" : ro_sid,
@@ -69,7 +69,7 @@ void mm_imssf_fire(switch_core_session_t *session, mm_cfg_gen_t *gen,
 		switch_channel_get_variable(ch, "mmtel_direction"),
 		switch_channel_get_variable(ch, "diameter_session_id"),
 		switch_channel_get_variable(ch, "mmtel_camel_service_key"),
-		detail);
+		detail, 1);
 }
 
 static void imssf_from_event(switch_event_t *event, mm_imssf_dp_t dp, const char *detail)
@@ -88,7 +88,7 @@ static void imssf_from_event(switch_event_t *event, mm_imssf_dp_t dp, const char
 		switch_event_get_header(event, "variable_mmtel_direction"),
 		switch_event_get_header(event, "variable_diameter_session_id"),
 		switch_event_get_header(event, "variable_mmtel_camel_service_key"),
-		detail);
+		detail, 1);
 	mm_config_release(gen);
 }
 
@@ -108,5 +108,5 @@ void mm_imssf_test(mm_cfg_gen_t *gen, const char *impu, mm_imssf_dp_t dp,
 	/* Fire against the running config: served impu goes through, other fields empty
 	 * (no live call). Honours the arming gate; subscription treated as satisfied so the
 	 * operator can prove header population without provisioning a subscriber. */
-	imssf_emit(gen, dp, 1, impu, "", "", "", "", "", "", "test");
+	imssf_emit(gen, dp, 1, impu, "", "", "", "", "", "", "test", 0);   /* count=0: don't bump operator counters */
 }
