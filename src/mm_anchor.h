@@ -10,7 +10,6 @@ void mm_anchor_register(const char *impu, const char *access_uuid,
                         const char *remote_uuid, const char *node_id);
 switch_status_t mm_anchor_lookup(const char *impu, char *access_uuid,
                                  char *remote_uuid, size_t len);
-void mm_anchor_update_access(const char *impu, const char *new_access_uuid);
 /* SRVCC: correlate the STN-SR leg to the anchored call for served_impu and swap the access
  * leg to the CS-domain leg. SUCCESS if swapped, FALSE if rejected (caller responds 404/305). */
 switch_status_t mm_anchor_srvcc(switch_core_session_t *session, mm_cfg_gen_t *gen,
