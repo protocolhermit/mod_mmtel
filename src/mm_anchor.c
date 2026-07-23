@@ -6,11 +6,43 @@
  * core RAM, so the table is inherently node-local; a Redis owner-pointer lets the cluster
  * learn which node owns each anchored IMPU (STN-SR routing is then a Kamailio-dispatcher
  * config, not code here). switch_core_hash allocates off the pool and must be destroyed. */
+
+/* Up to two concurrent anchored sessions per IMPU: one active + one held (call-waiting /
+ * consultation hold). Each slot is an independent {access,remote} FS-session pair. */
 typedef struct {
 	char access_uuid[64];
 	char remote_uuid[64];
+	int  held;              /* 0 = active, 1 = held */
+	int  used;
 	time_t created;
+} mm_anchor_slot_t;
+
+typedef struct {
+	mm_anchor_slot_t slot[2];
 } mm_anchor_ent_t;
+
+/* Pick the active and held slots. active = a used, held==0 slot (newest wins on a tie);
+ * held = the other used slot. Either may be NULL. */
+static void pick_active_held(mm_anchor_ent_t *e, mm_anchor_slot_t **act, mm_anchor_slot_t **held)
+{
+	int i;
+	*act = NULL; *held = NULL;
+	for (i = 0; i < 2; i++) {
+		mm_anchor_slot_t *s = &e->slot[i];
+		if (!s->used) continue;
+		if (!s->held) {
+			if (!*act || s->created >= (*act)->created) { if (*act) *held = *act; *act = s; }
+			else *held = s;
+		} else {
+			*held = s;
+		}
+	}
+	/* both used but both marked active (no hold event yet): newest is active, other is held */
+	if (!*held && e->slot[0].used && e->slot[1].used && *act) {
+		mm_anchor_slot_t *other = (*act == &e->slot[0]) ? &e->slot[1] : &e->slot[0];
+		*held = other;
+	}
+}
 
 static struct {
 	switch_hash_t *tbl;              /* impu -> mm_anchor_ent_t* (pool-allocated) */
@@ -45,35 +77,50 @@ void mm_anchor_register(const char *impu, const char *access_uuid,
                         const char *remote_uuid, const char *node_id)
 {
 	mm_anchor_ent_t *e;
+	mm_anchor_slot_t *s = NULL;
 	char key[384];
+	int i, idx;
 	if (zstr(impu)) return;
 	switch_mutex_lock(g.mx);
 	if (!(e = switch_core_hash_find(g.tbl, impu))) {
 		e = switch_core_alloc(g.pool, sizeof(*e));
 		switch_core_hash_insert(g.tbl, impu, e);
 	}
-	switch_set_string(e->access_uuid, switch_str_nil(access_uuid));
-	switch_set_string(e->remote_uuid, switch_str_nil(remote_uuid));
-	e->created = switch_epoch_time_now(NULL);
+	for (i = 0; i < 2; i++) if (!e->slot[i].used) { s = &e->slot[i]; break; }
+	if (!s) {   /* cap: reuse the oldest slot */
+		s = (e->slot[0].created <= e->slot[1].created) ? &e->slot[0] : &e->slot[1];
+		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_WARNING,
+		    "MM_ANCHOR cap impu=%s dropping-oldest\n", impu);
+	}
+	switch_set_string(s->access_uuid, switch_str_nil(access_uuid));
+	switch_set_string(s->remote_uuid, switch_str_nil(remote_uuid));
+	s->held = 0;
+	s->used = 1;
+	s->created = switch_epoch_time_now(NULL);
+	idx = (int)(s - e->slot);
 	switch_mutex_unlock(g.mx);
 	redis_key(impu, key, sizeof(key));
 	mm_redis_setex(key, 3600, node_id);   /* non-fatal if redis down */
 	switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE,
-	    "MM_ANCHOR register impu=%s a=%s b=%s node=%s\n",
-	    impu, switch_str_nil(access_uuid), switch_str_nil(remote_uuid), switch_str_nil(node_id));
+	    "MM_ANCHOR register impu=%s slot%d a=%s b=%s node=%s\n",
+	    impu, idx, switch_str_nil(access_uuid), switch_str_nil(remote_uuid), switch_str_nil(node_id));
 }
 
 switch_status_t mm_anchor_lookup(const char *impu, char *access_uuid,
                                  char *remote_uuid, size_t len)
 {
 	mm_anchor_ent_t *e;
+	mm_anchor_slot_t *act, *held;
 	switch_status_t st = SWITCH_STATUS_FALSE;
 	if (zstr(impu)) return st;
 	switch_mutex_lock(g.mx);
 	if ((e = switch_core_hash_find(g.tbl, impu))) {
-		switch_copy_string(access_uuid, e->access_uuid, len);
-		switch_copy_string(remote_uuid, e->remote_uuid, len);
-		st = SWITCH_STATUS_SUCCESS;
+		pick_active_held(e, &act, &held);
+		if (act) {
+			switch_copy_string(access_uuid, act->access_uuid, len);
+			switch_copy_string(remote_uuid, act->remote_uuid, len);
+			st = SWITCH_STATUS_SUCCESS;
+		}
 	}
 	switch_mutex_unlock(g.mx);
 	return st;
@@ -82,25 +129,54 @@ switch_status_t mm_anchor_lookup(const char *impu, char *access_uuid,
 void mm_anchor_update_access(const char *impu, const char *new_access_uuid)
 {
 	mm_anchor_ent_t *e;
+	mm_anchor_slot_t *act, *held;
 	if (zstr(impu)) return;
 	switch_mutex_lock(g.mx);
-	if ((e = switch_core_hash_find(g.tbl, impu)))
-		switch_set_string(e->access_uuid, switch_str_nil(new_access_uuid));
+	if ((e = switch_core_hash_find(g.tbl, impu))) {
+		pick_active_held(e, &act, &held);
+		if (act) switch_set_string(act->access_uuid, switch_str_nil(new_access_uuid));
+	}
 	switch_mutex_unlock(g.mx);
 }
 
 void mm_anchor_on_hangup(switch_event_t *event)
 {
-	if (switch_true(switch_event_get_header(event, "variable_mmtel_anchor")))
-		mm_anchor_evict(switch_event_get_header(event, "variable_mmtel_served_impu"));
+	const char *impu = switch_event_get_header(event, "variable_mmtel_served_impu");
+	const char *uuid = switch_event_get_header(event, "Unique-ID");
+	mm_anchor_ent_t *e;
+	int i, remaining = 0;
+	char key[384];
+	if (!switch_true(switch_event_get_header(event, "variable_mmtel_anchor")) || zstr(impu))
+		return;
+	switch_mutex_lock(g.mx);
+	if ((e = switch_core_hash_find(g.tbl, impu))) {
+		for (i = 0; i < 2; i++) {
+			mm_anchor_slot_t *s = &e->slot[i];
+			if (!s->used) continue;
+			if (!zstr(uuid) && (!strcmp(s->access_uuid, uuid) || !strcmp(s->remote_uuid, uuid)))
+				s->used = 0;   /* this call's leg hung up: free its slot */
+			else
+				remaining++;
+		}
+		if (!remaining) {
+			switch_core_hash_delete(g.tbl, impu);   /* pool-allocated; freed at pool destroy */
+			redis_key(impu, key, sizeof(key));
+		}
+	}
+	switch_mutex_unlock(g.mx);
+	if (e && !remaining) {
+		mm_redis_del(key);
+		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE, "MM_ANCHOR evict impu=%s\n", impu);
+	}
 }
 
+/* Full eviction of an IMPU (all slots) — used by tooling/tests. */
 void mm_anchor_evict(const char *impu)
 {
 	char key[384];
 	if (zstr(impu)) return;
 	switch_mutex_lock(g.mx);
-	switch_core_hash_delete(g.tbl, impu);   /* entry is pool-allocated; freed at pool destroy */
+	switch_core_hash_delete(g.tbl, impu);
 	switch_mutex_unlock(g.mx);
 	redis_key(impu, key, sizeof(key));
 	mm_redis_del(key);
@@ -175,15 +251,20 @@ void mm_anchor_status(switch_stream_handle_t *stream)
 {
 	switch_hash_index_t *hi;
 	int n = 0;
+	time_t now = switch_epoch_time_now(NULL);
 	switch_mutex_lock(g.mx);
 	for (hi = switch_core_hash_first(g.tbl); hi; hi = switch_core_hash_next(&hi)) {
-		const void *k; void *v; mm_anchor_ent_t *e;
+		const void *k; void *v; mm_anchor_ent_t *e; int i;
 		switch_core_hash_this(hi, &k, NULL, &v);
 		e = (mm_anchor_ent_t *)v;
-		stream->write_function(stream, "anchor impu=%s a=%s b=%s age=%lds\n",
-		    (const char *)k, e->access_uuid, e->remote_uuid,
-		    (long)(switch_epoch_time_now(NULL) - e->created));
-		n++;
+		for (i = 0; i < 2; i++) {
+			mm_anchor_slot_t *s = &e->slot[i];
+			if (!s->used) continue;
+			stream->write_function(stream, "anchor impu=%s slot%d a=%s b=%s %s age=%lds\n",
+			    (const char *)k, i, s->access_uuid, s->remote_uuid,
+			    s->held ? "held" : "active", (long)(now - s->created));
+			n++;
+		}
 	}
 	switch_mutex_unlock(g.mx);
 	stream->write_function(stream, "anchors: %d\n", n);

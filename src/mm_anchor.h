@@ -17,6 +17,7 @@ switch_status_t mm_anchor_srvcc(switch_core_session_t *session, mm_cfg_gen_t *ge
                                 const char *served_impu);
 void mm_anchor_evict(const char *impu);
 void mm_anchor_on_hangup(switch_event_t *event);
+void mm_anchor_on_hold(switch_event_t *event);   /* CHANNEL_HOLD / CHANNEL_UNHOLD (Task 2) */
 void mm_anchor_status(switch_stream_handle_t *stream);
 
 #endif
