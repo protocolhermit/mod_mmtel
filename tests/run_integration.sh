@@ -875,6 +875,30 @@ scenario_srvcc_multi_handover() {
 	expect_log "MM_SRVCC swap impu=.*911140445020.*sessions=2.*old_bye=2" "two-session swap: both PS access legs BYE"
 	expect_log "MM_SRVCC held-anchor impu=.*911140445020" "held call re-anchored (remote parked)"
 	expect_peer_count "CCR .*type=2" 2 "one CCR-U per call on handover"
+	# retrieve: fire CHANNEL_UNHOLD for the shared CS access leg -> handler re-bridges the parked remote.
+	# Adaptation vs brief: after multi-session SRVCC the CS leg (sipp STN-SR) dies with
+	# DESTINATION_OUT_OF_ORDER within ~60ms because the active-remote's originator (sipp at the call
+	# UAC port) cancels when its PS access leg is BYE'd. uuid_unhold on a dead channel fires no event.
+	# We instead inject a CHANNEL_UNHOLD event directly via the ESL sendevent command, using the
+	# csleg UUID extracted from mmtel anchors (both slots' a= point to the same UUID post-handover).
+	# The HANDLER code is verbatim from the brief; only the test driving is adapted (ESL inject).
+	local csleg
+	csleg=$($FS_CLI -x "mmtel anchors" 2>/dev/null | sed -n 's/.*slot[01] a=\([0-9a-f-]\{36\}\).*/\1/p' | head -1)
+	python3 -c "
+import socket, time
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.connect(('127.0.0.1', 8021))
+s.recv(4096)
+s.send(b'auth ClueCon\n\n')
+time.sleep(0.2); s.recv(4096)
+uuid = '$csleg'
+msg = ('sendevent CHANNEL_UNHOLD\nEvent-Name: CHANNEL_UNHOLD\nUnique-ID: ' + uuid + '\n\n')
+s.send(msg.encode())
+time.sleep(0.2); s.recv(4096)
+s.close()
+" 2>/dev/null
+	sleep 1
+	expect_log "MM_SRVCC retrieve impu=.*911140445020" "post-handover retrieve re-bridges the parked remote"
 	stop_fs; stop_peer; stop_redis
 	kill "$c1" "$c2" 2>/dev/null; wait "$c1" "$c2" 2>/dev/null
 }

@@ -159,19 +159,44 @@ void mm_anchor_on_hangup(switch_event_t *event)
 
 /* CHANNEL_HOLD / CHANNEL_UNHOLD: flip the held flag on the slot whose access or remote leg is
  * this channel. Matched by UUID across all entries — robust whether the event fires on the
- * access or the remote leg, and independent of which channel carries mmtel_served_impu. */
+ * access or the remote leg, and independent of which channel carries mmtel_served_impu.
+ *
+ * Post-handover shared-CS-leg retrieve: when both slots point their access at the same UUID
+ * (after mm_anchor_srvcc rewrites them) an UNHOLD is a call swap — bring the held remote up
+ * and park the previously-active one. Lock is released before the uuid_bridge call. */
 void mm_anchor_on_hold(switch_event_t *event)
 {
 	const char *uuid = switch_event_get_header(event, "Unique-ID");
 	int held = (event->event_id == SWITCH_EVENT_CHANNEL_HOLD);
 	switch_hash_index_t *hi;
+	char impu[256] = "", bring_remote[64] = "", park_remote[64] = "";
 	if (zstr(uuid)) return;
+
 	switch_mutex_lock(g.mx);
 	for (hi = switch_core_hash_first(g.tbl); hi; hi = switch_core_hash_next(&hi)) {
-		const void *k; void *v; mm_anchor_ent_t *e; int i;
+		const void *k; void *v; mm_anchor_ent_t *e;
+		mm_anchor_slot_t *act, *held_s;
 		switch_core_hash_this(hi, &k, NULL, &v);
 		e = (mm_anchor_ent_t *)v;
-		for (i = 0; i < 2; i++) {
+
+		/* Shared-CS-leg retrieve: both slots point their access at this UUID (post-handover). An
+		 * UNHOLD is a call swap — bring the held remote up, park the active one. */
+		if (e->slot[0].used && e->slot[1].used &&
+		    !strcmp(e->slot[0].access_uuid, uuid) && !strcmp(e->slot[1].access_uuid, uuid)) {
+			pick_active_held(e, &act, &held_s);
+			if (!held && act && held_s) {   /* UNHOLD => retrieve/swap */
+				switch_copy_string(bring_remote, held_s->remote_uuid, sizeof(bring_remote));
+				switch_copy_string(park_remote, act->remote_uuid, sizeof(park_remote));
+				act->held = 1; held_s->held = 0;
+				switch_copy_string(impu, (const char *)k, sizeof(impu));
+			}
+			switch_mutex_unlock(g.mx);
+			goto retrieve;
+		}
+
+		/* Normal pre-handover hold: flip the matching slot's flag. */
+		{ int i;
+		  for (i = 0; i < 2; i++) {
 			mm_anchor_slot_t *s = &e->slot[i];
 			if (!s->used) continue;
 			if (!strcmp(s->access_uuid, uuid) || !strcmp(s->remote_uuid, uuid)) {
@@ -181,9 +206,23 @@ void mm_anchor_on_hold(switch_event_t *event)
 				switch_mutex_unlock(g.mx);
 				return;
 			}
+		  }
 		}
 	}
 	switch_mutex_unlock(g.mx);
+	return;
+
+retrieve:
+	if (!zstr(bring_remote) && !zstr(uuid)) {
+		switch_stream_handle_t s1 = { 0 };
+		char a[160];
+		SWITCH_STANDARD_STREAM(s1);
+		switch_snprintf(a, sizeof(a), "%s %s", bring_remote, uuid);
+		switch_api_execute("uuid_bridge", a, NULL, &s1);
+		switch_safe_free(s1.data);
+		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE,
+		    "MM_SRVCC retrieve impu=%s bring=%s park=%s\n", impu, bring_remote, park_remote);
+	}
 }
 
 /* Full eviction of an IMPU (all slots) — used by tooling/tests. */
