@@ -170,6 +170,35 @@ void mm_anchor_on_hangup(switch_event_t *event)
 	}
 }
 
+/* CHANNEL_HOLD / CHANNEL_UNHOLD: flip the held flag on the slot whose access or remote leg is
+ * this channel. Matched by UUID across all entries — robust whether the event fires on the
+ * access or the remote leg, and independent of which channel carries mmtel_served_impu. */
+void mm_anchor_on_hold(switch_event_t *event)
+{
+	const char *uuid = switch_event_get_header(event, "Unique-ID");
+	int held = (event->event_id == SWITCH_EVENT_CHANNEL_HOLD);
+	switch_hash_index_t *hi;
+	if (zstr(uuid)) return;
+	switch_mutex_lock(g.mx);
+	for (hi = switch_core_hash_first(g.tbl); hi; hi = switch_core_hash_next(&hi)) {
+		const void *k; void *v; mm_anchor_ent_t *e; int i;
+		switch_core_hash_this(hi, &k, NULL, &v);
+		e = (mm_anchor_ent_t *)v;
+		for (i = 0; i < 2; i++) {
+			mm_anchor_slot_t *s = &e->slot[i];
+			if (!s->used) continue;
+			if (!strcmp(s->access_uuid, uuid) || !strcmp(s->remote_uuid, uuid)) {
+				s->held = held;
+				switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE,
+				    "MM_ANCHOR hold impu=%s slot%d held=%d\n", (const char *)k, i, held);
+				switch_mutex_unlock(g.mx);
+				return;
+			}
+		}
+	}
+	switch_mutex_unlock(g.mx);
+}
+
 /* Full eviction of an IMPU (all slots) — used by tooling/tests. */
 void mm_anchor_evict(const char *impu)
 {

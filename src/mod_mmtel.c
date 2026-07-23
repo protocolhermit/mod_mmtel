@@ -742,6 +742,8 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load)
 	switch_event_reserve_subclass(MM_IMSSF_EVENT_SUBCLASS);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_charging_on_hangup, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_anchor_on_hangup, NULL);
+	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HOLD,   NULL, mm_anchor_on_hold, NULL);
+	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_UNHOLD, NULL, mm_anchor_on_hold, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_reg_on_hangup, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_ANSWER, NULL, mm_li_on_answer, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_li_on_hangup, NULL);

@@ -835,6 +835,14 @@ scenario_srvcc_multislot() {
 	else FAIL=$((FAIL+1)); echo "FAIL: second session overwrote the first (single slot)"; fi
 	expect_api "mmtel anchors" "911140445020.*slot0" "slot0 present for 445020"
 	expect_api "mmtel anchors" "911140445020.*slot1" "slot1 present for 445020"
+	# put the first call on hold and assert the slot flips to held (drives CHANNEL_HOLD)
+	# Hold via the b= (remote/ISC) leg to avoid a re-INVITE toward the sipp UAC which would
+	# cause sipp to reject the re-INVITE and tear down the call (sipp handles no mid-call INVITE).
+	local acc0
+	acc0=$($FS_CLI -x "mmtel anchors" 2>/dev/null | sed -n 's/.*slot0 a=[^ ]* b=\([0-9a-f-]\{36\}\).*/\1/p' | head -1)
+	$FS_CLI -x "uuid_hold $acc0" >/dev/null 2>&1; sleep 1
+	expect_log "MM_ANCHOR hold impu=.*911140445020.*held=1" "hold event flips a slot to held"
+	expect_api "mmtel anchors" "slot0 .*held" "held slot shown in anchors"
 	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 1
 	kill "$c1" "$c2" 2>/dev/null; wait "$c1" "$c2" 2>/dev/null
 	stop_fs; stop_peer; stop_redis
