@@ -99,6 +99,38 @@ $FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1
 kill "$SRVCC_UAC" 2>/dev/null; wait "$SRVCC_UAC" 2>/dev/null
 sleep 3
 
+# ── SRVCC-variants: reverse SRVCC (CS->PS) handover under valgrind ──────────
+printf 'SEQUENTIAL\n+911140445020;+911140445005;8000;term\n' > /tmp/mm_fs/uac_srvcc_rev.csv
+sipp 127.0.0.1:5080 -sf "$DIR/sipp/uac_call.xml" -inf /tmp/mm_fs/uac_srvcc_rev.csv \
+	-m 1 -l 1 -timeout 120s -p 5075 >/dev/null 2>&1 &
+REV_UAC=$!
+for i in $(seq 1 20); do
+	$FS_CLI -x "mmtel anchors" 2>/dev/null | grep -q "911140445020" && break
+	sleep 0.5
+done
+printf 'SEQUENTIAL\n;;0;term\n' > /tmp/mm_fs/uac_rstnsr.csv
+sipp 127.0.0.1:5080 -sf "$DIR/sipp/uac_srvcc_reverse.xml" -inf /tmp/mm_fs/uac_rstnsr.csv \
+	-m 1 -l 1 -timeout 60s -p 5076 >/dev/null 2>&1
+$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1
+kill "$REV_UAC" 2>/dev/null; wait "$REV_UAC" 2>/dev/null
+sleep 3
+
+# ── SRVCC-variants: alerting-phase SRVCC (provisional anchor) under valgrind ─
+printf 'SEQUENTIAL\n+911140445099;+911140445005;8000;term\n' > /tmp/mm_fs/uac_srvcc_alert.csv
+sipp 127.0.0.1:5080 -sf "$DIR/sipp/uac_call.xml" -inf /tmp/mm_fs/uac_srvcc_alert.csv \
+	-m 1 -l 1 -timeout 120s -timeout_error -p 5077 -d 8000 >/dev/null 2>&1 &
+ALERT_UAC=$!
+for i in $(seq 1 20); do
+	$FS_CLI -x "mmtel anchors" 2>/dev/null | grep -q "provisional" && break
+	sleep 0.5
+done
+printf 'SEQUENTIAL\n;;0;term\n' > /tmp/mm_fs/uac_astnsr.csv
+sipp 127.0.0.1:5080 -sf "$DIR/sipp/uac_srvcc_alerting.xml" -inf /tmp/mm_fs/uac_astnsr.csv \
+	-m 1 -l 1 -timeout 60s -p 5078 >/dev/null 2>&1
+$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1
+kill "$ALERT_UAC" 2>/dev/null; wait "$ALERT_UAC" 2>/dev/null
+sleep 3
+
 # ── 4. ECT blind transfer (anchor then in-dialog REFER) ─────────────────────
 printf 'SEQUENTIAL\n+911140445020;+911140445007;4000;term\n' > /tmp/mm_fs/uac_ect.csv
 sipp 127.0.0.1:5080 -sf "$DIR/sipp/uac_refer_blind.xml" -inf /tmp/mm_fs/uac_ect.csv \

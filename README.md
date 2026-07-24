@@ -4,7 +4,8 @@ FreeSWITCH module acting as an IMS MMTel AS (control plane, bypass media):
 Huawei-style number analysis (multi DN-set, call-source ⊕ P-Access-Network-Info
 location resolution, O(1) lookup at 100k+ DNs), Sh subscriber profiles via
 [mod_diameter](../mod_diameter) with Redis caching, supplementary services
-(CDIV, OIP/OIR, barring/ACR), and session-based Ro online charging.
+(CDIV, OIP/OIR, barring/ACR), session-based Ro online charging, and
+SRVCC variants (reverse, emergency/EATF, video, alerting-phase).
 
 Design spec: `docs/superpowers/specs/2026-07-12-mod-mmtel-phase1-design.md`.
 

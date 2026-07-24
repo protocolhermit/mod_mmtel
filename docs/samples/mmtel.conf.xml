@@ -46,6 +46,12 @@
     <param name="redis-pool-size"   value="8"/>
     <param name="redis-key-prefix"  value="mmtel"/>      <!-- distinct per environment -->
     <param name="stn-sr"            value="sip:+99SRVCC@ims.test"/> <!-- SRVCC STN-SR; "" disables -->
+    <!-- reverse SRVCC (CS->PS) trigger R-URI; omit to disable -->
+    <param name="reverse-stn"       value="sip:+99RSTN@ims.test"/>
+    <!-- emergency SRVCC (EATF) trigger R-URI; only honoured when eatf=true -->
+    <param name="e-stn-sr"          value="sip:+99ESTN@ims.test"/>
+    <!-- deploy this node as an EATF (serving-network emergency access transfer); default false -->
+    <param name="eatf"              value="false"/>
     <param name="node-id"           value="fs-node-1"/>  <!-- UNIQUE per node -->
     <param name="anchor-media-mode" value="full"/>       <!-- full (leave as-is) -->
   </settings>
