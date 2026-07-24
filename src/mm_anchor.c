@@ -397,6 +397,19 @@ switch_status_t mm_anchor_srvcc(switch_core_session_t *session, mm_cfg_gen_t *ge
 	switch_api_execute("uuid_kill", act_access, NULL, &s2);
 	switch_safe_free(s2.data);
 
+	{   /* vSRVCC: was the anchored call carrying video? (media survives the re-bridge renegotiation
+	     * automatically; if the CS side answers audio-only the video m-line drops to port 0.) */
+		switch_core_session_t *rs = switch_core_session_locate(act_remote);
+		if (rs) {
+			if (switch_channel_test_flag(switch_core_session_get_channel(rs), CF_VIDEO)) {
+				g_srvcc_video++;
+				switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+				    "MM_SRVCC video impu=%s remote=%s\n", served_impu, act_remote);
+			}
+			switch_core_session_rwunlock(rs);
+		}
+	}
+
 	/* HELD call: carry its charging onto its SURVIVING remote leg (the CS leg already holds the
 	 * active call's Session-Id), keep that remote parked (no re-bridge), BYE its old PS access. */
 	if (have_held) {

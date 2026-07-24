@@ -11,6 +11,7 @@
         <load module="mod_dialplan_xml"/>
         <load module="mod_loopback"/>
         <load module="mod_sofia"/>
+        <load module="mod_h26x"/>
         <load module="mod_sndfile"/>
         <load module="mod_conference"/>
         <load module="mod_diameter"/>
@@ -90,6 +91,10 @@
             <param name="p-asserted-id-parse" value="verbatim"/>
             <param name="inbound-bypass-media" value="false"/>
             <param name="fire-transfer-events" value="true"/>
+            <!-- vSRVCC (Task 4): the caller-facing leg negotiates its own codec set independently of
+                 the callee leg; without H264 here the anchored (isc) leg answers video at port 0 to
+                 the caller even when the callee leg accepts it. See matching note on the term profile. -->
+            <param name="inbound-codec-prefs" value="PCMU,PCMA,H264"/>
           </settings>
           <gateways>
             <gateway name="scscf">
@@ -106,6 +111,11 @@
             <param name="context" value="callee"/>
             <param name="dialplan" value="XML"/>
             <param name="auth-calls" value="false"/>
+            <!-- vSRVCC (Task 4): initial SDP codec negotiation happens at INVITE receipt, before the
+                 dialplan's "set codec_string" action ever runs, so a video codec must be offered
+                 here, at the profile level, for uac_call_video.xml's m=video to actually negotiate
+                 instead of falling back to port 0. -->
+            <param name="inbound-codec-prefs" value="PCMU,PCMA,H264"/>
           </settings>
         </profile>
         <!-- S-REG spike: REGISTER-accepting probe profile (Task 1) -->
