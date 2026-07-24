@@ -806,6 +806,7 @@ scenario_srvcc() {
 	# inject the STN-SR INVITE from a 2nd UAC
 	run_uac "" "" 0 term uac_srvcc_stnsr.xml 5062
 	expect_log "MM_SRVCC swap impu=.*911140445020.*old_bye=1" "SRVCC leg swap executed + old access BYE"
+	expect_api "mmtel status" "srvcc: handovers=[1-9]" "srvcc handover counter increments"
 	expect_peer "CCR .*type=2" "CCR-U observed at OCS on handover"
 	# the swap already BYE'd the background call's access leg; hupall clears any residue and the
 	# backgrounded sipp exits on its own recv teardown — reap it so the run does not stall

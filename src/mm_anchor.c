@@ -55,6 +55,19 @@ static struct {
 	switch_memory_pool_t *pool;
 } g;
 
+static volatile uint32_t g_srvcc_total = 0, g_srvcc_reverse = 0,
+                         g_srvcc_emerg = 0, g_srvcc_alerting = 0, g_srvcc_video = 0;
+
+void mm_anchor_counts(uint32_t *total, uint32_t *reverse, uint32_t *emerg,
+                      uint32_t *alerting, uint32_t *video)
+{
+	if (total)    *total    = g_srvcc_total;
+	if (reverse)  *reverse  = g_srvcc_reverse;
+	if (emerg)    *emerg    = g_srvcc_emerg;
+	if (alerting) *alerting = g_srvcc_alerting;
+	if (video)    *video    = g_srvcc_video;
+}
+
 void mm_anchor_init(switch_memory_pool_t *pool)
 {
 	g.pool = pool;
@@ -268,9 +281,10 @@ static void carry_charging(const char *from_uuid, switch_core_session_t *to)
  * path byte-for-byte. Returns SUCCESS when swapped; FALSE when rejected (caller responds
  * 305 if another node owns the call, 404 if no call exists). */
 switch_status_t mm_anchor_srvcc(switch_core_session_t *session, mm_cfg_gen_t *gen,
-                                const char *served_impu)
+                                const char *served_impu, const mm_srvcc_xfer_t *xfer)
 {
 	const char *new_leg = switch_core_session_get_uuid(session);
+	const char *dirs = (xfer && xfer->dir == MM_XFER_CS_TO_PS) ? "cs2ps" : "ps2cs";
 	char key[384], *owner = NULL;
 	char act_access[64] = "", act_remote[64] = "", held_access[64] = "", held_remote[64] = "";
 	int have_held = 0;
@@ -340,9 +354,11 @@ switch_status_t mm_anchor_srvcc(switch_core_session_t *session, mm_cfg_gen_t *ge
 	switch_mutex_unlock(g.mx);
 
 	mm_charging_ccr_update(session, "srvcc");   /* active call, on the CS leg */
+	g_srvcc_total++;
+	if (xfer && xfer->dir == MM_XFER_CS_TO_PS) g_srvcc_reverse++;
 	switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
-	    "MM_SRVCC swap impu=%s remote=%s new_access=%s sessions=%d old_bye=%d\n",
-	    served_impu, act_remote, new_leg, have_held ? 2 : 1, have_held ? 2 : 1);
+	    "MM_SRVCC swap impu=%s remote=%s new_access=%s sessions=%d old_bye=%d dir=%s\n",
+	    served_impu, act_remote, new_leg, have_held ? 2 : 1, have_held ? 2 : 1, dirs);
 	return SWITCH_STATUS_SUCCESS;
 }
 
