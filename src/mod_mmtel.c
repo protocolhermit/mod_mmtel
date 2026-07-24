@@ -16,6 +16,7 @@
 #include "mm_roam.h"
 #include "mm_li.h"
 #include "mm_imssf.h"
+#include "mm_ics.h"
 
 SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load);
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown);
@@ -447,6 +448,15 @@ SWITCH_STANDARD_API(mmtel_api_function)
 						m->require_subscription ? "on" : "off",
 						c[0], c[1], c[2], c[3]);
 				}
+			}
+			{
+				uint32_t tc = 0, tp = 0, i2h = 0;
+				mm_ics_counts(&tc, &tp, &i2h);
+				stream->write_function(stream,
+					"ics: cs-gateway=%s msc-server-trunk=%s hits=tads-cs/%u,tads-ps/%u,i2/%u\n",
+					zstr(gen->st.cs_gateway) ? "-" : gen->st.cs_gateway,
+					zstr(gen->ics.msc_server_trunk) ? "-" : gen->ics.msc_server_trunk,
+					tc, tp, i2h);
 			}
 			mm_config_release(gen);
 		} else {

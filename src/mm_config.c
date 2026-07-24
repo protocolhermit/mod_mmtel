@@ -54,6 +54,7 @@ static void parse_settings(switch_xml_t cfg, mm_settings_t *st)
 	st->redis_port = 6379; st->redis_timeout_ms = 100; st->redis_pool_size = 8;
 	switch_set_string(st->redis_prefix, "mmtel");
 	st->scscf_gateway[0] = '\0';
+	st->cs_gateway[0] = '\0';
 	switch_set_string(st->conf_room_prefix, "mmtel-adhoc-");
 	st->conf_factory_match[0] = '\0';
 	st->stn_sr[0] = '\0';
@@ -75,6 +76,7 @@ static void parse_settings(switch_xml_t cfg, mm_settings_t *st)
 			const char *name = switch_xml_attr_soft(param, "name");
 			const char *val = switch_xml_attr_soft(param, "value");
 			if (!strcasecmp(name, "scscf-gateway")) switch_set_string(st->scscf_gateway, val);
+			else if (!strcasecmp(name, "cs-gateway")) switch_set_string(st->cs_gateway, val);
 			else if (!strcasecmp(name, "profile-cache-ttl")) st->profile_cache_ttl = atoi(val);
 			else if (!strcasecmp(name, "max-diversions")) st->max_diversions = atoi(val);
 			else if (!strcasecmp(name, "no-reply-timer")) st->no_reply_timer = atoi(val);
@@ -427,6 +429,18 @@ static void parse_roaming(switch_xml_t cfg, mm_roam_cfg_t *r)
 	}
 }
 
+static void parse_ics(switch_xml_t cfg, mm_ics_cfg_t *i)
+{
+	switch_xml_t ix, p;
+	memset(i, 0, sizeof(*i));
+	if (!(ix = switch_xml_child(cfg, "ics"))) return;   /* absent -> inert */
+	i->configured = 1;
+	for (p = switch_xml_child(ix, "param"); p; p = p->next) {
+		const char *n = switch_xml_attr_soft(p, "name"), *v = switch_xml_attr_soft(p, "value");
+		if (!strcasecmp(n, "msc-server-trunk")) switch_set_string(i->msc_server_trunk, v);
+	}
+}
+
 static void parse_lawful(switch_xml_t cfg, mm_li_cfg_t *l)
 {
     switch_xml_t li, p, ep;
@@ -523,6 +537,7 @@ switch_status_t mm_config_load_and_swap(int startup, char *errbuf, size_t errlen
 	parse_roaming(cfg, &gen->roam);
 	parse_lawful(cfg, &gen->li);
 	parse_imssf(cfg, &gen->imssf);
+	parse_ics(cfg, &gen->ics);
 
 	/* atomic cutover: single pointer store under the mutex */
 	switch_mutex_lock(C.mutex);

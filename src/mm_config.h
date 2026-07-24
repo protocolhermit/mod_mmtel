@@ -36,6 +36,7 @@ struct mm_analysis;
 
 typedef struct mm_settings {
 	char scscf_gateway[64];
+	char cs_gateway[64];      /* ICS T-ADS: CS-domain breakout gateway; "" = T-ADS disabled */
 	int profile_cache_ttl;
 	int max_diversions;
 	int no_reply_timer;
@@ -127,6 +128,11 @@ typedef struct mm_imssf_cfg {
 	int  require_subscription;    /* gate emit on profile camel-subscription-info */
 } mm_imssf_cfg_t;
 
+typedef struct mm_ics_cfg {
+	int  configured;              /* <ics> present */
+	char msc_server_trunk[64];    /* trusted I2 ingress sofia profile name; "" = I2 recognition off */
+} mm_ics_cfg_t;
+
 typedef struct mm_cfg_gen {
 	switch_memory_pool_t *pool;
 	int refs;
@@ -138,6 +144,7 @@ typedef struct mm_cfg_gen {
 	mm_roam_cfg_t roam;             /* SP9: roaming (LBO/RAVEL/TRF) */
 	mm_li_cfg_t li;                 /* SP10: lawful interception (X1/X2/X3) */
 	mm_imssf_cfg_t imssf;           /* SP11: IM-SSF DP event hook */
+	mm_ics_cfg_t ics;                /* ICS: I2 ingress trust config */
 	char source[16];                /* "xml" | "redis" */
 } mm_cfg_gen_t;
 
