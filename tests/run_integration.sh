@@ -817,6 +817,135 @@ scenario_srvcc() {
 	stop_fs; stop_peer; stop_redis
 }
 
+scenario_srvcc_multislot() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# warm the Sh cache so both anchored calls reliably get srvcc_eligible
+	run_uac "+911140445020" "+911140445005" 500 term
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 1
+	# two simultaneous long calls to the SAME served IMPU (call-waiting shape); different ports so sipp can bind concurrently
+	run_uac "+911140445020" "+911140445005" 9000 term uac_call.xml 5064 & local c1=$!
+	run_uac "+911140445020" "+911140445007" 9000 term uac_call.xml 5065 & local c2=$!
+	local i two=0
+	for i in $(seq 1 30); do
+		if [ "$($FS_CLI -x 'mmtel anchors' 2>/dev/null | grep -c 'slot[01] ')" -ge 2 ]; then two=1; break; fi
+		sleep 0.5
+	done
+	if [ "$two" -eq 1 ]; then PASS=$((PASS+1)); echo "PASS: two sessions for one IMPU held in two slots";
+	else FAIL=$((FAIL+1)); echo "FAIL: second session overwrote the first (single slot)"; fi
+	expect_api "mmtel anchors" "911140445020.*slot0" "slot0 present for 445020"
+	expect_api "mmtel anchors" "911140445020.*slot1" "slot1 present for 445020"
+	# put the first call on hold and assert the slot flips to held (drives CHANNEL_HOLD)
+	# Hold via the b= (remote/ISC) leg to avoid a re-INVITE toward the sipp UAC which would
+	# cause sipp to reject the re-INVITE and tear down the call (sipp handles no mid-call INVITE).
+	local acc0
+	acc0=$($FS_CLI -x "mmtel anchors" 2>/dev/null | sed -n 's/.*slot0 a=[^ ]* b=\([0-9a-f-]\{36\}\).*/\1/p' | head -1)
+	$FS_CLI -x "uuid_hold $acc0" >/dev/null 2>&1; sleep 1
+	expect_log "MM_ANCHOR hold impu=.*911140445020.*held=1" "hold event flips a slot to held"
+	expect_api "mmtel anchors" "slot0 .*held" "held slot shown in anchors"
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 1
+	kill "$c1" "$c2" 2>/dev/null; wait "$c1" "$c2" 2>/dev/null
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_srvcc_held_single() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# warm-up: prime the Sh peer connection + cache the +911140445020 profile in redis
+	run_uac "+911140445020" "+911140445005" 500 term
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 1
+	# anchor ONE long call for +911140445020 (single slot, no second call)
+	run_uac "+911140445020" "+911140445005" 9000 term &
+	local uac_bg=$!
+	# poll until the anchored call is registered
+	local i anchored=0
+	for i in $(seq 1 20); do
+		if $FS_CLI -x "mmtel anchors" 2>/dev/null | grep -q "911140445020"; then anchored=1; break; fi
+		sleep 0.5
+	done
+	if [ "$anchored" -eq 1 ]; then PASS=$((PASS+1)); echo "PASS: single anchored call registered before hold+STN-SR";
+	else FAIL=$((FAIL+1)); echo "FAIL: anchor never registered"; fi
+	# put the single call on hold via its b= (remote/ISC) leg — holding the a= leg sends a
+	# re-INVITE toward sipp which sipp rejects, tearing the call down (documented sandbox constraint)
+	local b0
+	b0=$($FS_CLI -x "mmtel anchors" 2>/dev/null | sed -n 's/.*slot0 a=[^ ]* b=\([0-9a-f-]\{36\}\).*/\1/p' | head -1)
+	if [ -n "$b0" ]; then
+		$FS_CLI -x "uuid_hold $b0" >/dev/null 2>&1; sleep 1
+		expect_log "MM_ANCHOR hold impu=.*911140445020.*held=1" "single slot flipped to held"
+	else
+		FAIL=$((FAIL+1)); echo "FAIL: could not extract b= UUID from mmtel anchors"
+	fi
+	# inject STN-SR: a lone held slot must transfer (not reject)
+	run_uac "" "" 0 term uac_srvcc_stnsr.xml 5062
+	# must succeed as single-session swap
+	expect_log "MM_SRVCC swap impu=.*911140445020.*sessions=1" "lone held slot: SRVCC handover succeeds as single-session"
+	# must NOT have rejected this IMPU for any reason (no-call OR wrong-node): a lone held call
+	# with the fix reverted rejects as wrong-node (redis owner-pointer exists), so guard both
+	if grep -qE "MM_SRVCC reject reason=[a-z-]+ impu=.*911140445020" "$LOG"; then
+		FAIL=$((FAIL+1)); echo "FAIL: SRVCC rejected lone held call (bug I1)"
+	else
+		PASS=$((PASS+1)); echo "PASS: SRVCC did not reject lone held call"
+	fi
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 1
+	kill "$uac_bg" 2>/dev/null; wait "$uac_bg" 2>/dev/null
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_srvcc_multi_handover() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	run_uac "+911140445020" "+911140445005" 500 term
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 1
+	# active call + waiting call to the same IMPU (different ports so sipp can bind concurrently)
+	run_uac "+911140445020" "+911140445005" 9000 term uac_call.xml 5063 & local c1=$!
+	run_uac "+911140445020" "+911140445007" 9000 term uac_call.xml 5064 & local c2=$!
+	local i two=0
+	for i in $(seq 1 30); do
+		if [ "$($FS_CLI -x 'mmtel anchors' 2>/dev/null | grep -c 'slot[01] ')" -ge 2 ]; then two=1; break; fi
+		sleep 0.5
+	done
+	[ "$two" -eq 1 ] && { PASS=$((PASS+1)); echo "PASS: two anchored slots before STN-SR"; } \
+	                 || { FAIL=$((FAIL+1)); echo "FAIL: two slots never registered"; }
+	# hold the first (slot0) so slot1 is the active call
+	# Hold via the b= (remote/ISC) leg: uuid_hold on the access (a=) leg sends a re-INVITE
+	# toward the sipp UAC which sipp rejects, tearing the call down. Task 2 solved this the
+	# same way — hold the remote leg so the held flag flips without disturbing sipp.
+	local acc0
+	acc0=$($FS_CLI -x "mmtel anchors" 2>/dev/null | sed -n 's/.*slot0 a=[^ ]* b=\([0-9a-f-]\{36\}\).*/\1/p' | head -1)
+	$FS_CLI -x "uuid_hold $acc0" >/dev/null 2>&1; sleep 1
+	# inject the single STN-SR
+	run_uac "" "" 0 term uac_srvcc_stnsr.xml 5062
+	expect_log "MM_SRVCC swap impu=.*911140445020.*sessions=2.*old_bye=2" "two-session swap: both PS access legs BYE"
+	expect_log "MM_SRVCC held-anchor impu=.*911140445020" "held call re-anchored (remote parked)"
+	expect_peer_count "CCR .*type=2" 2 "one CCR-U per call on handover"
+	# retrieve: fire CHANNEL_UNHOLD for the shared CS access leg -> handler re-bridges the parked remote.
+	# Adaptation vs brief: after multi-session SRVCC the CS leg (sipp STN-SR) dies with
+	# DESTINATION_OUT_OF_ORDER within ~60ms because the active-remote's originator (sipp at the call
+	# UAC port) cancels when its PS access leg is BYE'd. uuid_unhold on a dead channel fires no event.
+	# We instead inject a CHANNEL_UNHOLD event directly via the ESL sendevent command, using the
+	# csleg UUID extracted from mmtel anchors (both slots' a= point to the same UUID post-handover).
+	# The HANDLER code is verbatim from the brief; only the test driving is adapted (ESL inject).
+	local csleg
+	csleg=$($FS_CLI -x "mmtel anchors" 2>/dev/null | sed -n 's/.*slot[01] a=\([0-9a-f-]\{36\}\).*/\1/p' | head -1)
+	python3 -c "
+import socket, time
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.connect(('127.0.0.1', 8021))
+s.recv(4096)
+s.send(b'auth ClueCon\n\n')
+time.sleep(0.2); s.recv(4096)
+uuid = '$csleg'
+msg = ('sendevent CHANNEL_UNHOLD\nEvent-Name: CHANNEL_UNHOLD\nUnique-ID: ' + uuid + '\n\n')
+s.send(msg.encode())
+time.sleep(0.2); s.recv(4096)
+s.close()
+" 2>/dev/null
+	sleep 1
+	expect_log "MM_SRVCC retrieve impu=.*911140445020" "post-handover retrieve re-bridges the parked remote"
+	stop_fs; stop_peer; stop_redis
+	kill "$c1" "$c2" 2>/dev/null; wait "$c1" "$c2" 2>/dev/null
+}
+
 scenario_tiptir() {
 	gen_dnfile
 	start_redis; start_peer normal; start_fs
@@ -1615,7 +1744,7 @@ scenario_cluster_failopen() {
 	stop_fs; stop_peer; restore_conf
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription cluster_roundtrip cluster_moved cluster_nodedown cluster_single_regression cluster_dr_failover cluster_failback cluster_failback_scan cluster_failopen"
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc srvcc_multislot srvcc_held_single srvcc_multi_handover tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription cluster_roundtrip cluster_moved cluster_nodedown cluster_single_regression cluster_dr_failover cluster_failback cluster_failback_scan cluster_failopen"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

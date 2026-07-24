@@ -68,6 +68,7 @@ PROFILES = {
     "sip:+911140445020@ims.test": simservs(
         "csDelhi",
         '<srvcc active="true"/>'
+        '<communication-waiting active="true"/>'
         '<terminating-identity-presentation-restriction active="true">'
         '<default-behaviour>presentation-restricted</default-behaviour>'
         '</terminating-identity-presentation-restriction>'
