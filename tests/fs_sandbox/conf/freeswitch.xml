@@ -101,6 +101,12 @@
               <param name="proxy" value="127.0.0.1:5090"/>
               <param name="register" value="false"/>
             </gateway>
+            <!-- T-ADS CS breakout test double: same loopback target as scscf so a CS-routed test
+                 call actually completes; only reached when a scenario turns on cs-gateway=cs-brk. -->
+            <gateway name="cs-brk">
+              <param name="proxy" value="127.0.0.1:5090"/>
+              <param name="register" value="false"/>
+            </gateway>
           </gateways>
         </profile>
         <profile name="term">

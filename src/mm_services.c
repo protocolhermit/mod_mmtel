@@ -5,6 +5,7 @@
 #include "mm_reg.h"
 #include "mm_li.h"
 #include "mm_imssf.h"
+#include "mm_ics.h"
 
 int mm_services_caller_anonymous(switch_channel_t *channel)
 {
@@ -142,17 +143,26 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 		mm_divert(session, gen, p, p->cfu_target, 302, &cur, history, sizeof(history), &diversions);
 	}
 
-	/* CFNRc (TS 24.604 not-reachable): if the served user has a registration record with
-	 * zero live contacts, they are unreachable. UNKNOWN (no record / redis down) is NOT
-	 * unreachable — those calls route normally (non-regression). */
-	if (term && mm_reg_reachability(switch_channel_get_variable(channel, "mmtel_served_impu")) == MM_REG_UNREACHABLE) {
-		if (p->cfnrc_active) {
-			mm_divert(session, gen, p, p->cfnrc_target, 404, &cur, history, sizeof(history), &diversions);
-		} else {
-			mm_media_announce(session, gen, "unavailable");   /* SP4 clip if configured */
-			mm_charging_stop(session);
-			switch_channel_hangup(channel, SWITCH_CAUSE_NO_USER_RESPONSE);   /* 480 */
-			return SWITCH_STATUS_FALSE;
+	/* T-ADS (ICS, TS 23.292 §6.4): when a cs-gateway is provisioned, mm_ics_tads_apply decides
+	 * PS vs CS and, on CS, sets mmtel_tads_gateway for the endpoint-selection block below — a
+	 * live CS call beats CFNRc's voicemail diversion. Always runs (even domain=ps) so the
+	 * MM_TADS marker/counters cover every terminating call. */
+	if (term) {
+		mm_reg_state_t reach = mm_reg_reachability(switch_channel_get_variable(channel, "mmtel_served_impu"));
+		mm_ics_tads_apply(session, gen, switch_channel_get_variable(channel, "mmtel_served_impu"), reach);
+
+		/* CFNRc (TS 24.604 not-reachable): unchanged pre-ICS behavior when no cs-gateway is
+		 * configured. UNKNOWN (no record / redis down) is NOT unreachable — those calls route
+		 * normally (non-regression). */
+		if (reach == MM_REG_UNREACHABLE && zstr(gen->st.cs_gateway)) {
+			if (p->cfnrc_active) {
+				mm_divert(session, gen, p, p->cfnrc_target, 404, &cur, history, sizeof(history), &diversions);
+			} else {
+				mm_media_announce(session, gen, "unavailable");   /* SP4 clip if configured */
+				mm_charging_stop(session);
+				switch_channel_hangup(channel, SWITCH_CAUSE_NO_USER_RESPONSE);   /* 480 */
+				return SWITCH_STATUS_FALSE;
+			}
 		}
 	}
 
@@ -251,8 +261,16 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 		/* A live-registered served user forks to its own devices; the ENUM/LNP-resolved `target`
 		 * computed above applies only to this non-forked single-target route. */
 		if (!forked) {
+				const char *tads_gw = switch_channel_get_variable(channel, "mmtel_tads_gateway");
 				const char *rr = switch_channel_get_variable(channel, "mmtel_roam_route");
-				if (!zstr(rr)) {
+				if (!zstr(tads_gw)) {
+					/* T-ADS CS breakout: dial the raw E.164 via the CS gateway, ignoring any
+					 * ENUM/LNP-resolved SIP URI or NPDI suffix in `target` — both are PS-domain
+					 * routing concepts that don't apply to a CS-gateway target. */
+					switch_snprintf(endpoints, sizeof(endpoints), "sofia/gateway/%s/%s", tads_gw, cur.number);
+					switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+					                  "MM_TADS egress gateway=%s target=%s\n", tads_gw, cur.number);
+				} else if (!zstr(rr)) {
 					/* SP9 LBO/TRF: route via the visited-network breakout instead of the home
 					 * scscf gateway so media does not trombone back to the HPLMN. */
 					switch_snprintf(endpoints, sizeof(endpoints), "%s%s", rr, target);
