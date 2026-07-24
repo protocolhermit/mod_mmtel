@@ -1060,17 +1060,44 @@ scenario_srvcc_emergency() {
 }
 
 scenario_srvcc_emergency_off() {
-	# eatf disabled -> the e-stn-sr trigger is gated off entirely (mod_mmtel.c's trig[] table),
-	# so the E-STN-SR INVITE falls through to normal routing: no swap, no MM_SRVCC eatf marker.
+	# Genuinely exercise the eatf gate (not just "no anchor exists"): anchor a REAL
+	# emergency-classified call under eatf=true (same mechanism as scenario_srvcc_emergency),
+	# confirm the anchor, THEN flip eatf to false via a LIVE reload (no FS restart -- the
+	# anchor table is a separate structure from the config generation, so it survives), THEN
+	# fire the E-STN-SR INVITE and assert no swap. mod_mmtel.c's trig[] dispatch re-acquires
+	# gen->st.eatf fresh on every INVITE (mm_config_acquire() at the top of
+	# mmtel_inbound_function), so a live "mmtel reload" takes effect on the very next E-STN-SR
+	# INVITE without restarting FS -- this is the same live-swap mm_config_load_and_swap()
+	# mechanism scenario_reload_live exercises for number-analysis rules.
+	# With a real emergency anchor left in place, a broken/no-op eatf gate would still let
+	# lone_emergency_impu()'s correlation fallback adopt it and log "MM_SRVCC eatf" -- so
+	# the absence of that marker here is attributable to the gate, not to a missing anchor.
 	gen_dnfile
 	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
-	sed -i 's#<param name="eatf" value="true"/>#<param name="eatf" value="false"/>#' "$F"
 	start_redis; start_peer normal; start_fs
+	run_uac "+911140445020" "+911140445001" 12000 term uac_call_emerg.xml &
+	local uac_bg=$! i anchored=0
+	for i in $(seq 1 20); do
+		if $FS_CLI -x "mmtel anchors" 2>/dev/null | grep -q "911140445020"; then anchored=1; break; fi
+		sleep 0.5
+	done
+	[ "$anchored" -eq 1 ] && { PASS=$((PASS+1)); echo "PASS: emergency call anchored under eatf=true (pre-flip)"; } \
+	                      || { FAIL=$((FAIL+1)); echo "FAIL: emergency call not anchored before eatf flip"; }
+	# Flip eatf off LIVE: reloadxml re-reads the on-disk XML tree, "mmtel reload" atomically
+	# swaps the config generation. The anchor above is untouched by either step.
+	sed -i 's#<param name="eatf" value="true"/>#<param name="eatf" value="false"/>#' "$F"
+	api "reloadxml" >/dev/null
+	expect_api "mmtel reload" "\+OK reloaded" "live eatf=false reload succeeds"
+	expect_api "mmtel anchors" "911140445020" "emergency anchor survives the live reload"
 	run_uac "" "" 0 term uac_srvcc_estnsr.xml 5062
-	if grep -qE "MM_SRVCC eatf" "$LOG"; then FAIL=$((FAIL+1)); echo "FAIL: e-stn-sr acted while eatf off";
-	else PASS=$((PASS+1)); echo "PASS: e-stn-sr falls through with eatf off"; fi
-	stop_fs; stop_peer; stop_redis
+	if grep -qE "MM_SRVCC eatf" "$LOG"; then FAIL=$((FAIL+1)); echo "FAIL: e-stn-sr acted while eatf off despite a live anchor to adopt";
+	else PASS=$((PASS+1)); echo "PASS: e-stn-sr falls through with eatf off despite a real emergency anchor the fallback could have adopted"; fi
+	expect_api "mmtel anchors" "911140445020" "anchor still present -- gate blocked dispatch, no swap/eviction occurred"
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 1
+	kill "$uac_bg" 2>/dev/null; wait "$uac_bg" 2>/dev/null
 	sed -i 's#<param name="eatf" value="false"/>#<param name="eatf" value="true"/>#' "$F"
+	api "reloadxml" >/dev/null; api "mmtel reload" >/dev/null
+	stop_fs; stop_peer; stop_redis
 }
 
 scenario_tiptir() {

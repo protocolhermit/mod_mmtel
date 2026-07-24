@@ -340,7 +340,9 @@ static void carry_charging(const char *from_uuid, switch_core_session_t *to)
 }
 
 /* EATF correlation fallback: an E-STN-SR may lack C-MSISDN in PAI. If exactly one anchored IMPU
- * has an emergency slot, return its IMPU (copied). Returns 1 on a unique match, else 0. */
+ * has an emergency slot, return its IMPU (copied). Returns 1 on a unique match, else 0.
+ * ponytail: O(n) full-table scan under lock; fine while anchored IMPUs per node stay in the
+ * tens/hundreds, revisit if that assumption changes. */
 static int lone_emergency_impu(char *out, size_t len)
 {
 	switch_hash_index_t *hi;

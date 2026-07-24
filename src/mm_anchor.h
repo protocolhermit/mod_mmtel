@@ -29,7 +29,7 @@ void mm_anchor_counts(uint32_t *total, uint32_t *reverse, uint32_t *emerg,
                       uint32_t *alerting, uint32_t *video);
 void mm_anchor_evict(const char *impu);
 void mm_anchor_on_hangup(switch_event_t *event);
-void mm_anchor_on_hold(switch_event_t *event);   /* CHANNEL_HOLD / CHANNEL_UNHOLD (Task 2) */
+void mm_anchor_on_hold(switch_event_t *event);   /* CHANNEL_HOLD / CHANNEL_UNHOLD */
 void mm_anchor_status(switch_stream_handle_t *stream);
 
 #endif
