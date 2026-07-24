@@ -84,12 +84,13 @@ start_fs()   { $FS_CLI -x "fsctl shutdown now" >/dev/null 2>&1; rm -rf /tmp/mm_f
 stop_fs()    { $FS_CLI -x "fsctl shutdown now" >/dev/null 2>&1; sleep 3; }
 call()       { $FS_CLI -x "originate loopback/$1/default &park()" >/dev/null 2>&1; sleep "${2:-2}"; $FS_CLI -x "hupall" >/dev/null 2>&1; sleep 1; }
 api()        { $FS_CLI -x "$1"; }
-run_uac() { # dest caller pause_ms dir [scenario] [localport]
+run_uac() { # dest caller pause_ms dir [scenario] [localport] [dport]
 	local scen="${5:-uac_call.xml}"
 	local lp="${6:-5061}"
+	local dport="${7:-5080}"
 	local csv="/tmp/mm_fs/uac_${lp}.csv"
 	printf 'SEQUENTIAL\n%s;%s;%s;%s\n' "$1" "$2" "$3" "$4" > "$csv"
-	sipp 127.0.0.1:5080 -sf "$DIR/sipp/$scen" -inf "$csv" \
+	sipp 127.0.0.1:$dport -sf "$DIR/sipp/$scen" -inf "$csv" \
 		-m 1 -l 1 -timeout 60s -timeout_error -p "$lp" -d "$3" >/dev/null 2>&1
 }
 expect_rc() { if [ "$1" -eq 0 ]; then PASS=$((PASS+1)); echo "PASS: $2";
@@ -1929,7 +1930,28 @@ scenario_tads() {
 	mv "$F.bak" "$F"
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc srvcc_multislot srvcc_held_single srvcc_multi_handover srvcc_reverse srvcc_alerting srvcc_video srvcc_emergency srvcc_emergency_off tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc tads stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config ics_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription cluster_roundtrip cluster_moved cluster_nodedown cluster_single_regression cluster_dr_failover cluster_failback cluster_failback_scan cluster_failopen"
+scenario_ics_i2() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# warm-up: prime the Sh peer connection + cache +911140445020's profile (srvcc_eligible=true) --
+	# this subscriber would normally anchor on any eligible call; I2 must still skip it.
+	run_uac "+911140445020" "+911140445005" 500 term
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 1
+	# same subscriber originates via the i2-msc trunk (port 5081) instead of the normal isc port
+	run_uac "+911140445007" "+911140445020" 2000 orig uac_call.xml 5062 5081
+	sleep 1
+	expect_log "MM_I2 impu=.*911140445020.*trunk=i2-msc" "I2 ingress recognized on the msc-server-trunk profile"
+	expect_log "MM_PIPE dir=orig impu=.*911140445020" "orig-side service pipeline runs for the I2 call"
+	if $FS_CLI -x "mmtel anchors" 2>/dev/null | grep -q "911140445020"; then
+		FAIL=$((FAIL+1)); echo "FAIL: I2 call was anchored (srvcc_eligible=true would normally anchor it)"
+	else
+		PASS=$((PASS+1)); echo "PASS: I2 call was not anchored despite srvcc_eligible profile flag"
+	fi
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 1
+	stop_fs; stop_peer; stop_redis
+}
+
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc srvcc_multislot srvcc_held_single srvcc_multi_handover srvcc_reverse srvcc_alerting srvcc_video srvcc_emergency srvcc_emergency_off tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc tads ics_i2 stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config ics_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription cluster_roundtrip cluster_moved cluster_nodedown cluster_single_regression cluster_dr_failover cluster_failback cluster_failback_scan cluster_failopen"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done
