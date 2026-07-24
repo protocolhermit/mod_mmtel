@@ -41,6 +41,17 @@ A `<registration>` block tunes the registration-state store:
       <param name="dialog-count-ttl"    value="14400"/>   <!-- self-heal ceiling for a missed decrement -->
     </registration>
 
+An `<ics>` block enables ICS I2/Gm CS-origination recognition:
+
+    <ics>
+      <param name="msc-server-trunk" value="i2-msc"/>   <!-- trusted sofia profile for MSC-Server-originated (I2) traffic -->
+    </ics>
+
+`cs-gateway` (top-level `<settings>` param, alongside `scscf-gateway`) enables T-ADS: when set, a
+terminating call to an unreachable or never-registered served user breaks out to the CS domain
+(Request-URI rewritten to the served user's E.164, routed via this gateway) instead of CFNRc/480.
+Leaving `cs-gateway` unset disables T-ADS entirely (pre-ICS behavior, byte-for-byte).
+
 Call-forwarding-on-not-reachable (CFNRc) is a `<communication-diversion>` rule with a
 `<not-reachable/>` condition in the subscriber's simservs profile:
 
@@ -97,6 +108,9 @@ integration test to cover BYE-driven teardown end to end.
   actually opened a session for that CCR-I, it is left to the OCS's own timeout to reclaim
   — an accepted operator tradeoff of the fail-open policy. Use `terminate` (default) to
   release calls the OCS cannot authorize.
+- **LI content-of-communication (X3) is unavailable for I2-originated calls.** An I2 leg is
+  signaling-only (no local media for mod_mmtel to anchor or fork), so only IRI (X2, signaling
+  metadata) is possible for these calls even under an active warrant with `scope=iri+cc`.
 - **`max-diversions` bounds CFB/CFNR only.** Unconditional forwarding (CFU) is applied once
   before the diversion loop and is not counted against `max-diversions`; `max-diversions=0`
   therefore still honors CFU.
