@@ -280,6 +280,11 @@
           <action application="mmtel_inbound" data="direction=term"/>
         </condition>
       </extension>
+      <extension name="reverse_stn">
+        <condition field="destination_number" expression="^\+99RSRVCC$">
+          <action application="mmtel_inbound" data="direction=term"/>
+        </condition>
+      </extension>
       <extension name="term">
         <condition field="destination_number" expression="^\+?\d+$">
           <action application="mmtel_inbound" data="direction=term"/>
