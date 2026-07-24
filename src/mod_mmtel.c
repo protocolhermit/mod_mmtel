@@ -297,6 +297,7 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 
 	if (mm_anchor_needs(&profile) || roam.needs_anchor || liw.scope == MM_LI_IRI_CC) {
 		switch_channel_set_variable(channel, "mmtel_anchor", "1");
+		switch_channel_set_variable(channel, "mmtel_node_id", gen->st.node_id);
 		/* mmtel_served_impu already set unconditionally above (line ~174) */
 		/* Export call_source so the REFER handler can re-analyse the transfer target
 		 * (ponytail: stored on channel, available as event header variable_mmtel_call_source). */
@@ -760,6 +761,8 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load)
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_anchor_on_hangup, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HOLD,   NULL, mm_anchor_on_hold, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_UNHOLD, NULL, mm_anchor_on_hold, NULL);
+	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_PROGRESS,       NULL, mm_anchor_on_progress, NULL);
+	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_PROGRESS_MEDIA, NULL, mm_anchor_on_progress, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_reg_on_hangup, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_ANSWER, NULL, mm_li_on_answer, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_li_on_hangup, NULL);
@@ -777,6 +780,7 @@ SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown)
 {
 	switch_event_unbind_callback(mm_charging_on_hangup);
 	switch_event_unbind_callback(mm_anchor_on_hangup);
+	switch_event_unbind_callback(mm_anchor_on_progress);
 	switch_event_unbind_callback(mm_reg_on_hangup);
 	switch_event_unbind_callback(mm_li_on_answer);
 	switch_event_unbind_callback(mm_li_on_hangup);

@@ -7,7 +7,9 @@ void mm_anchor_init(switch_memory_pool_t *pool);
 void mm_anchor_shutdown(void);
 int  mm_anchor_needs(mmtel_session_profile_t *p);
 void mm_anchor_register(const char *impu, const char *access_uuid,
-                        const char *remote_uuid, const char *node_id);
+                        const char *remote_uuid, const char *node_id,
+                        int provisional, int emergency);
+void mm_anchor_on_progress(switch_event_t *event);
 switch_status_t mm_anchor_lookup(const char *impu, char *access_uuid,
                                  char *remote_uuid, size_t len);
 typedef enum { MM_XFER_PS_TO_CS, MM_XFER_CS_TO_PS } mm_xfer_dir_t;

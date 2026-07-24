@@ -13,6 +13,8 @@ typedef struct {
 	char access_uuid[64];
 	char remote_uuid[64];
 	int  held;              /* 0 = active, 1 = held */
+	int  provisional;       /* early-dialog (alerting) anchor; not yet answered */
+	int  emergency;         /* EATF: emergency-classified call (Task 5) */
 	int  used;
 	time_t created;
 } mm_anchor_slot_t;
@@ -92,7 +94,8 @@ static void redis_key(const char *impu, char *buf, size_t len)
 }
 
 void mm_anchor_register(const char *impu, const char *access_uuid,
-                        const char *remote_uuid, const char *node_id)
+                        const char *remote_uuid, const char *node_id,
+                        int provisional, int emergency)
 {
 	mm_anchor_ent_t *e;
 	mm_anchor_slot_t *s = NULL;
@@ -104,7 +107,13 @@ void mm_anchor_register(const char *impu, const char *access_uuid,
 		e = switch_core_alloc(g.pool, sizeof(*e));
 		switch_core_hash_insert(g.tbl, impu, e);
 	}
-	for (i = 0; i < 2; i++) if (!e->slot[i].used) { s = &e->slot[i]; break; }
+	/* Idempotent: a slot already holding this exact access+remote pair (e.g. the provisional
+	 * slot registered at CHANNEL_PROGRESS) is updated in place, not duplicated. */
+	for (i = 0; i < 2; i++)
+		if (e->slot[i].used &&
+		    !strcmp(e->slot[i].access_uuid, switch_str_nil(access_uuid)) &&
+		    !strcmp(e->slot[i].remote_uuid, switch_str_nil(remote_uuid))) { s = &e->slot[i]; break; }
+	if (!s) for (i = 0; i < 2; i++) if (!e->slot[i].used) { s = &e->slot[i]; break; }
 	if (!s) {   /* cap: reuse the oldest slot */
 		s = (e->slot[0].created <= e->slot[1].created) ? &e->slot[0] : &e->slot[1];
 		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_WARNING,
@@ -113,6 +122,8 @@ void mm_anchor_register(const char *impu, const char *access_uuid,
 	switch_set_string(s->access_uuid, switch_str_nil(access_uuid));
 	switch_set_string(s->remote_uuid, switch_str_nil(remote_uuid));
 	s->held = 0;
+	s->provisional = provisional;
+	s->emergency = emergency;
 	s->used = 1;
 	s->created = switch_epoch_time_now(NULL);
 	idx = (int)(s - e->slot);
@@ -120,8 +131,9 @@ void mm_anchor_register(const char *impu, const char *access_uuid,
 	redis_key(impu, key, sizeof(key));
 	mm_redis_setex(key, 3600, node_id);   /* non-fatal if redis down */
 	switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE,
-	    "MM_ANCHOR register impu=%s slot%d a=%s b=%s node=%s\n",
-	    impu, idx, switch_str_nil(access_uuid), switch_str_nil(remote_uuid), switch_str_nil(node_id));
+	    "MM_ANCHOR register impu=%s slot%d a=%s b=%s node=%s prov=%d emerg=%d\n",
+	    impu, idx, switch_str_nil(access_uuid), switch_str_nil(remote_uuid),
+	    switch_str_nil(node_id), provisional, emergency);
 }
 
 switch_status_t mm_anchor_lookup(const char *impu, char *access_uuid,
@@ -243,6 +255,59 @@ retrieve:
 	}
 }
 
+/* CHANNEL_PROGRESS[_MEDIA]: register a PROVISIONAL anchor for an anchored call still ringing, so
+ * an STN-SR that arrives before answer (alerting-phase SRVCC) can find and swap it. Cleared to
+ * non-provisional by the idempotent answer-time register on the same access+remote pair.
+ *
+ * Verified empirically (mmtel sandbox, blocking switch_ivr_originate flow used by mm_services_route):
+ * the served UE's own a-leg does NOT have Other-Leg-Unique-ID populated at CHANNEL_PROGRESS time —
+ * FreeSWITCH only bonds that pointer at bridge/answer. But the ORIGINATED b-leg's own
+ * CHANNEL_PROGRESS DOES carry Other-Leg-Unique-ID pointing back at the a-leg, well before answer.
+ * Since mmtel_anchor/mmtel_served_impu/mmtel_node_id are set only on the a-leg's channel (by
+ * mmtel_inbound_function), the b-leg's event headers never carry them either. So: try the native
+ * (single-event) path first; if that misses, locate the OTHER leg via Other-Leg-Unique-ID and read
+ * the anchor vars directly off its channel — this is exactly the b-leg-progress case observed. */
+void mm_anchor_on_progress(switch_event_t *event)
+{
+	const char *impu   = switch_event_get_header(event, "variable_mmtel_served_impu");
+	const char *access = switch_event_get_header(event, "Unique-ID");
+	const char *remote = switch_event_get_header(event, "Other-Leg-Unique-ID");
+	const char *node   = switch_event_get_header(event, "variable_mmtel_node_id");
+	int emerg = switch_true(switch_event_get_header(event, "variable_mmtel_emerg_anchor"));
+
+	if (switch_true(switch_event_get_header(event, "variable_mmtel_anchor")) &&
+	    !zstr(impu) && !zstr(access) && !zstr(remote)) {
+		mm_anchor_register(impu, access, remote, zstr(node) ? "" : node, 1 /*provisional*/, emerg);
+		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE,
+		    "MM_ANCHOR provisional impu=%s a=%s b=%s\n", impu, access, remote);
+		return;
+	}
+
+	if (!zstr(access) && !zstr(remote)) {
+		switch_core_session_t *peer_sess = switch_core_session_locate(remote);
+		if (peer_sess) {
+			switch_channel_t *pc = switch_core_session_get_channel(peer_sess);
+			if (switch_true(switch_channel_get_variable(pc, "mmtel_anchor"))) {
+				char impu_buf[256], node_buf[128];
+				int emerg2 = switch_true(switch_channel_get_variable(pc, "mmtel_emerg_anchor"));
+				/* copy strings out before unlocking the session (string discipline) */
+				switch_set_string(impu_buf, switch_str_nil(switch_channel_get_variable(pc, "mmtel_served_impu")));
+				switch_set_string(node_buf, switch_str_nil(switch_channel_get_variable(pc, "mmtel_node_id")));
+				switch_core_session_rwunlock(peer_sess);
+				if (!zstr(impu_buf)) {
+					/* remote (Other-Leg-Unique-ID) is the served UE's own a-leg -> access_uuid;
+					 * access (this event's Unique-ID) is the network-side b-leg -> remote_uuid. */
+					mm_anchor_register(impu_buf, remote, access, node_buf, 1 /*provisional*/, emerg2);
+					switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE,
+					    "MM_ANCHOR provisional impu=%s a=%s b=%s\n", impu_buf, remote, access);
+				}
+				return;
+			}
+			switch_core_session_rwunlock(peer_sess);
+		}
+	}
+}
+
 /* Full eviction of an IMPU (all slots) — used by tooling/tests. */
 void mm_anchor_evict(const char *impu)
 {
@@ -287,7 +352,7 @@ switch_status_t mm_anchor_srvcc(switch_core_session_t *session, mm_cfg_gen_t *ge
 	const char *dirs = (xfer && xfer->dir == MM_XFER_CS_TO_PS) ? "cs2ps" : "ps2cs";
 	char key[384], *owner = NULL;
 	char act_access[64] = "", act_remote[64] = "", held_access[64] = "", held_remote[64] = "";
-	int have_held = 0;
+	int have_held = 0, act_prov = 0;
 	mm_anchor_ent_t *e;
 	mm_anchor_slot_t *act, *held;
 	switch_stream_handle_t s1 = { 0 }, s2 = { 0 };
@@ -299,7 +364,8 @@ switch_status_t mm_anchor_srvcc(switch_core_session_t *session, mm_cfg_gen_t *ge
 	if (e) {
 		pick_active_held(e, &act, &held);
 		if (act) { switch_copy_string(act_access, act->access_uuid, sizeof(act_access));
-		           switch_copy_string(act_remote, act->remote_uuid, sizeof(act_remote)); }
+		           switch_copy_string(act_remote, act->remote_uuid, sizeof(act_remote));
+		           act_prov = act->provisional; }
 		if (held) { switch_copy_string(held_access, held->access_uuid, sizeof(held_access));
 		            switch_copy_string(held_remote, held->remote_uuid, sizeof(held_remote));
 		            have_held = 1; }
@@ -345,17 +411,22 @@ switch_status_t mm_anchor_srvcc(switch_core_session_t *session, mm_cfg_gen_t *ge
 		    "MM_SRVCC held-anchor impu=%s remote=%s parked=1\n", served_impu, held_remote);
 	}
 
-	/* Point both slots' access at the shared CS leg; the active slot stays active, held stays held. */
+	/* Point both slots' access at the shared CS leg; the active slot stays active, held stays held.
+	 * Also clear provisional since the call is now on the CS leg (no longer an early dialog). */
 	switch_mutex_lock(g.mx);
 	if ((e = switch_core_hash_find(g.tbl, served_impu))) {
 		int i;
-		for (i = 0; i < 2; i++) if (e->slot[i].used) switch_set_string(e->slot[i].access_uuid, new_leg);
+		for (i = 0; i < 2; i++) if (e->slot[i].used) {
+			switch_set_string(e->slot[i].access_uuid, new_leg);
+			e->slot[i].provisional = 0;
+		}
 	}
 	switch_mutex_unlock(g.mx);
 
 	mm_charging_ccr_update(session, "srvcc");   /* active call, on the CS leg */
 	g_srvcc_total++;
 	if (xfer && xfer->dir == MM_XFER_CS_TO_PS) g_srvcc_reverse++;
+	if (act_prov) g_srvcc_alerting++;
 	switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
 	    "MM_SRVCC swap impu=%s remote=%s new_access=%s sessions=%d old_bye=%d dir=%s\n",
 	    served_impu, act_remote, new_leg, have_held ? 2 : 1, have_held ? 2 : 1, dirs);
@@ -375,9 +446,10 @@ void mm_anchor_status(switch_stream_handle_t *stream)
 		for (i = 0; i < 2; i++) {
 			mm_anchor_slot_t *s = &e->slot[i];
 			if (!s->used) continue;
-			stream->write_function(stream, "anchor impu=%s slot%d a=%s b=%s %s age=%lds\n",
+			stream->write_function(stream, "anchor impu=%s slot%d a=%s b=%s %s%s age=%lds\n",
 			    (const char *)k, i, s->access_uuid, s->remote_uuid,
-			    s->held ? "held" : "active", (long)(now - s->created));
+			    s->held ? "held" : "active", s->provisional ? " provisional" : "",
+			    (long)(now - s->created));
 			n++;
 		}
 	}

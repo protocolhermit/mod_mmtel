@@ -117,6 +117,11 @@ PROFILES = {
         '</camel-subscription-info>'),
     # SP11: plain subscriber (no camel) — require-subscription="true" must NOT fire.
     "sip:+911140445071@ims.test": simservs("csDelhi"),
+    # +911140445099: SRVCC-eligible terminating subscriber used by scenario_srvcc_alerting.
+    # The callee rings forever (ring_ready + sleep in dialplan) so the STN-SR arrives during alerting phase.
+    "sip:+911140445099@ims.test": simservs(
+        "csDelhi",
+        '<srvcc active="true"/>'),
 }
 
 

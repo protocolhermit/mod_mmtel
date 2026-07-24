@@ -968,6 +968,41 @@ scenario_srvcc_reverse() {
 	stop_fs; stop_peer; stop_redis
 }
 
+scenario_srvcc_alerting() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# warm the Sh cache so the call is srvcc_eligible + anchored
+	run_uac "+911140445020" "+911140445005" 500 term
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 1
+	# place a call to a callee that rings but never answers (ring_ready + sleep in dialplan)
+	# -> stays in early dialog for the full pause, giving the STN-SR time to arrive
+	run_uac "+911140445099" "+911140445005" 8000 term &
+	local uac_bg=$! i prov=0
+	# poll for the PROVISIONAL slot (registered at CHANNEL_PROGRESS/_MEDIA, before answer)
+	for i in $(seq 1 20); do
+		if $FS_CLI -x "mmtel anchors" 2>/dev/null | grep -q "provisional"; then prov=1; break; fi
+		sleep 0.5
+	done
+	[ "$prov" -eq 1 ] && { PASS=$((PASS+1)); echo "PASS: provisional anchor registered while ringing"; } \
+	                  || { FAIL=$((FAIL+1)); echo "FAIL: no provisional anchor at alerting phase"; }
+	# STN-SR arrives during alerting (PAI = +911140445099)
+	run_uac "" "" 0 term uac_srvcc_alerting.xml 5062
+	expect_log "MM_ANCHOR provisional impu=.*911140445099" "early-dialog provisional anchor logged"
+	expect_log "MM_SRVCC swap impu=.*911140445099" "alerting-phase call swapped to CS leg"
+	expect_api "mmtel status" "srvcc: .*alerting=[1-9]" "alerting handover counter increments"
+	# Charging in this codebase opens the Ro session at call SETUP (CCR-Initial fires from the
+	# dialplan's diameter_request action during routing), not at answer — so an unanswered call
+	# still has a pinned diameter_session_id and the swap's CCR-Update fires normally, same as the
+	# answered srvcc scenario. (The empty-Session-Id guard in mm_charging.c only protects a
+	# genuinely session-less leg, e.g. a race where CCR-I itself never completed — not "unanswered"
+	# per se. Verified empirically: tests/peer/peer.log shows "Ro CCR type=1" for this call before
+	# the swap's "type=2".)
+	expect_peer "CCR .*type=2" "CCR-U observed at OCS on alerting-phase handover (charging pinned at call-setup)"
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 1
+	kill "$uac_bg" 2>/dev/null; wait "$uac_bg" 2>/dev/null
+	stop_fs; stop_peer; stop_redis
+}
+
 scenario_tiptir() {
 	gen_dnfile
 	start_redis; start_peer normal; start_fs
@@ -1766,7 +1801,7 @@ scenario_cluster_failopen() {
 	stop_fs; stop_peer; restore_conf
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc srvcc_multislot srvcc_held_single srvcc_multi_handover srvcc_reverse tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription cluster_roundtrip cluster_moved cluster_nodedown cluster_single_regression cluster_dr_failover cluster_failback cluster_failback_scan cluster_failopen"
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc srvcc_multislot srvcc_held_single srvcc_multi_handover srvcc_reverse srvcc_alerting tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription cluster_roundtrip cluster_moved cluster_nodedown cluster_single_regression cluster_dr_failover cluster_failback cluster_failback_scan cluster_failopen"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

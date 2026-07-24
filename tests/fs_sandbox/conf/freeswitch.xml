@@ -311,6 +311,14 @@
           <action application="sleep" data="30000"/>
         </condition>
       </extension>
+      <!-- alerting-phase SRVCC callee: rings forever (180 + no answer) for scenario_srvcc_alerting -->
+      <extension name="noanswer_alerting">
+        <condition field="destination_number" expression="^\+911140445099$">
+          <action application="log" data="NOTICE MM_CALLEE got=+911140445099 (ring-forever for alerting SRVCC)"/>
+          <action application="ring_ready"/>
+          <action application="sleep" data="30000"/>
+        </condition>
+      </extension>
       <!-- S-FORK spike (Task 2): two forking targets with deterministic winner -->
       <extension name="fork_fast">
         <condition field="destination_number" expression="^fork_fast$">
