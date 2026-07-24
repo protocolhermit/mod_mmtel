@@ -116,6 +116,15 @@ integration test to cover BYE-driven teardown end to end.
   `dispatcher` or a consistent-hash route so the STN-SR URI resolves to the node that
   anchored the call. Single-node deployments are unaffected. Wrong-node behavior is tested
   via the `MM_SRVCC reject reason=no-call` path only (no cross-node integration test exists).
+- **SRVCC transfers a held call alongside the active one.** The anchor table holds up to two
+  sessions per IMPU (one active + one held, e.g. a call-waiting/consultation-hold pair); hold
+  state is tracked from `CHANNEL_HOLD`/`CHANNEL_UNHOLD`. A single STN-SR swaps the active call's
+  remote to the CS access leg and re-anchors the held call (its remote stays parked, its old PS
+  access leg is BYE'd), emitting one CCR-U per call — the log reads `MM_SRVCC swap … sessions=2
+  old_bye=2` and `MM_SRVCC held-anchor …`. After handover, an unhold on the shared CS leg swaps
+  the parked and active remotes (`MM_SRVCC retrieve …`). A lone anchored call transfers whether
+  or not it is on hold; three or more concurrent sessions on one IMPU are capped at the two most
+  recent (`MM_ANCHOR cap …`). `mmtel anchors` lists each slot (`slotN … active|held`).
 - **ECT AS-side barring is checked and logged but not enforced at the media plane** in this
   FreeSWITCH version. When `fire-transfer-events=true`, FreeSWITCH executes the REFER
   transfer concurrently with raising the `sofia::transferor` event — the AS cannot own the
@@ -126,8 +135,9 @@ integration test to cover BYE-driven teardown end to end.
   on the profile to silence the sofia event and rely wholly on S-CSCF enforcement.
 
 - **Party-change CCR-Updates (SRVCC/ECT) require a pinned Session-Id.** They are emitted on the
-  leg that carries `diameter_session_id` (the anchored access leg for ECT; the STN-SR leg after
-  the SRVCC context-carry). A CCR-Update with no Session-Id is protocol-invalid and is
+  leg that carries `diameter_session_id` (the anchored access leg for ECT; the STN-SR/CS leg for
+  the active call after the SRVCC context-carry, and the held call's surviving **remote** leg for
+  the held call). A CCR-Update with no Session-Id is protocol-invalid and is
   deliberately **not** sent — you will see `MM_CHARGING ccr-u skipped … no-session-id` in the log
   instead. That marker is benign (e.g. a transfer of a call whose CCR-Initial never established a
   session), not an error.
