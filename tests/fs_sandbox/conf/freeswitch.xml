@@ -11,6 +11,7 @@
         <load module="mod_dialplan_xml"/>
         <load module="mod_loopback"/>
         <load module="mod_sofia"/>
+        <load module="mod_h26x"/>
         <load module="mod_sndfile"/>
         <load module="mod_conference"/>
         <load module="mod_diameter"/>
@@ -90,6 +91,10 @@
             <param name="p-asserted-id-parse" value="verbatim"/>
             <param name="inbound-bypass-media" value="false"/>
             <param name="fire-transfer-events" value="true"/>
+            <!-- vSRVCC (Task 4): the caller-facing leg negotiates its own codec set independently of
+                 the callee leg; without H264 here the anchored (isc) leg answers video at port 0 to
+                 the caller even when the callee leg accepts it. See matching note on the term profile. -->
+            <param name="inbound-codec-prefs" value="PCMU,PCMA,H264"/>
           </settings>
           <gateways>
             <gateway name="scscf">
@@ -106,6 +111,11 @@
             <param name="context" value="callee"/>
             <param name="dialplan" value="XML"/>
             <param name="auth-calls" value="false"/>
+            <!-- vSRVCC (Task 4): initial SDP codec negotiation happens at INVITE receipt, before the
+                 dialplan's "set codec_string" action ever runs, so a video codec must be offered
+                 here, at the profile level, for uac_call_video.xml's m=video to actually negotiate
+                 instead of falling back to port 0. -->
+            <param name="inbound-codec-prefs" value="PCMU,PCMA,H264"/>
           </settings>
         </profile>
         <!-- S-REG spike: REGISTER-accepting probe profile (Task 1) -->
@@ -144,6 +154,9 @@
         <param name="redis-pool-size" value="8"/>
         <param name="redis-key-prefix" value="mmtel"/>
         <param name="stn-sr" value="sip:+99SRVCC@ims.test"/>
+        <param name="reverse-stn" value="sip:+99RSRVCC@ims.test"/>
+        <param name="e-stn-sr" value="sip:+99ESRVCC@ims.test"/>
+        <param name="eatf" value="true"/>
         <param name="node-id" value="fs-node-1"/>
         <param name="anchor-media-mode" value="full"/>
       </settings>
@@ -277,6 +290,16 @@
           <action application="mmtel_inbound" data="direction=term"/>
         </condition>
       </extension>
+      <extension name="reverse_stn">
+        <condition field="destination_number" expression="^\+99RSRVCC$">
+          <action application="mmtel_inbound" data="direction=term"/>
+        </condition>
+      </extension>
+      <extension name="e_stn_sr">
+        <condition field="destination_number" expression="^\+99ESRVCC$">
+          <action application="mmtel_inbound" data="direction=term"/>
+        </condition>
+      </extension>
       <extension name="term">
         <condition field="destination_number" expression="^\+?\d+$">
           <action application="mmtel_inbound" data="direction=term"/>
@@ -299,6 +322,14 @@
       <extension name="noanswer">
         <condition field="destination_number" expression="^\+911140445006$">
           <action application="log" data="NOTICE MM_CALLEE got=+911140445006 hi=${sip_history_info}"/>
+          <action application="ring_ready"/>
+          <action application="sleep" data="30000"/>
+        </condition>
+      </extension>
+      <!-- alerting-phase SRVCC callee: rings forever (180 + no answer) for scenario_srvcc_alerting -->
+      <extension name="noanswer_alerting">
+        <condition field="destination_number" expression="^\+911140445099$">
+          <action application="log" data="NOTICE MM_CALLEE got=+911140445099 (ring-forever for alerting SRVCC)"/>
           <action application="ring_ready"/>
           <action application="sleep" data="30000"/>
         </condition>

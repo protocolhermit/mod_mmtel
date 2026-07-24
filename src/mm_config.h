@@ -50,6 +50,9 @@ typedef struct mm_settings {
 	char conf_factory_match[128];  /* PCRE matched against the Request-URI */
 	char conf_room_prefix[64];
 	char stn_sr[128];              /* SRVCC: Request-URI the MSC targets */
+	char reverse_stn[128];         /* reverse SRVCC (CS->PS) trigger R-URI; "" = disabled */
+	char e_stn_sr[128];            /* emergency SRVCC (EATF) trigger R-URI; "" = disabled */
+	int  eatf;                     /* deploy as EATF: gate e_stn_sr; 0 = not an EATF node */
 	char node_id[64];              /* identity for the Redis anchor owner-pointer */
 	char anchor_media_mode[16];    /* "full" (this sub-project, S0b) | "proxy" (rejected: hibernates) */
 	char media_mode[16];           /* MRFP/media (shared with CONF): "local" | "mrfp" */

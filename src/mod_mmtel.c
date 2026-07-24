@@ -62,26 +62,35 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 	if (zstr(caller_raw)) caller_raw = "anonymous";
 	if (zstr(callee_raw)) callee_raw = "";
 
-	/* STN-SR (SRVCC): the MSC targets the configured stn-sr R-URI. Match on the stn-sr
-	 * user-part (the domain/port of the injected R-URI differs from the configured URI),
-	 * then correlate to the live anchored call by served user (PAI) and swap the access leg. */
+	/* SRVCC / reverse-SRVCC / emergency-SRVCC (EATF): the MSC/EATF targets one of the configured
+	 * transfer R-URIs. Match on the user-part (the injected R-URI's domain/port differ from the
+	 * configured URI), correlate to the anchored call by served user (PAI), and swap per direction. */
 	{
-		char stn_user[128] = "";
-		const char *u = gen->st.stn_sr;
-		if (!zstr(u)) {
-			const char *at;
+		const struct { const char *uri; mm_xfer_dir_t dir; int emerg; int gated; } trig[] = {
+			{ gen->st.stn_sr,      MM_XFER_PS_TO_CS, 0, 1 },
+			{ gen->st.reverse_stn, MM_XFER_CS_TO_PS, 0, 1 },
+			{ gen->st.e_stn_sr,    MM_XFER_PS_TO_CS, 1, gen->st.eatf },
+		};
+		size_t ti;
+		for (ti = 0; ti < sizeof(trig) / sizeof(trig[0]); ti++) {
+			char stn_user[128] = "";
+			const char *u = trig[ti].uri;
+			char *at;
+			if (!trig[ti].gated || zstr(u) || zstr(callee_raw)) continue;
 			if (!strncasecmp(u, "sip:", 4)) u += 4;
 			switch_copy_string(stn_user, u, sizeof(stn_user));
-			if ((at = strchr(stn_user, '@'))) stn_user[at - stn_user] = '\0';
-		}
-		if (!zstr(stn_user) && !zstr(callee_raw) && switch_stristr(stn_user, callee_raw)) {
-			const char *pai = mm_var2(channel, "mmtel_pai", "sip_P-Asserted-Identity");
-			char simpu[256];
-			mm_profile_canonicalize_impu(zstr(pai) ? "" : pai, simpu, sizeof(simpu));
-			if (mm_anchor_srvcc(session, gen, simpu) != SWITCH_STATUS_SUCCESS)
-				switch_channel_hangup(channel, SWITCH_CAUSE_NO_ROUTE_DESTINATION);   /* 404 */
-			mm_config_release(gen);
-			return;
+			if ((at = strchr(stn_user, '@'))) *at = '\0';
+			if (zstr(stn_user) || !switch_stristr(stn_user, callee_raw)) continue;
+			{
+				const char *pai = mm_var2(channel, "mmtel_pai", "sip_P-Asserted-Identity");
+				char simpu[256];
+				mm_srvcc_xfer_t xfer = { trig[ti].dir, trig[ti].emerg };
+				mm_profile_canonicalize_impu(zstr(pai) ? "" : pai, simpu, sizeof(simpu));
+				if (mm_anchor_srvcc(session, gen, simpu, &xfer) != SWITCH_STATUS_SUCCESS)
+					switch_channel_hangup(channel, SWITCH_CAUSE_NO_ROUTE_DESTINATION);   /* 404 */
+				mm_config_release(gen);
+				return;
+			}
 		}
 	}
 
@@ -286,18 +295,24 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 	mm_reg_dialog_incr(impu, gen->st.dialog_count_ttl);
 	switch_channel_set_variable(channel, "mmtel_dlg_impu", impu);
 
-	if (mm_anchor_needs(&profile) || roam.needs_anchor || liw.scope == MM_LI_IRI_CC) {
-		switch_channel_set_variable(channel, "mmtel_anchor", "1");
-		/* mmtel_served_impu already set unconditionally above (line ~174) */
-		/* Export call_source so the REFER handler can re-analyse the transfer target
-		 * (ponytail: stored on channel, available as event header variable_mmtel_call_source). */
-		switch_channel_set_variable(channel, "mmtel_call_source", profile.call_source);
-		if (profile.prbt_active && !zstr(profile.prbt_code))
-			switch_channel_set_variable(channel, "mmtel_prbt", profile.prbt_code);
-		else if (profile.network_ringback)
-			switch_channel_set_variable(channel, "mmtel_rbt", "1");
-		if (liw.scope == MM_LI_IRI_CC)
-			mm_li_cc_attach(session, gen, &liw);   /* X3: fork media on the anchored leg */
+	{
+		int emerg_anchor = gen->st.eatf &&
+		    !zstr(switch_channel_get_variable(channel, "mmtel_emergency"));
+		if (mm_anchor_needs(&profile) || roam.needs_anchor || liw.scope == MM_LI_IRI_CC || emerg_anchor) {
+			switch_channel_set_variable(channel, "mmtel_anchor", "1");
+			switch_channel_set_variable(channel, "mmtel_node_id", gen->st.node_id);
+			if (emerg_anchor) switch_channel_set_variable(channel, "mmtel_emerg_anchor", "1");
+			/* mmtel_served_impu already set unconditionally above (line ~174) */
+			/* Export call_source so the REFER handler can re-analyse the transfer target
+			 * (ponytail: stored on channel, available as event header variable_mmtel_call_source). */
+			switch_channel_set_variable(channel, "mmtel_call_source", profile.call_source);
+			if (profile.prbt_active && !zstr(profile.prbt_code))
+				switch_channel_set_variable(channel, "mmtel_prbt", profile.prbt_code);
+			else if (profile.network_ringback)
+				switch_channel_set_variable(channel, "mmtel_rbt", "1");
+			if (liw.scope == MM_LI_IRI_CC)
+				mm_li_cc_attach(session, gen, &liw);   /* X3: fork media on the anchored leg */
+		}
 	}
 
 	/* CONF (TS 24.605): a call to the conference-factory URI joins a local mod_conference room
@@ -377,6 +392,13 @@ SWITCH_STANDARD_API(mmtel_api_function)
 						zstr(e->marker_var) ? "-" : e->marker_var,
 						e->mps_ns_count ? nslist : "-", eh, mh);
 				}
+			}
+			{
+				uint32_t s_t = 0, s_r = 0, s_e = 0, s_a = 0, s_v = 0;
+				mm_anchor_counts(&s_t, &s_r, &s_e, &s_a, &s_v);
+				stream->write_function(stream,
+					"srvcc: handovers=%u reverse=%u emergency=%u alerting=%u video=%u eatf=%s\n",
+					s_t, s_r, s_e, s_a, s_v, gen->st.eatf ? "on" : "off");
 			}
 			{
 				mm_roam_cfg_t *rm = &gen->roam;
@@ -744,6 +766,8 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load)
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_anchor_on_hangup, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HOLD,   NULL, mm_anchor_on_hold, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_UNHOLD, NULL, mm_anchor_on_hold, NULL);
+	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_PROGRESS,       NULL, mm_anchor_on_progress, NULL);
+	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_PROGRESS_MEDIA, NULL, mm_anchor_on_progress, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_reg_on_hangup, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_ANSWER, NULL, mm_li_on_answer, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_li_on_hangup, NULL);
@@ -761,6 +785,7 @@ SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown)
 {
 	switch_event_unbind_callback(mm_charging_on_hangup);
 	switch_event_unbind_callback(mm_anchor_on_hangup);
+	switch_event_unbind_callback(mm_anchor_on_progress);
 	switch_event_unbind_callback(mm_reg_on_hangup);
 	switch_event_unbind_callback(mm_li_on_answer);
 	switch_event_unbind_callback(mm_li_on_hangup);

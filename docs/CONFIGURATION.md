@@ -77,6 +77,9 @@ Each is a `<param name="..." value="..."/>`.
 | `redis-pool-size` | int | `8` | Redis connection-pool size. |
 | `redis-key-prefix` | string | `mmtel` | Prefix for all Redis keys this node writes. Use distinct prefixes to share one Redis across environments. |
 | `stn-sr` | string | `""` | SRVCC: the Request-URI the MSC targets for Session Transfer (STN-SR). Empty disables SRVCC anchoring. |
+| `reverse-stn` | string | `""` | Reverse SRVCC: the Request-URI that triggers a CS->PS handover back to VoLTE. Empty disables reverse-SRVCC anchoring. |
+| `e-stn-sr` | string | `""` | Emergency SRVCC (EATF): the Request-URI that triggers a PS->CS handover for an emergency call. Only honoured when `eatf=true`; otherwise inert. |
+| `eatf` | bool | `false` | Deploys this node as an EATF (Emergency Access Transfer Function). Gates `e-stn-sr` — set `true` on nodes that serve emergency-SRVCC handovers. |
 | `node-id` | string | `fs-node-1` | This node's identity, stored in the Redis anchor owner-pointer (SCC-AS B2BUA / HA). Must be **unique per node**. |
 | `anchor-media-mode` | `full` \| `proxy` | `full` | Media-anchor mode for the SCC-AS B2BUA. `full` = anchor media (supported); `proxy` is rejected/hibernated in this build — leave `full`. |
 
@@ -102,6 +105,15 @@ Production, sharing a Redis cluster front-end across two POPs with distinct keys
   <param name="default-domain"   value="ims.operator.net"/>
 </settings>
 ```
+
+#### 2.1.1 SRVCC variants — `stn-sr` / `reverse-stn` / `e-stn-sr` / `eatf`
+
+All four live in `<settings>` alongside the other core params (2.1).
+
+- `stn-sr` — PS->CS forward SRVCC trigger R-URI. Empty disables forward SRVCC anchoring.
+- `reverse-stn` — CS->PS reverse SRVCC trigger R-URI. Empty disables reverse-SRVCC anchoring.
+- `e-stn-sr` — PS->CS emergency SRVCC (EATF) trigger R-URI; **inert unless `eatf=true`**.
+- `eatf` — deploys this node as an EATF, gating `e-stn-sr`; default `false`.
 
 ### 2.2 `<ha>` — Redis HA / geo-redundancy (SP12)
 

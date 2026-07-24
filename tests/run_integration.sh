@@ -806,6 +806,7 @@ scenario_srvcc() {
 	# inject the STN-SR INVITE from a 2nd UAC
 	run_uac "" "" 0 term uac_srvcc_stnsr.xml 5062
 	expect_log "MM_SRVCC swap impu=.*911140445020.*old_bye=1" "SRVCC leg swap executed + old access BYE"
+	expect_api "mmtel status" "srvcc: handovers=[1-9]" "srvcc handover counter increments"
 	expect_peer "CCR .*type=2" "CCR-U observed at OCS on handover"
 	# the swap already BYE'd the background call's access leg; hupall clears any residue and the
 	# backgrounded sipp exits on its own recv teardown — reap it so the run does not stall
@@ -944,6 +945,159 @@ s.close()
 	expect_log "MM_SRVCC retrieve impu=.*911140445020" "post-handover retrieve re-bridges the parked remote"
 	stop_fs; stop_peer; stop_redis
 	kill "$c1" "$c2" 2>/dev/null; wait "$c1" "$c2" 2>/dev/null
+}
+
+scenario_srvcc_reverse() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	run_uac "+911140445020" "+911140445005" 500 term
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 1
+	run_uac "+911140445020" "+911140445005" 8000 term &
+	local uac_bg=$! i anchored=0
+	for i in $(seq 1 20); do
+		if $FS_CLI -x "mmtel anchors" 2>/dev/null | grep -q "911140445020"; then anchored=1; break; fi
+		sleep 0.5
+	done
+	[ "$anchored" -eq 1 ] && { PASS=$((PASS+1)); echo "PASS: anchored call registered before reverse-STN"; } \
+	                      || { FAIL=$((FAIL+1)); echo "FAIL: anchor never registered"; }
+	run_uac "" "" 0 term uac_srvcc_reverse.xml 5062
+	expect_log "MM_SRVCC swap impu=.*911140445020.*dir=cs2ps" "reverse SRVCC swap executed (CS->PS)"
+	expect_api "mmtel status" "srvcc: .*reverse=[1-9]" "reverse handover counter increments"
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 1
+	kill "$uac_bg" 2>/dev/null; wait "$uac_bg" 2>/dev/null
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_srvcc_alerting() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# warm the Sh cache so the call is srvcc_eligible + anchored
+	run_uac "+911140445020" "+911140445005" 500 term
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 1
+	# place a call to a callee that rings but never answers (ring_ready + sleep in dialplan)
+	# -> stays in early dialog for the full pause, giving the STN-SR time to arrive
+	run_uac "+911140445099" "+911140445005" 8000 term &
+	local uac_bg=$! i prov=0
+	# poll for the PROVISIONAL slot (registered at CHANNEL_PROGRESS/_MEDIA, before answer)
+	for i in $(seq 1 20); do
+		if $FS_CLI -x "mmtel anchors" 2>/dev/null | grep -q "provisional"; then prov=1; break; fi
+		sleep 0.5
+	done
+	[ "$prov" -eq 1 ] && { PASS=$((PASS+1)); echo "PASS: provisional anchor registered while ringing"; } \
+	                  || { FAIL=$((FAIL+1)); echo "FAIL: no provisional anchor at alerting phase"; }
+	# STN-SR arrives during alerting (PAI = +911140445099)
+	run_uac "" "" 0 term uac_srvcc_alerting.xml 5062
+	expect_log "MM_ANCHOR provisional impu=.*911140445099" "early-dialog provisional anchor logged"
+	expect_log "MM_SRVCC swap impu=.*911140445099" "alerting-phase call swapped to CS leg"
+	expect_api "mmtel status" "srvcc: .*alerting=[1-9]" "alerting handover counter increments"
+	# Charging in this codebase opens the Ro session at call SETUP (CCR-Initial fires from the
+	# dialplan's diameter_request action during routing), not at answer — so an unanswered call
+	# still has a pinned diameter_session_id and the swap's CCR-Update fires normally, same as the
+	# answered srvcc scenario. (The empty-Session-Id guard in mm_charging.c only protects a
+	# genuinely session-less leg, e.g. a race where CCR-I itself never completed — not "unanswered"
+	# per se. Verified empirically: tests/peer/peer.log shows "Ro CCR type=1" for this call before
+	# the swap's "type=2".)
+	expect_peer "CCR .*type=2" "CCR-U observed at OCS on alerting-phase handover (charging pinned at call-setup)"
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 1
+	kill "$uac_bg" 2>/dev/null; wait "$uac_bg" 2>/dev/null
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_srvcc_video() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	run_uac "+911140445020" "+911140445005" 500 term
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 1
+	# anchor a video call
+	run_uac "+911140445020" "+911140445005" 8000 term uac_call_video.xml &
+	local uac_bg=$! i anchored=0
+	for i in $(seq 1 20); do
+		if $FS_CLI -x "mmtel anchors" 2>/dev/null | grep -q "911140445020"; then anchored=1; break; fi
+		sleep 0.5
+	done
+	[ "$anchored" -eq 1 ] && { PASS=$((PASS+1)); echo "PASS: video call anchored"; } \
+	                      || { FAIL=$((FAIL+1)); echo "FAIL: video anchor never registered"; }
+	run_uac "" "" 0 term uac_srvcc_stnsr.xml 5062
+	expect_log "MM_SRVCC video impu=.*911140445020" "vSRVCC: video stream detected at handover"
+	expect_log "MM_SRVCC swap impu=.*911140445020" "video call swapped (audio-only STN-SR = fallback)"
+	expect_api "mmtel status" "srvcc: .*video=[1-9]" "video handover counter increments"
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 1
+	kill "$uac_bg" 2>/dev/null; wait "$uac_bg" 2>/dev/null
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_srvcc_emergency() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# emergency call to the srvcc_eligible +911140445020 subscriber: P-Emergency header ->
+	# mm_emerg_classify sets mmtel_emergency; combined with eatf=true this anchors the call
+	# (Task 5's eatf-gated anchor decision), same real full-media path every SRVCC test uses.
+	# (a real sipp UAC into the "term" profile, not a loopback originate -- a loopback leg
+	# does not reliably negotiate a codec with the separate outbound leg mm_services_route
+	# originates toward the real sofia/term endpoint, and fails with 488 INCOMPATIBLE_DESTINATION.)
+	run_uac "+911140445020" "+911140445001" 8000 term uac_call_emerg.xml &
+	local uac_bg=$! i anchored=0
+	for i in $(seq 1 20); do
+		if $FS_CLI -x "mmtel anchors" 2>/dev/null | grep -q "911140445020"; then anchored=1; break; fi
+		sleep 0.5
+	done
+	[ "$anchored" -eq 1 ] && { PASS=$((PASS+1)); echo "PASS: emergency call anchored under EATF"; } \
+	                      || { FAIL=$((FAIL+1)); echo "FAIL: emergency call not anchored (eatf off?)"; }
+	expect_log "MM_EMERG subtype=sos" "emergency classified on the anchored call"
+	expect_api "mmtel anchors" "911140445020" "emergency anchor present"
+	# E-STN-SR handover: R-URI = +99ESRVCC (matches the e-stn-sr trigger); PAI is anonymous
+	# (no usable C-MSISDN, as a real E-STN-SR often is), so the direct PAI->IMPU hash lookup
+	# misses and the swap only succeeds via lone_emergency_impu()'s correlation fallback --
+	# the sole emergency-anchored IMPU (911140445020) is adopted.
+	run_uac "" "" 0 term uac_srvcc_estnsr.xml 5062
+	expect_log "MM_SRVCC eatf impu=.*911140445020" "EATF emergency swap executed"
+	expect_api "mmtel status" "srvcc: .*emergency=[1-9]" "emergency handover counter increments"
+	# no charging for emergency (un-charged): existing un-charge guard suppresses CCR
+	expect_peer_count "CCR .*type=2" 0 "no CCR-U for un-charged emergency handover"
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 1
+	kill "$uac_bg" 2>/dev/null; wait "$uac_bg" 2>/dev/null
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_srvcc_emergency_off() {
+	# Genuinely exercise the eatf gate (not just "no anchor exists"): anchor a REAL
+	# emergency-classified call under eatf=true (same mechanism as scenario_srvcc_emergency),
+	# confirm the anchor, THEN flip eatf to false via a LIVE reload (no FS restart -- the
+	# anchor table is a separate structure from the config generation, so it survives), THEN
+	# fire the E-STN-SR INVITE and assert no swap. mod_mmtel.c's trig[] dispatch re-acquires
+	# gen->st.eatf fresh on every INVITE (mm_config_acquire() at the top of
+	# mmtel_inbound_function), so a live "mmtel reload" takes effect on the very next E-STN-SR
+	# INVITE without restarting FS -- this is the same live-swap mm_config_load_and_swap()
+	# mechanism scenario_reload_live exercises for number-analysis rules.
+	# With a real emergency anchor left in place, a broken/no-op eatf gate would still let
+	# lone_emergency_impu()'s correlation fallback adopt it and log "MM_SRVCC eatf" -- so
+	# the absence of that marker here is attributable to the gate, not to a missing anchor.
+	gen_dnfile
+	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
+	start_redis; start_peer normal; start_fs
+	run_uac "+911140445020" "+911140445001" 12000 term uac_call_emerg.xml &
+	local uac_bg=$! i anchored=0
+	for i in $(seq 1 20); do
+		if $FS_CLI -x "mmtel anchors" 2>/dev/null | grep -q "911140445020"; then anchored=1; break; fi
+		sleep 0.5
+	done
+	[ "$anchored" -eq 1 ] && { PASS=$((PASS+1)); echo "PASS: emergency call anchored under eatf=true (pre-flip)"; } \
+	                      || { FAIL=$((FAIL+1)); echo "FAIL: emergency call not anchored before eatf flip"; }
+	# Flip eatf off LIVE: reloadxml re-reads the on-disk XML tree, "mmtel reload" atomically
+	# swaps the config generation. The anchor above is untouched by either step.
+	sed -i 's#<param name="eatf" value="true"/>#<param name="eatf" value="false"/>#' "$F"
+	api "reloadxml" >/dev/null
+	expect_api "mmtel reload" "\+OK reloaded" "live eatf=false reload succeeds"
+	expect_api "mmtel anchors" "911140445020" "emergency anchor survives the live reload"
+	run_uac "" "" 0 term uac_srvcc_estnsr.xml 5062
+	if grep -qE "MM_SRVCC eatf" "$LOG"; then FAIL=$((FAIL+1)); echo "FAIL: e-stn-sr acted while eatf off despite a live anchor to adopt";
+	else PASS=$((PASS+1)); echo "PASS: e-stn-sr falls through with eatf off despite a real emergency anchor the fallback could have adopted"; fi
+	expect_api "mmtel anchors" "911140445020" "anchor still present -- gate blocked dispatch, no swap/eviction occurred"
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 1
+	kill "$uac_bg" 2>/dev/null; wait "$uac_bg" 2>/dev/null
+	sed -i 's#<param name="eatf" value="false"/>#<param name="eatf" value="true"/>#' "$F"
+	api "reloadxml" >/dev/null; api "mmtel reload" >/dev/null
+	stop_fs; stop_peer; stop_redis
 }
 
 scenario_tiptir() {
@@ -1744,7 +1898,7 @@ scenario_cluster_failopen() {
 	stop_fs; stop_peer; restore_conf
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc srvcc_multislot srvcc_held_single srvcc_multi_handover tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription cluster_roundtrip cluster_moved cluster_nodedown cluster_single_regression cluster_dr_failover cluster_failback cluster_failback_scan cluster_failopen"
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc srvcc_multislot srvcc_held_single srvcc_multi_handover srvcc_reverse srvcc_alerting srvcc_video srvcc_emergency srvcc_emergency_off tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription cluster_roundtrip cluster_moved cluster_nodedown cluster_single_regression cluster_dr_failover cluster_failback cluster_failback_scan cluster_failopen"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

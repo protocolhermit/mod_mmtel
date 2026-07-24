@@ -57,6 +57,9 @@ static void parse_settings(switch_xml_t cfg, mm_settings_t *st)
 	switch_set_string(st->conf_room_prefix, "mmtel-adhoc-");
 	st->conf_factory_match[0] = '\0';
 	st->stn_sr[0] = '\0';
+	st->reverse_stn[0] = '\0';
+	st->e_stn_sr[0] = '\0';
+	st->eatf = 0;
 	switch_set_string(st->node_id, "fs-node-1");
 	switch_set_string(st->anchor_media_mode, "full");
 	switch_set_string(st->media_mode, "local");
@@ -84,6 +87,9 @@ static void parse_settings(switch_xml_t cfg, mm_settings_t *st)
 			else if (!strcasecmp(name, "redis-pool-size")) st->redis_pool_size = atoi(val);
 			else if (!strcasecmp(name, "redis-key-prefix")) switch_set_string(st->redis_prefix, val);
 			else if (!strcasecmp(name, "stn-sr")) switch_set_string(st->stn_sr, val);
+			else if (!strcasecmp(name, "reverse-stn")) switch_set_string(st->reverse_stn, val);
+			else if (!strcasecmp(name, "e-stn-sr")) switch_set_string(st->e_stn_sr, val);
+			else if (!strcasecmp(name, "eatf")) st->eatf = switch_true(val);
 			else if (!strcasecmp(name, "node-id")) switch_set_string(st->node_id, val);
 			else if (!strcasecmp(name, "anchor-media-mode")) switch_set_string(st->anchor_media_mode, val);
 		}

@@ -319,7 +319,8 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 				mm_anchor_register(switch_channel_get_variable(channel, "mmtel_served_impu"),
 								   switch_core_session_get_uuid(session),
 								   switch_core_session_get_uuid(peer),
-								   gen->st.node_id);
+								   gen->st.node_id, 0 /*provisional*/,
+								   switch_true(switch_channel_get_variable(channel, "mmtel_emerg_anchor")));
 			mm_aoc_send(session, "aoc-s");   /* AoC-S: tariff at answer */
 			switch_ivr_multi_threaded_bridge(session, peer, NULL, NULL, NULL);
 			switch_core_session_rwunlock(peer);
