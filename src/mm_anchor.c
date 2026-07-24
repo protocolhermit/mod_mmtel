@@ -42,6 +42,11 @@ static void pick_active_held(mm_anchor_ent_t *e, mm_anchor_slot_t **act, mm_anch
 		mm_anchor_slot_t *other = (*act == &e->slot[0]) ? &e->slot[1] : &e->slot[0];
 		*held = other;
 	}
+	/* A single anchored call transfers regardless of its media hold state: promote a lone
+	 * held slot to active so one-call SRVCC keeps the pre-feature single-session behaviour. */
+	if (!*act && *held && (e->slot[0].used + e->slot[1].used) == 1) {
+		*act = *held; *held = NULL;
+	}
 }
 
 static struct {
