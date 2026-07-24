@@ -1,0 +1,216 @@
+<!--
+  mmtel.conf — mod_mmtel (MMTel Application Server) sample configuration.
+
+  Drop this into FreeSWITCH autoload_configs (or X-PRE-PROCESS include it).
+  Only <settings> with scscf-gateway is REQUIRED; every other section is
+  optional and inert when absent. See ../CONFIGURATION.md for the full
+  parameter reference.
+-->
+<configuration name="mmtel.conf" description="MMTel Application Server">
+
+  <!-- ================================================================
+       HA / geo-redundancy (SP12). Optional. Omit for single-endpoint
+       Redis (uses redis-host/redis-port in <settings>). If redis-cluster
+       is true but <primary> is empty it falls back to single-endpoint.
+       ================================================================ -->
+  <!--
+  <ha redis-cluster="true" failover-threshold="3" failback-probe-secs="10">
+    <primary>
+      <node host="10.1.0.10" port="7000"/>
+      <node host="10.1.0.11" port="7001"/>
+      <node host="10.1.0.12" port="7002"/>
+    </primary>
+    <dr>
+      <node host="10.2.0.10" port="7000"/>
+      <node host="10.2.0.11" port="7001"/>
+      <node host="10.2.0.12" port="7002"/>
+    </dr>
+  </ha>
+  -->
+
+  <!-- ================================================================
+       Core settings. redis-* params may be overridden at startup by
+       MMTEL_REDIS_HOST / _PORT / _TIMEOUT_MS / _POOL_SIZE / _KEY_PREFIX.
+       ================================================================ -->
+  <settings>
+    <param name="scscf-gateway"    value="scscf"/>       <!-- REQUIRED: sofia gw back to S-CSCF -->
+    <param name="profile-cache-ttl" value="300"/>        <!-- sec; profile cache TTL -->
+    <param name="max-diversions"    value="5"/>          <!-- CDIV loop guard -->
+    <param name="no-reply-timer"    value="20"/>         <!-- sec; CFNR / no-answer -->
+    <param name="on-hss-failure"    value="continue"/>   <!-- continue | reject -->
+    <param name="on-ocs-failure"    value="terminate"/>  <!-- terminate | continue -->
+    <param name="default-domain"    value="ims.test"/>
+    <param name="redis-host"        value="127.0.0.1"/>
+    <param name="redis-port"        value="6379"/>
+    <param name="redis-timeout-ms"  value="100"/>
+    <param name="redis-pool-size"   value="8"/>
+    <param name="redis-key-prefix"  value="mmtel"/>      <!-- distinct per environment -->
+    <param name="stn-sr"            value="sip:+99SRVCC@ims.test"/> <!-- SRVCC STN-SR; "" disables -->
+    <param name="node-id"           value="fs-node-1"/>  <!-- UNIQUE per node -->
+    <param name="anchor-media-mode" value="full"/>       <!-- full (leave as-is) -->
+  </settings>
+
+  <!-- ================================================================
+       Number analysis: location -> DN-set -> plan (normalise + tag).
+       ================================================================ -->
+  <number-analysis>
+    <location-resolution>
+      <!-- Extract a location token from P-Access-Network-Info -->
+      <pani-rule access-type="3GPP-E-UTRAN-FDD" param="utran-cell-id-3gpp"
+                 match="^(\d{5})" token="$1"/>
+      <!-- (call-source, token) -> location.  token="*" = wildcard -->
+      <combine call-source="csDelhi" token="40587" location="delhi-lte"/>
+      <combine call-source="csDelhi" token="*"     location="delhi-any"/>
+      <!-- location -> DN-set -->
+      <map location="delhi-lte" dn-set="delhi"/>
+      <map location="delhi-any" dn-set="delhi"/>
+      <map location="csMumbai"  dn-set="mumbai"/>
+      <default dn-set="default"/>
+    </location-resolution>
+
+    <local-dn-sets>
+      <local-dn-set name="delhi" plan="local">
+        <dn prefix="+91114044"/>                                   <!-- prefix match -->
+        <dn number="+911140449999"/>                               <!-- exact -->
+        <dn range-start="+911140445200" range-end="+911140445299"/><!-- inclusive range -->
+        <dn file="/etc/mmtel/dn_delhi.txt"/>                       <!-- one number per line -->
+      </local-dn-set>
+      <local-dn-set name="mumbai" plan="local">
+        <dn prefix="+91224044"/>
+      </local-dn-set>
+      <local-dn-set name="default" plan="local">
+        <dn prefix="+9111"/>
+      </local-dn-set>
+    </local-dn-sets>
+
+    <!-- Rules apply in document order; first match wins per direction. -->
+    <plan name="local">
+      <rule direction="called"  match="^\+9111\d{8}$" category="local"/>
+      <rule direction="both"    match="^\+9122\d{8}$" category="local"/>
+      <rule direction="both"    match="^\+91\d{10}$"  category="intra-local"/>
+      <rule direction="calling" match="^\+\d+$"       category="local"/>
+    </plan>
+    <plan name="global-dn">
+      <rule direction="both"   match="^00(\d+)$"       replace="+$1"   category="international"/>
+      <rule direction="both"   match="^0([1-9]\d{9})$" replace="+91$1" category="national"/>
+      <rule direction="called" match="^116\d{2}$"                      category="helpline"/>
+      <rule direction="called" match="^\+91\d+$"                       category="national"/>
+      <rule direction="called" match="^\+\d+$"                         category="international"/>
+    </plan>
+  </number-analysis>
+
+  <!-- ================================================================
+       Emergency sessions (SP7). charge defaults false (un-charged).
+       ================================================================ -->
+  <emergency service-urn-prefix="urn:service:sos"
+             upstream-marker-var="sip_h_P-Emergency" charge="false">
+    <number>112</number>
+    <number>911</number>
+    <number>999</number>
+  </emergency>
+
+  <!-- MPS / priority service (SP7) -->
+  <priority bypass-barring="true">
+    <namespace name="wps"/>
+    <namespace name="ets"/>
+    <namespace name="q735"/>
+  </priority>
+
+  <!-- ================================================================
+       Roaming (SP9): LBO / TRF per visited network.
+       ================================================================ -->
+  <roaming mode="local" home-network-id="ims.homeplmn.example" default-policy="home">
+    <visited match="visitedplmn-a.example" policy="lbo"
+             route="sofia/gateway/vplmn-a-brk/"/>
+    <visited match="visitedplmn-b.example" policy="trf"
+             route="sofia/gateway/vplmn-b-trf/" anchor="true"/>
+  </roaming>
+
+  <!-- ================================================================
+       Lawful intercept (SP10). Omit entirely to leave LI inert.
+       mode=local writes IRI/CC to sink dirs (proof/testing).
+       ================================================================ -->
+  <lawful-intercept mode="local">
+    <param name="iri-sink" value="/var/lib/mmtel/li/iri"/>   <!-- X2 -->
+    <param name="cc-sink"  value="/var/lib/mmtel/li/cc"/>    <!-- X3 -->
+    <endpoint name="lig-1" x2="sip:x2@lig.secure.example"
+                           x3="sip:x3@lig.secure.example"/>
+  </lawful-intercept>
+
+  <!-- ================================================================
+       Media: MRFP mode, PRBT dir, announcements, ringback.
+       Announcement ids barred/acr/busy/unavailable are used by the
+       supplementary-service logic; spam is used by STIR.
+       ================================================================ -->
+  <media mode="local">
+    <param name="prbt-media-dir" value="/opt/mmtel/prbt"/>
+    <!-- <param name="mrfp-gateway" value="mrfp-gw"/>  needed only for mode="mrfp" -->
+    <announcements>
+      <announce id="barred"      file="tone_stream://%(600,0,480,620);loops=2"/>
+      <announce id="acr"         file="tone_stream://%(600,0,440,480);loops=2"/>
+      <announce id="busy"        file="tone_stream://%(500,500,480,620);loops=2"/>
+      <announce id="unavailable" file="tone_stream://%(600,0,440);loops=2"/>
+      <announce id="spam"        file="/opt/mmtel/prompts/spam_warning.wav"/>
+    </announcements>
+    <ringback tone="tone_stream://%(2000,4000,440,480)"/>
+  </media>
+
+  <!-- Ad-hoc conferencing (CONF) -->
+  <conference factory-uri-match="^(sip:)?conf-factory@">
+    <param name="room-prefix" value="mmtel-adhoc-"/>
+  </conference>
+
+  <!-- ================================================================
+       Identity (SP6): wildcard IMPU collapse + LNP/ENUM resolution.
+       ================================================================ -->
+  <identity>
+    <wildcards>
+      <wildcard match="^sip:\+91119\d{4}@" impu="sip:enterprise-acme@ims.test"/>
+    </wildcards>
+    <resolve mode="local">
+      <!-- trigger when category is in trigger-categories OR number starts with trigger-prefix -->
+      <lnp enabled="true" trigger-categories="national">
+        <map e164="+919876543210" rn="+911150042042"/>
+        <map e164="+911140445051" rn="+911150042099"/>
+      </lnp>
+      <enum enabled="true" trigger-categories="international">
+        <map e164="+16502530000" uri="sip:+16502530000@carrier.example;user=phone"/>
+      </enum>
+    </resolve>
+  </identity>
+
+  <!-- ================================================================
+       STIR/SHAKEN (SP8). as=signing, vs=verification, spam=reputation.
+       Signing needs an EC P-256 PEM key; if it fails to load, signing is
+       silently disabled (warning). vs with no trust-store trusts only the
+       pinned <cert> entries (no chain validation).
+       ================================================================ -->
+  <stir mode="local">
+    <param name="cert-cache-ttl" value="3600"/>
+    <as enabled="true" attest="A"
+        signing-key="/etc/mmtel/stir/leaf.key"
+        x5u="https://cert.operator.net/leaf.pem"/>
+    <vs enabled="true" trust-store="/etc/mmtel/stir/ca_dir" iat-freshness="60">
+      <cert x5u="https://cert.operator.net/leaf.pem" file="/etc/mmtel/stir/leaf.pem"/>
+    </vs>
+    <spam threshold="75" action="voicemail" target="sip:vm@ims.test" announce-id="spam"/>
+  </stir>
+
+  <!-- ================================================================
+       IM-SSF CAMEL trigger hook (SP11). Arm a DP with one <trigger> each.
+       ================================================================ -->
+  <im-ssf enabled="true">
+    <trigger dp="setup"/>
+    <trigger dp="answer"/>
+    <trigger dp="disconnect"/>
+    <trigger dp="ss"/>
+    <param name="require-subscription" value="false"/>
+  </im-ssf>
+
+  <!-- Multi-device registration -->
+  <registration>
+    <param name="reg-default-expires" value="3600"/>   <!-- sec; REGISTER without expires -->
+    <param name="dialog-count-ttl"    value="14400"/>  <!-- sec; dialog-counter self-heal -->
+  </registration>
+
+</configuration>
