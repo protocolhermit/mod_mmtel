@@ -1951,7 +1951,28 @@ scenario_ics_i2() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc srvcc_multislot srvcc_held_single srvcc_multi_handover srvcc_reverse srvcc_alerting srvcc_video srvcc_emergency srvcc_emergency_off tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc tads ics_i2 stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config ics_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription cluster_roundtrip cluster_moved cluster_nodedown cluster_single_regression cluster_dr_failover cluster_failback cluster_failback_scan cluster_failopen"
+scenario_ics_i2_ect() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# warm-up: prime the Sh cache for +911140445020 (ect_allowed=true per its profile)
+	run_uac "+911140445020" "+911140445005" 500 term
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 1
+	# +911140445020 originates via the i2-msc trunk, then REFERs mid-call (blind, hardcoded
+	# target +911140445005 in the sipp fixture)
+	run_uac "+911140445007" "+911140445020" 4000 orig uac_refer_blind_i2.xml 5063 5081
+	expect_log "MM_I2 impu=.*911140445020.*trunk=i2-msc" "I2 ingress recognized for the transferred call"
+	expect_log "MM_ECT type=blind target=\+911140445005 rights=1 i2=1" "ECT over I2: rights check runs without an anchor"
+	expect_peer "CCR .*type=2" "ECT over I2: CCR-U charging continuity fires"
+	if grep -qE "MM_ECT bridged transferor_released=1" "$LOG"; then
+		FAIL=$((FAIL+1)); echo "FAIL: I2 ECT ran the anchored-only media path (uuid_transfer/uuid_kill)"
+	else
+		PASS=$((PASS+1)); echo "PASS: I2 ECT skipped the anchored-only media path"
+	fi
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 1
+	stop_fs; stop_peer; stop_redis
+}
+
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc srvcc_multislot srvcc_held_single srvcc_multi_handover srvcc_reverse srvcc_alerting srvcc_video srvcc_emergency srvcc_emergency_off tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc tads ics_i2 ics_i2_ect stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config ics_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription cluster_roundtrip cluster_moved cluster_nodedown cluster_single_regression cluster_dr_failover cluster_failback cluster_failback_scan cluster_failopen"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

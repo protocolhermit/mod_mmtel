@@ -73,10 +73,12 @@ void mm_transfer_on_refer(switch_event_t *event)
 	mm_cfg_gen_t *gen;
 	mm_analysis_result_t tgt;
 	switch_core_session_t *xs;
-	int is_attended;
+	int is_attended, anchored, i2;
 
 	if (zstr(xferor_uuid)) return;
-	if (!switch_true(switch_event_get_header_nil(event, "variable_mmtel_anchor"))) return;
+	anchored = switch_true(switch_event_get_header_nil(event, "variable_mmtel_anchor"));
+	i2 = switch_true(switch_event_get_header_nil(event, "variable_mmtel_i2_origination"));
+	if (!anchored && !i2) return;
 	if (zstr(served)) return;
 
 	/* Distinguish blind vs attended:
@@ -170,6 +172,25 @@ void mm_transfer_on_refer(switch_event_t *event)
 		}
 	}
 	mm_imssf_fire(xs, gen, MM_IMSSF_DP_SS, "ect");
+
+	if (!anchored) {
+		/* I2: no anchor-table leg exists for this AS to move. FreeSWITCH's own native REFER
+		 * handling (fire-transfer-events=true, no disable-transfer) already completes the
+		 * transfer at the SIP-signaling level regardless of what this function does — the same
+		 * race the anchored barred-reject case above already documents and accepts. This AS's
+		 * job here is the rights/barring decision (already done) plus a charging party-change
+		 * update, not media-plane execution.
+		 * ponytail: charge via the still-locked xferor session (xs) rather than re-locating
+		 * xferor_uuid after unlocking — FS's native REFER handling tears the transferor's leg
+		 * down concurrently with this event handler, so a post-unlock re-locate races and can
+		 * silently miss the session, dropping the CCR-U. */
+		mm_charging_ccr_update(xs, is_attended ? "ect-attended-i2" : "ect-i2");
+		switch_core_session_rwunlock(xs);
+		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE,
+		    "MM_ECT type=%s target=%s rights=1 i2=1\n", is_attended ? "attended" : "blind", tgt.number);
+		mm_config_release(gen);
+		return;
+	}
 	switch_core_session_rwunlock(xs);
 
 	if (!is_attended) {
