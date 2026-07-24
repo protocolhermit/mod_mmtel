@@ -295,19 +295,24 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 	mm_reg_dialog_incr(impu, gen->st.dialog_count_ttl);
 	switch_channel_set_variable(channel, "mmtel_dlg_impu", impu);
 
-	if (mm_anchor_needs(&profile) || roam.needs_anchor || liw.scope == MM_LI_IRI_CC) {
-		switch_channel_set_variable(channel, "mmtel_anchor", "1");
-		switch_channel_set_variable(channel, "mmtel_node_id", gen->st.node_id);
-		/* mmtel_served_impu already set unconditionally above (line ~174) */
-		/* Export call_source so the REFER handler can re-analyse the transfer target
-		 * (ponytail: stored on channel, available as event header variable_mmtel_call_source). */
-		switch_channel_set_variable(channel, "mmtel_call_source", profile.call_source);
-		if (profile.prbt_active && !zstr(profile.prbt_code))
-			switch_channel_set_variable(channel, "mmtel_prbt", profile.prbt_code);
-		else if (profile.network_ringback)
-			switch_channel_set_variable(channel, "mmtel_rbt", "1");
-		if (liw.scope == MM_LI_IRI_CC)
-			mm_li_cc_attach(session, gen, &liw);   /* X3: fork media on the anchored leg */
+	{
+		int emerg_anchor = gen->st.eatf &&
+		    !zstr(switch_channel_get_variable(channel, "mmtel_emergency"));
+		if (mm_anchor_needs(&profile) || roam.needs_anchor || liw.scope == MM_LI_IRI_CC || emerg_anchor) {
+			switch_channel_set_variable(channel, "mmtel_anchor", "1");
+			switch_channel_set_variable(channel, "mmtel_node_id", gen->st.node_id);
+			if (emerg_anchor) switch_channel_set_variable(channel, "mmtel_emerg_anchor", "1");
+			/* mmtel_served_impu already set unconditionally above (line ~174) */
+			/* Export call_source so the REFER handler can re-analyse the transfer target
+			 * (ponytail: stored on channel, available as event header variable_mmtel_call_source). */
+			switch_channel_set_variable(channel, "mmtel_call_source", profile.call_source);
+			if (profile.prbt_active && !zstr(profile.prbt_code))
+				switch_channel_set_variable(channel, "mmtel_prbt", profile.prbt_code);
+			else if (profile.network_ringback)
+				switch_channel_set_variable(channel, "mmtel_rbt", "1");
+			if (liw.scope == MM_LI_IRI_CC)
+				mm_li_cc_attach(session, gen, &liw);   /* X3: fork media on the anchored leg */
+		}
 	}
 
 	/* CONF (TS 24.605): a call to the conference-factory URI joins a local mod_conference room

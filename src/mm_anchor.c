@@ -339,6 +339,24 @@ static void carry_charging(const char *from_uuid, switch_core_session_t *to)
 	switch_core_session_rwunlock(old);
 }
 
+/* EATF correlation fallback: an E-STN-SR may lack C-MSISDN in PAI. If exactly one anchored IMPU
+ * has an emergency slot, return its IMPU (copied). Returns 1 on a unique match, else 0. */
+static int lone_emergency_impu(char *out, size_t len)
+{
+	switch_hash_index_t *hi;
+	int matches = 0;
+	switch_mutex_lock(g.mx);
+	for (hi = switch_core_hash_first(g.tbl); hi; hi = switch_core_hash_next(&hi)) {
+		const void *k; void *v; mm_anchor_ent_t *e; int i, is_emerg = 0;
+		switch_core_hash_this(hi, &k, NULL, &v);
+		e = (mm_anchor_ent_t *)v;
+		for (i = 0; i < 2; i++) if (e->slot[i].used && e->slot[i].emergency) is_emerg = 1;
+		if (is_emerg) { matches++; switch_copy_string(out, (const char *)k, len); }
+	}
+	switch_mutex_unlock(g.mx);
+	return matches == 1;
+}
+
 /* SRVCC handover: transfer both the active and (if present) the held anchored session under one
  * STN-SR. Active slot: carry charging onto the CS leg, re-bridge its remote to the CS leg, BYE
  * its old PS access. Held slot: carry charging onto its surviving remote, keep the remote parked,
@@ -352,6 +370,7 @@ switch_status_t mm_anchor_srvcc(switch_core_session_t *session, mm_cfg_gen_t *ge
 	const char *dirs = (xfer && xfer->dir == MM_XFER_CS_TO_PS) ? "cs2ps" : "ps2cs";
 	char key[384], *owner = NULL;
 	char act_access[64] = "", act_remote[64] = "", held_access[64] = "", held_remote[64] = "";
+	char impu_buf[256];
 	int have_held = 0, act_prov = 0;
 	mm_anchor_ent_t *e;
 	mm_anchor_slot_t *act, *held;
@@ -371,6 +390,24 @@ switch_status_t mm_anchor_srvcc(switch_core_session_t *session, mm_cfg_gen_t *ge
 		            have_held = 1; }
 	}
 	switch_mutex_unlock(g.mx);
+
+	/* EATF correlation fallback: E-STN-SR PAI lacked a usable C-MSISDN (no direct match). If this
+	 * is an emergency transfer and exactly one anchored IMPU is emergency-flagged, adopt it. */
+	if (zstr(act_access) && xfer && xfer->emergency && lone_emergency_impu(impu_buf, sizeof(impu_buf))) {
+		served_impu = impu_buf;
+		switch_mutex_lock(g.mx);
+		e = switch_core_hash_find(g.tbl, served_impu);
+		if (e) {
+			pick_active_held(e, &act, &held);
+			if (act) { switch_copy_string(act_access, act->access_uuid, sizeof(act_access));
+			           switch_copy_string(act_remote, act->remote_uuid, sizeof(act_remote));
+			           act_prov = act->provisional; }
+			if (held) { switch_copy_string(held_access, held->access_uuid, sizeof(held_access));
+			            switch_copy_string(held_remote, held->remote_uuid, sizeof(held_remote));
+			            have_held = 1; }
+		}
+		switch_mutex_unlock(g.mx);
+	}
 
 	if (zstr(act_access)) {   /* no live anchored call on this node */
 		redis_key(served_impu, key, sizeof(key));
@@ -443,6 +480,11 @@ switch_status_t mm_anchor_srvcc(switch_core_session_t *session, mm_cfg_gen_t *ge
 	switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
 	    "MM_SRVCC swap impu=%s remote=%s new_access=%s sessions=%d old_bye=%d dir=%s\n",
 	    served_impu, act_remote, new_leg, have_held ? 2 : 1, have_held ? 2 : 1, dirs);
+	if (xfer && xfer->emergency) {
+		g_srvcc_emerg++;
+		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+		    "MM_SRVCC eatf impu=%s\n", served_impu);
+	}
 	return SWITCH_STATUS_SUCCESS;
 }
 

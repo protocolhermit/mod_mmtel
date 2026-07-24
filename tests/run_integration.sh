@@ -1026,6 +1026,53 @@ scenario_srvcc_video() {
 	stop_fs; stop_peer; stop_redis
 }
 
+scenario_srvcc_emergency() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# emergency call to the srvcc_eligible +911140445020 subscriber: P-Emergency header ->
+	# mm_emerg_classify sets mmtel_emergency; combined with eatf=true this anchors the call
+	# (Task 5's eatf-gated anchor decision), same real full-media path every SRVCC test uses.
+	# (a real sipp UAC into the "term" profile, not a loopback originate -- a loopback leg
+	# does not reliably negotiate a codec with the separate outbound leg mm_services_route
+	# originates toward the real sofia/term endpoint, and fails with 488 INCOMPATIBLE_DESTINATION.)
+	run_uac "+911140445020" "+911140445001" 8000 term uac_call_emerg.xml &
+	local uac_bg=$! i anchored=0
+	for i in $(seq 1 20); do
+		if $FS_CLI -x "mmtel anchors" 2>/dev/null | grep -q "911140445020"; then anchored=1; break; fi
+		sleep 0.5
+	done
+	[ "$anchored" -eq 1 ] && { PASS=$((PASS+1)); echo "PASS: emergency call anchored under EATF"; } \
+	                      || { FAIL=$((FAIL+1)); echo "FAIL: emergency call not anchored (eatf off?)"; }
+	expect_log "MM_EMERG subtype=sos" "emergency classified on the anchored call"
+	expect_api "mmtel anchors" "911140445020" "emergency anchor present"
+	# E-STN-SR handover: R-URI = +99ESRVCC (matches the e-stn-sr trigger); PAI is anonymous
+	# (no usable C-MSISDN, as a real E-STN-SR often is), so the direct PAI->IMPU hash lookup
+	# misses and the swap only succeeds via lone_emergency_impu()'s correlation fallback --
+	# the sole emergency-anchored IMPU (911140445020) is adopted.
+	run_uac "" "" 0 term uac_srvcc_estnsr.xml 5062
+	expect_log "MM_SRVCC eatf impu=.*911140445020" "EATF emergency swap executed"
+	expect_api "mmtel status" "srvcc: .*emergency=[1-9]" "emergency handover counter increments"
+	# no charging for emergency (un-charged): existing un-charge guard suppresses CCR
+	expect_peer_count "CCR .*type=2" 0 "no CCR-U for un-charged emergency handover"
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 1
+	kill "$uac_bg" 2>/dev/null; wait "$uac_bg" 2>/dev/null
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_srvcc_emergency_off() {
+	# eatf disabled -> the e-stn-sr trigger is gated off entirely (mod_mmtel.c's trig[] table),
+	# so the E-STN-SR INVITE falls through to normal routing: no swap, no MM_SRVCC eatf marker.
+	gen_dnfile
+	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
+	sed -i 's#<param name="eatf" value="true"/>#<param name="eatf" value="false"/>#' "$F"
+	start_redis; start_peer normal; start_fs
+	run_uac "" "" 0 term uac_srvcc_estnsr.xml 5062
+	if grep -qE "MM_SRVCC eatf" "$LOG"; then FAIL=$((FAIL+1)); echo "FAIL: e-stn-sr acted while eatf off";
+	else PASS=$((PASS+1)); echo "PASS: e-stn-sr falls through with eatf off"; fi
+	stop_fs; stop_peer; stop_redis
+	sed -i 's#<param name="eatf" value="false"/>#<param name="eatf" value="true"/>#' "$F"
+}
+
 scenario_tiptir() {
 	gen_dnfile
 	start_redis; start_peer normal; start_fs
@@ -1824,7 +1871,7 @@ scenario_cluster_failopen() {
 	stop_fs; stop_peer; restore_conf
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc srvcc_multislot srvcc_held_single srvcc_multi_handover srvcc_reverse srvcc_alerting srvcc_video tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription cluster_roundtrip cluster_moved cluster_nodedown cluster_single_regression cluster_dr_failover cluster_failback cluster_failback_scan cluster_failopen"
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc srvcc_multislot srvcc_held_single srvcc_multi_handover srvcc_reverse srvcc_alerting srvcc_video srvcc_emergency srvcc_emergency_off tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription cluster_roundtrip cluster_moved cluster_nodedown cluster_single_regression cluster_dr_failover cluster_failback cluster_failback_scan cluster_failopen"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done
