@@ -20,6 +20,16 @@ switch_status_t mm_supp_conf_route(switch_core_session_t *session, mm_cfg_gen_t 
 	char room[160], app[224], user[96];
 	const char *p, *at;
 
+	if (switch_true(switch_channel_get_variable(channel, "mmtel_i2_origination"))) {
+		/* CONF needs FS to own real RTP (mod_conference mixing); an I2 leg is signaling-only
+		 * (TS 23.292 §6.3) and has no local media to anchor — there is no workaround short of
+		 * anchoring, which defeats the point of I2 staying media-free. */
+		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_WARNING,
+						  "MM_CONF reject reason=i2-no-media\n");
+		switch_channel_hangup(channel, SWITCH_CAUSE_FACILITY_NOT_IMPLEMENTED);
+		return SWITCH_STATUS_FALSE;
+	}
+
 	/* Room named by the factory URI user-part: all callers to the same factory URI land in
 	 * one ad-hoc room. ponytail: real CONF (TS 24.605) allocates a unique conference per
 	 * factory invocation and hands its URI back — that needs dialog state; the interim local

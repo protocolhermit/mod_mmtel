@@ -16,6 +16,7 @@
 #include "mm_roam.h"
 #include "mm_li.h"
 #include "mm_imssf.h"
+#include "mm_ics.h"
 
 SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load);
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown);
@@ -106,6 +107,11 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 		}
 		mm_profile_canonicalize_impu(tmp, impu, sizeof(impu));
 	}
+
+	/* ICS I2/Gm: recognize CS-origination-via-MSC-Server by trunk identity. The dialplan
+	 * already routes this trunk's traffic as direction=orig; this only sets the flag later
+	 * code (anchoring gate, ECT, CONF) consults. */
+	mm_ics_i2_check(session, gen, impu);
 
 	mm_emerg_result_t emerg;
 	mm_emerg_classify(session, gen, callee_raw, &emerg);
@@ -298,7 +304,11 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 	{
 		int emerg_anchor = gen->st.eatf &&
 		    !zstr(switch_channel_get_variable(channel, "mmtel_emergency"));
-		if (mm_anchor_needs(&profile) || roam.needs_anchor || liw.scope == MM_LI_IRI_CC || emerg_anchor) {
+		/* ICS I2: no local media leg exists to anchor at all (TS 23.292 §6.3, signaling-only) --
+		 * skip every anchor trigger, not just mm_anchor_needs(). Corollary: LI content-of-
+		 * communication (X3) is unavailable for I2 calls; only IRI (X2) applies. */
+		int i2 = switch_true(switch_channel_get_variable(channel, "mmtel_i2_origination"));
+		if (!i2 && (mm_anchor_needs(&profile) || roam.needs_anchor || liw.scope == MM_LI_IRI_CC || emerg_anchor)) {
 			switch_channel_set_variable(channel, "mmtel_anchor", "1");
 			switch_channel_set_variable(channel, "mmtel_node_id", gen->st.node_id);
 			if (emerg_anchor) switch_channel_set_variable(channel, "mmtel_emerg_anchor", "1");
@@ -447,6 +457,15 @@ SWITCH_STANDARD_API(mmtel_api_function)
 						m->require_subscription ? "on" : "off",
 						c[0], c[1], c[2], c[3]);
 				}
+			}
+			{
+				uint32_t tc = 0, tp = 0, i2h = 0;
+				mm_ics_counts(&tc, &tp, &i2h);
+				stream->write_function(stream,
+					"ics: cs-gateway=%s msc-server-trunk=%s hits=tads-cs/%u,tads-ps/%u,i2/%u\n",
+					zstr(gen->st.cs_gateway) ? "-" : gen->st.cs_gateway,
+					zstr(gen->ics.msc_server_trunk) ? "-" : gen->ics.msc_server_trunk,
+					tc, tp, i2h);
 			}
 			mm_config_release(gen);
 		} else {
