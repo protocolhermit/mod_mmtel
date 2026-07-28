@@ -82,10 +82,14 @@ void mm_anchor_shutdown(void)
 	if (g.tbl) { switch_core_hash_destroy(&g.tbl); g.tbl = NULL; }
 }
 
-int mm_anchor_needs(mmtel_session_profile_t *p)
+int mm_anchor_needs(mmtel_session_profile_t *p, int atcf_anchored)
 {
-	return p->srvcc_eligible || p->tir_active || p->tip_subscribed || p->ect_allowed ||
-	       p->prbt_active || p->network_ringback;
+	/* mod_atcf already anchors this call's access leg and owns its SRVCC handover locally
+	 * when atcf_anchored is set (design spec 2026-07-28, I1 mutual exclusion) -- suppress
+	 * only the SRVCC reason, not the whole gate: ECT/TIR/TIP/PRBT/ringback still need this
+	 * B2BUA regardless of who owns access-transfer. */
+	return (p->srvcc_eligible && !atcf_anchored) || p->tir_active || p->tip_subscribed ||
+	       p->ect_allowed || p->prbt_active || p->network_ringback;
 }
 
 static void redis_key(const char *impu, char *buf, size_t len)

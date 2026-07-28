@@ -1111,6 +1111,29 @@ scenario_srvcc_emergency_off() {
 	stop_fs; stop_peer; stop_redis
 }
 
+scenario_atcf_defer() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	# +911140445099: srvcc-only fixture (no ECT/TIR/TIP/PRBT) -- the pure-suppression case.
+	run_uac "+911140445007" "+911140445099" 1500 x uac_atcf_anchor.xml
+	expect_log "MM_ATCF_DEFER impu=sip:\+911140445099@ims.test reason=srvcc-owned-by-atcf" \
+	           "SRVCC anchor suppressed for an ATCF-anchored call"
+	if grep -q "MM_ANCHOR mode=full impu=sip:+911140445099@ims.test" "$LOG"; then
+		FAIL=$((FAIL+1)); echo "FAIL: mod_mmtel anchored a call ATCF already owns"
+	else
+		PASS=$((PASS+1)); echo "PASS: mod_mmtel deferred, no anchor for the pure-SRVCC ATCF call"
+	fi
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 1
+	# +911140445020: srvcc + ECT fixture -- ECT must still anchor even though the SRVCC
+	# reason is suppressed, proving the suppression is scoped to srvcc_eligible only.
+	run_uac "+911140445007" "+911140445020" 1500 x uac_atcf_anchor.xml
+	expect_log "MM_ATCF_DEFER impu=sip:\+911140445020@ims.test reason=srvcc-owned-by-atcf" \
+	           "SRVCC term recognized as suppressed for the ECT subscriber too"
+	expect_log "MM_ANCHOR mode=full impu=sip:\+911140445020@ims.test" \
+	           "mod_mmtel still anchors for the independent ECT reason"
+	stop_fs; stop_peer; stop_redis
+}
+
 scenario_tiptir() {
 	gen_dnfile
 	start_redis; start_peer normal; start_fs

@@ -5,7 +5,7 @@
 
 void mm_anchor_init(switch_memory_pool_t *pool);
 void mm_anchor_shutdown(void);
-int  mm_anchor_needs(mmtel_session_profile_t *p);
+int  mm_anchor_needs(mmtel_session_profile_t *p, int atcf_anchored);
 void mm_anchor_register(const char *impu, const char *access_uuid,
                         const char *remote_uuid, const char *node_id,
                         int provisional, int emergency);

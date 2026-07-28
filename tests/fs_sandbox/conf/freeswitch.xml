@@ -308,6 +308,15 @@
           <action application="mmtel_inbound" data="direction=orig"/>
         </condition>
       </extension>
+      <extension name="atcf_orig">
+        <!-- Sandbox-only routing shortcut: a real deployment's S-CSCF already classifies this
+             as the served user's own origination via normal iFC trigger points, regardless of
+             ATCF being in the path. This sandbox has no real S-CSCF driving iFC, so it uses the
+             same header-based shortcut X-MMTel-Dir already uses above. -->
+        <condition field="${sip_h_X-ATCF-Anchor}" expression="^true$">
+          <action application="mmtel_inbound" data="direction=orig"/>
+        </condition>
+      </extension>
       <extension name="term_conf">
         <condition field="destination_number" expression="^conf-factory$">
           <action application="mmtel_inbound" data="direction=term"/>

@@ -308,7 +308,18 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 		 * skip every anchor trigger, not just mm_anchor_needs(). Corollary: LI content-of-
 		 * communication (X3) is unavailable for I2 calls; only IRI (X2) applies. */
 		int i2 = switch_true(switch_channel_get_variable(channel, "mmtel_i2_origination"));
-		if (!i2 && (mm_anchor_needs(&profile) || roam.needs_anchor || liw.scope == MM_LI_IRI_CC || emerg_anchor)) {
+		/* mod_atcf (visited-network ATCF/ATGW, sibling repo) already anchors this call's
+		 * access leg when present -- isc is already an implicitly-trusted interface (PAI is
+		 * parsed verbatim on it with no extra check), so this header needs no separate trust
+		 * gate. See mm_anchor_needs() for the narrow suppression this drives. */
+		int atcf_anchored = switch_true(switch_channel_get_variable(channel, "sip_h_X-ATCF-Anchor"));
+		if (atcf_anchored) {
+			switch_channel_set_variable(channel, "mmtel_atcf_anchor", "1");
+			if (profile.srvcc_eligible)
+				switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+				                  "MM_ATCF_DEFER impu=%s reason=srvcc-owned-by-atcf\n", impu);
+		}
+		if (!i2 && (mm_anchor_needs(&profile, atcf_anchored) || roam.needs_anchor || liw.scope == MM_LI_IRI_CC || emerg_anchor)) {
 			switch_channel_set_variable(channel, "mmtel_anchor", "1");
 			switch_channel_set_variable(channel, "mmtel_node_id", gen->st.node_id);
 			if (emerg_anchor) switch_channel_set_variable(channel, "mmtel_emerg_anchor", "1");
