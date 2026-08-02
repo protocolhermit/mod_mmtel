@@ -225,6 +225,7 @@ void mm_anchor_on_hold(switch_event_t *event)
 				switch_copy_string(impu, (const char *)k, sizeof(impu));
 			}
 			switch_mutex_unlock(g.mx);
+			switch_safe_free(hi);
 			goto retrieve;
 		}
 
@@ -238,6 +239,7 @@ void mm_anchor_on_hold(switch_event_t *event)
 				switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE,
 				    "MM_ANCHOR hold impu=%s slot%d held=%d\n", (const char *)k, i, held);
 				switch_mutex_unlock(g.mx);
+				switch_safe_free(hi);
 				return;
 			}
 		  }

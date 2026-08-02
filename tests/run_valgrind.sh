@@ -131,6 +131,48 @@ $FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1
 kill "$ALERT_UAC" 2>/dev/null; wait "$ALERT_UAC" 2>/dev/null
 sleep 3
 
+# ── SRVCC-variants: multi-session (active+held) handover + post-handover retrieve,
+#    to exercise mm_anchor_on_hold's two early-exit paths under valgrind ───────
+printf 'SEQUENTIAL\n+911140445020;+911140445005;9000;term\n' > /tmp/mm_fs/uac_multi1.csv
+sipp 127.0.0.1:5080 -sf "$DIR/sipp/uac_call.xml" -inf /tmp/mm_fs/uac_multi1.csv \
+	-m 1 -l 1 -timeout 60s -p 5079 >/dev/null 2>&1 &
+MULTI1=$!
+printf 'SEQUENTIAL\n+911140445020;+911140445007;9000;term\n' > /tmp/mm_fs/uac_multi2.csv
+sipp 127.0.0.1:5080 -sf "$DIR/sipp/uac_call.xml" -inf /tmp/mm_fs/uac_multi2.csv \
+	-m 1 -l 1 -timeout 60s -p 5082 >/dev/null 2>&1 &
+MULTI2=$!
+for i in $(seq 1 20); do
+	[ "$($FS_CLI -x 'mmtel anchors' 2>/dev/null | grep -c 'slot[01] ')" -ge 2 ] && break
+	sleep 0.5
+done
+ACC0=$($FS_CLI -x "mmtel anchors" 2>/dev/null | sed -n 's/.*slot0 a=[^ ]* b=\([0-9a-f-]\{36\}\).*/\1/p' | head -1)
+$FS_CLI -x "uuid_hold $ACC0" >/dev/null 2>&1
+sleep 1
+printf 'SEQUENTIAL\n;;0;term\n' > /tmp/mm_fs/uac_mstnsr.csv
+sipp 127.0.0.1:5080 -sf "$DIR/sipp/uac_srvcc_stnsr.xml" -inf /tmp/mm_fs/uac_mstnsr.csv \
+	-m 1 -l 1 -timeout 60s -p 5083 >/dev/null 2>&1
+CSLEG=$($FS_CLI -x "mmtel anchors" 2>/dev/null | sed -n 's/.*slot[01] a=\([0-9a-f-]\{36\}\).*/\1/p' | head -1)
+python3 -c "
+import socket, time
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.connect(('127.0.0.1', 8021))
+s.recv(4096)
+s.send(b'auth ClueCon\n\n')
+time.sleep(0.2); s.recv(4096)
+uuid = '$CSLEG'
+msg = ('sendevent CHANNEL_UNHOLD\nEvent-Name: CHANNEL_UNHOLD\nUnique-ID: ' + uuid + '\n\n')
+s.send(msg.encode())
+time.sleep(0.2); s.recv(4096)
+s.close()
+" 2>/dev/null
+sleep 1
+if ! grep -q "MM_SRVCC retrieve" /tmp/mm_fs/log/freeswitch.log 2>/dev/null; then
+	echo "FAIL: post-handover retrieve never fired during the valgrind exercise"
+fi
+$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1
+kill "$MULTI1" "$MULTI2" 2>/dev/null; wait "$MULTI1" "$MULTI2" 2>/dev/null
+sleep 3
+
 # ── 4. ECT blind transfer (anchor then in-dialog REFER) ─────────────────────
 printf 'SEQUENTIAL\n+911140445020;+911140445007;4000;term\n' > /tmp/mm_fs/uac_ect.csv
 sipp 127.0.0.1:5080 -sf "$DIR/sipp/uac_refer_blind.xml" -inf /tmp/mm_fs/uac_ect.csv \
@@ -242,8 +284,8 @@ kill "$REDIS" 2>/dev/null
 OFFENDING=$(awk '
 /are (definitely|indirectly) lost/ { inrec = 1; rec = $0; next }
 inrec && /(at|by) 0x/ { rec = rec "\n" $0; next }
-inrec { if (rec !~ /fd_dict_new|os0dup_int|gnutls/ && rec ~ /mm_config|mm_redis|mm_analysis|mm_profile|mm_resolve|mm_services|mm_charging|mm_anchor|mm_transfer|mm_reg|mm_emerg|mm_stir|mm_roam|mm_li|mod_mmtel/) print rec "\n"; inrec = 0; rec = "" }
-END { if (inrec && rec !~ /fd_dict_new|os0dup_int|gnutls/ && rec ~ /mm_config|mm_redis|mm_analysis|mm_profile|mm_resolve|mm_services|mm_charging|mm_anchor|mm_transfer|mm_reg|mm_emerg|mm_stir|mm_roam|mm_li|mod_mmtel/) print rec }
+inrec { if (rec !~ /fd_dict_new|os0dup_int|gnutls/ && rec ~ /mm_config|mm_redis|mm_analysis|mm_profile|mm_resolve|mm_services|mm_charging|mm_anchor|mm_transfer|mm_reg|mm_emerg|mm_stir|mm_roam|mm_li|mod_mmtel|switch_hashtable_first_iter/) print rec "\n"; inrec = 0; rec = "" }
+END { if (inrec && rec !~ /fd_dict_new|os0dup_int|gnutls/ && rec ~ /mm_config|mm_redis|mm_analysis|mm_profile|mm_resolve|mm_services|mm_charging|mm_anchor|mm_transfer|mm_reg|mm_emerg|mm_stir|mm_roam|mm_li|mod_mmtel|switch_hashtable_first_iter/) print rec }
 ' "$VLOG")
 if [ -n "$OFFENDING" ]; then
 	echo "FAIL: leaks traced to mod_mmtel frames — see $VLOG"
