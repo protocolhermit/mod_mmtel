@@ -484,6 +484,8 @@ scenario_emerg_config() {
 	start_redis; start_fs
 	expect_api "mmtel status" "emergency: numbers=3 urn=urn:service:sos charge=off marker=sip_h_P-Emergency mps=wps,ets,q735" \
 		"emergency + priority blocks parsed, status reports them"
+	expect_api "mmtel status" "bypass-charging-deny=off" \
+		"bypass-charging-deny defaults to off when the attribute is absent"
 	stop_fs; stop_redis
 }
 

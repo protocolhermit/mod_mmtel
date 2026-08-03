@@ -115,8 +115,8 @@
     <number>999</number>
   </emergency>
 
-  <!-- MPS / priority service (SP7) -->
-  <priority bypass-barring="true">
+  <!-- MPS / priority service (SP7 + Rel-18 CR 0150 charging priority treatment) -->
+  <priority bypass-barring="true" bypass-charging-deny="true">
     <namespace name="wps"/>
     <namespace name="ets"/>
     <namespace name="q735"/>

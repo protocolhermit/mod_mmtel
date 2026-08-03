@@ -408,10 +408,11 @@ SWITCH_STANDARD_API(mmtel_api_function)
 					uint32_t eh = 0, mh = 0;
 					mm_emerg_counts(&eh, &mh);
 					stream->write_function(stream,
-						"emergency: numbers=%d urn=%s charge=%s marker=%s mps=%s hits=e/%u mps/%u\n",
+						"emergency: numbers=%d urn=%s charge=%s marker=%s mps=%s bypass-charging-deny=%s hits=e/%u mps/%u\n",
 						e->number_count, e->urn_prefix, e->charge ? "on" : "off",
 						zstr(e->marker_var) ? "-" : e->marker_var,
-						e->mps_ns_count ? nslist : "-", eh, mh);
+						e->mps_ns_count ? nslist : "-",
+						e->mps_bypass_charging_deny ? "on" : "off", eh, mh);
 				}
 			}
 			{
