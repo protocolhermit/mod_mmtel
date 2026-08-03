@@ -257,10 +257,11 @@ Attributes on `<emergency>`, plus `<number>` children.
 | Attribute / element | Type | Default | Purpose |
 |---------------------|------|---------|---------|
 | `bypass-barring` | `true`\|`false` | `true` | Whether MPS (Multimedia Priority Service) calls bypass call-barring. |
+| `bypass-charging-deny` | `true`\|`false` | `false` | Whether an MPS call is exempted from a charging-driven hangup when the OCS is unreachable or a CCR fails (3GPP Rel-18 TS 24.173 CR 0150). Never bypasses an explicit `4012` (real credit-limit-reached) from a reachable OCS. |
 | `<namespace name=.../>` | list | — | Whitelist of accepted `Resource-Priority` namespaces (max 8), e.g. `wps`, `ets`, `q735`. |
 
 ```xml
-<priority bypass-barring="true">
+<priority bypass-barring="true" bypass-charging-deny="true">
   <namespace name="wps"/>
   <namespace name="ets"/>
 </priority>

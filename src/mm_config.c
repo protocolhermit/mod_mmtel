@@ -393,6 +393,7 @@ static void parse_emergency(switch_xml_t cfg, mm_emerg_cfg_t *e)
 	if ((pr = switch_xml_child(cfg, "priority"))) {
 		e->mps_configured = 1;
 		e->mps_bypass_barring = switch_true(switch_xml_attr_soft(pr, "bypass-barring"));
+		e->mps_bypass_charging_deny = switch_true(switch_xml_attr_soft(pr, "bypass-charging-deny"));
 		for (ns = switch_xml_child(pr, "namespace"); ns && e->mps_ns_count < MM_MPS_NS_MAX; ns = ns->next) {
 			const char *nm = switch_xml_attr_soft(ns, "name");
 			if (!zstr(nm)) switch_set_string(e->mps_ns[e->mps_ns_count++], nm);

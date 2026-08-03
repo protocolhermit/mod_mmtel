@@ -97,6 +97,7 @@ typedef struct mm_emerg_cfg {
 	int  mps_bypass_barring;                /* 1 = MPS bypasses barring (default) */
 	char mps_ns[MM_MPS_NS_MAX][16];         /* Resource-Priority namespace whitelist */
 	int  mps_ns_count;
+	int  mps_bypass_charging_deny;          /* 1 = MPS exempt from OCS-unreachable charging deny (default 0) */
 } mm_emerg_cfg_t;
 
 #define MM_ROAM_MAX 32

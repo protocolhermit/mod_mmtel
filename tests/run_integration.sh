@@ -78,6 +78,15 @@ seed_both_clusters() {
 	redis-cli -c -p $CL_DR_BASE  set "mmtel:prof:$impu" "$val" >/dev/null 2>&1
 }
 restore_conf() { local F="$DIR/fs_sandbox/conf/freeswitch.xml"; [ -f "$F.hasave" ] && mv "$F.hasave" "$F"; }
+# Live-toggle bypass-charging-deny="true" onto the sandbox's <priority> element, reusing
+# restore_conf's .hasave backup convention so the same revert call works for both.
+enable_mps_charging_bypass() {
+	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
+	cp "$F" "$F.hasave"
+	sed -i 's/<priority bypass-barring="true">/<priority bypass-barring="true" bypass-charging-deny="true">/' "$F"
+	api "reloadxml" >/dev/null
+	api "mmtel reload" >/dev/null
+}
 start_fs()   { $FS_CLI -x "fsctl shutdown now" >/dev/null 2>&1; rm -rf /tmp/mm_fs/log; "$DIR/fs_sandbox/start_fs.sh" "${1:-}"; local i;
                for i in $(seq 1 30); do $FS_CLI -x "status" 2>/dev/null | grep -q UP && break; sleep 1; done;
                sleep 4; }   # extra seconds for the Diameter peer connection
@@ -484,6 +493,8 @@ scenario_emerg_config() {
 	start_redis; start_fs
 	expect_api "mmtel status" "emergency: numbers=3 urn=urn:service:sos charge=off marker=sip_h_P-Emergency mps=wps,ets,q735" \
 		"emergency + priority blocks parsed, status reports them"
+	expect_api "mmtel status" "bypass-charging-deny=off" \
+		"bypass-charging-deny defaults to off when the attribute is absent"
 	stop_fs; stop_redis
 }
 
@@ -632,6 +643,95 @@ scenario_emerg_rp_inject() {
 	# the raw payload must never reach the egress marker / dial-string
 	if grep -qE "rp=wps.4}evilendpoint" "$LOG"; then FAIL=$((FAIL+1)); echo "FAIL: raw injection payload reached egress";
 	else PASS=$((PASS+1)); echo "PASS: raw injection payload did not reach egress"; fi
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_mps_charging_exempt_initial() {
+	gen_dnfile
+	start_redis; start_peer ocs_silent_initial; start_fs
+	# default: bypass-charging-deny is off -> MPS call denied per on-ocs-failure=terminate (today's behavior)
+	call 9131 2
+	expect_log "MM_CHARGING ccr-i failed" "CCR-I failure detected (OCS silent)"
+	expect_log "CALL_REJECTED" "MPS call rejected per policy with flag off (regression)"
+	# ponytail: this FS build logs a hangup cause multiple times (NOTICE + several DEBUG
+	# state-machine lines + the originate-error line), so the "1 total occurrence" check from
+	# the design doc is not viable verbatim -- compare a before/after delta instead, which is
+	# robust to however many lines a single hangup emits.
+	C0=$(grep -c "CALL_REJECTED" "$LOG")
+	enable_mps_charging_bypass
+	call 9131 2
+	expect_log "MM_MPS charging-exempt reason=ccr-i-failed" "CCR-I exemption fired with flag on"
+	C=$(grep -c "CALL_REJECTED" "$LOG")
+	if [ "$C" -eq "$C0" ]; then PASS=$((PASS+1)); echo "PASS: MPS call proceeded with flag on (not rejected)";
+	else FAIL=$((FAIL+1)); echo "FAIL: MPS call still rejected with flag on (CALL_REJECTED count=$C, baseline=$C0)"; fi
+	restore_conf; api "reloadxml" >/dev/null; api "mmtel reload" >/dev/null
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_mps_charging_exempt_update() {
+	gen_dnfile
+	start_redis; start_peer ocs_silent_update; start_fs
+	# ponytail: the loopback "call NNN" shortcut used by other MPS scenarios never actually
+	# holds a bridged call (the loopback a-leg offers no SDP, so the outbound leg dies with
+	# MANDATORY_IE_MISSING within milliseconds -- fine for CCR-I-only tests, useless for CCR-U
+	# which needs the call alive past the 5s grant window). A genuine Resource-Priority SIP
+	# header doesn't help either: verified this sofia-sip build exposes it as neither
+	# sip_Resource-Priority nor sip_h_Resource-Priority on receipt. So this test uses a real,
+	# sipp-held call (same shape as scenario_quota/scenario_ocs_cutoff) to the dedicated
+	# +911140445097 (see the "mps_charge_held" extension in fs_sandbox/conf/freeswitch.xml,
+	# context isc), which injects the same MPS classification the loopback "mps_charge"
+	# extension does, but on a call that actually stays up.
+	# default: bypass-charging-deny is off -> MPS call cut off at quota expiry (today's behavior)
+	run_uac "+911140445097" "+911140445001" 0 term uac_expect_bye.xml
+	expect_rc $? "MPS call receives BYE at quota expiry (flag off)"
+	expect_log "MM_QUOTA .*deny=1" "quota-tick denies MPS call with flag off (regression)"
+	expect_log "ALLOTTED_TIMEOUT" "hangup cause is allotted timeout (flag off)"
+	# ponytail: this FS build logs ALLOTTED_TIMEOUT multiple times per hangup (NOTICE + several
+	# DEBUG state-machine lines), same quirk noted in scenario_mps_charging_exempt_initial for
+	# CALL_REJECTED -- compare before/after deltas instead of exact counts, robust to however
+	# many lines a single hangup emits.
+	C0=$(grep -c "ALLOTTED_TIMEOUT" "$LOG")
+	enable_mps_charging_bypass
+	run_uac "+911140445097" "+911140445001" 8000 term uac_call.xml
+	expect_rc $? "MPS call survives and completes normally (flag on)"
+	expect_log "MM_MPS charging-exempt reason=ocs-unreachable" "CCR-U exemption fired with flag on"
+	C1=$(grep -c "ALLOTTED_TIMEOUT" "$LOG")
+	if [ "$C1" -eq "$C0" ]; then PASS=$((PASS+1)); echo "PASS: MPS call survived quota expiry with flag on";
+	else FAIL=$((FAIL+1)); echo "FAIL: MPS call cut off again with flag on (ALLOTTED_TIMEOUT count $C0 -> $C1)"; fi
+	# non-MPS control: same flag-on config, plain call still gets cut off (exemption is mmtel_mps-gated)
+	run_uac "+911140445001" "+911140445007" 0 term uac_expect_bye.xml
+	expect_rc $? "non-MPS call still receives BYE on cutoff despite flag on"
+	C2=$(grep -c "ALLOTTED_TIMEOUT" "$LOG")
+	if [ "$C2" -gt "$C1" ]; then PASS=$((PASS+1)); echo "PASS: exemption did not apply to non-MPS call";
+	else FAIL=$((FAIL+1)); echo "FAIL: unexpected ALLOTTED_TIMEOUT count for non-MPS control (no new cutoff: $C1 -> $C2)"; fi
+	restore_conf; api "reloadxml" >/dev/null; api "mmtel reload" >/dev/null
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_mps_charging_4012_not_bypassed() {
+	gen_dnfile
+	start_redis; start_peer ocs_deny; start_fs
+	enable_mps_charging_bypass
+	call 9131 2
+	expect_log "MM_CHARGING deny 4012 at ccr-i" "explicit 4012 still denies MPS call at CCR-I despite flag on"
+	if grep -q "MM_MPS charging-exempt" "$LOG"; then FAIL=$((FAIL+1)); echo "FAIL: exemption incorrectly fired for explicit 4012 (CCR-I)";
+	else PASS=$((PASS+1)); echo "PASS: no exemption for explicit 4012 (CCR-I)"; fi
+	restore_conf; api "reloadxml" >/dev/null; api "mmtel reload" >/dev/null
+	stop_fs; stop_peer; stop_redis
+
+	gen_dnfile
+	start_redis; start_peer ocs_deny_update; start_fs
+	enable_mps_charging_bypass
+	# ponytail: the loopback "call NNN" shortcut can't sustain a bridge past initial routing
+	# (see the "mps_charge_held" comment above scenario_mps_charging_exempt_update), so this
+	# reuses that same dedicated +911140445097/isc extension via run_uac for the CCR-U half.
+	run_uac "+911140445097" "+911140445001" 0 term uac_expect_bye.xml
+	expect_rc $? "MPS call receives BYE at quota expiry (explicit 4012, flag on)"
+	expect_log "MM_QUOTA .*deny=1" "explicit 4012 still denies MPS call at CCR-U despite flag on"
+	expect_log "ALLOTTED_TIMEOUT" "hangup cause is allotted timeout (explicit 4012, flag on)"
+	if grep -q "MM_MPS charging-exempt" "$LOG"; then FAIL=$((FAIL+1)); echo "FAIL: exemption incorrectly fired for explicit 4012 (CCR-U)";
+	else PASS=$((PASS+1)); echo "PASS: no exemption for explicit 4012 (CCR-U)"; fi
+	restore_conf; api "reloadxml" >/dev/null; api "mmtel reload" >/dev/null
 	stop_fs; stop_peer; stop_redis
 }
 
@@ -2005,7 +2105,7 @@ scenario_ics_i2_ect() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf ics_i2_conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc srvcc_multislot srvcc_held_single srvcc_multi_handover srvcc_reverse srvcc_alerting srvcc_video srvcc_emergency srvcc_emergency_off tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc tads ics_i2 ics_i2_ect stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config ics_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription cluster_roundtrip cluster_moved cluster_nodedown cluster_single_regression cluster_dr_failover cluster_failback cluster_failback_scan cluster_failopen"
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject mps_charging_exempt_initial mps_charging_exempt_update mps_charging_4012_not_bypassed supp_profile cw_busy cw conf_config conf ics_i2_conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc srvcc_multislot srvcc_held_single srvcc_multi_handover srvcc_reverse srvcc_alerting srvcc_video srvcc_emergency srvcc_emergency_off tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc tads ics_i2 ics_i2_ect stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config ics_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription cluster_roundtrip cluster_moved cluster_nodedown cluster_single_regression cluster_dr_failover cluster_failback cluster_failback_scan cluster_failopen"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done
