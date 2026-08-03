@@ -337,6 +337,20 @@
           <action application="mmtel_inbound" data="direction=term"/>
         </condition>
       </extension>
+      <!-- Dedicated number for the CCR-U (mid-call quota renewal) MPS exemption test: it needs a
+           genuinely held/bridged call (real SDP throughout, unlike the loopback "call NNN"
+           shortcut used by other MPS scenarios, whose a-leg never negotiates media and so can't
+           survive past initial routing) while still being MPS-classified. Real Resource-Priority
+           SIP headers aren't exposed as any channel variable by this sofia-sip build (verified:
+           neither sip_Resource-Priority nor sip_h_Resource-Priority get populated), so this
+           extension injects the classification the same way the loopback-based "mps_charge"
+           extension (context default) does, just on a real, fully-bridged call. -->
+      <extension name="mps_charge_held">
+        <condition field="destination_number" expression="^\+911140445097$">
+          <action application="set" data="sip_Resource-Priority=wps.4"/>
+          <action application="mmtel_inbound" data="direction=term"/>
+        </condition>
+      </extension>
       <extension name="term">
         <condition field="destination_number" expression="^\+?\d+$">
           <action application="mmtel_inbound" data="direction=term"/>

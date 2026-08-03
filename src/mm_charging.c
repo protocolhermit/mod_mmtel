@@ -67,12 +67,21 @@ static void mm_quota_fire(switch_scheduler_task_t *task)
 		if (out && strstr(out, "+OK OK")) {
 			char *rc = strstr(out, "AVP-Result-Code: ");
 			char *g = strstr(out, "AVP-Multiple-Services-Credit-Control_Granted-Service-Unit_CC-Time: ");
-			if (rc && atoi(rc + 17) == 4012) deny = 1;
+			if (rc && atoi(rc + 17) == 4012) deny = 1;   /* explicit OCS deny: never bypassed, even for MPS */
 			if (g) granted = atoi(g + strlen("AVP-Multiple-Services-Credit-Control_Granted-Service-Unit_CC-Time: "));
-		} else if (zstr(policy) || strcasecmp(policy, "continue")) {
-			deny = 1;                              /* OCS unreachable + terminate policy */
 		} else {
-			granted = 30;                          /* OCS unreachable + continue: keep going */
+			int mps = !zstr(switch_channel_get_variable(channel, "mmtel_mps"));
+			int exempt_cfg = switch_true(switch_channel_get_variable(channel, "mmtel_mps_bypass_charging_deny"));
+			if (mps && exempt_cfg) {
+				granted = 30;                      /* MPS priority: OCS unreachable does not cut the call */
+				g_mps_charging_exempt++;
+				switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE,
+								  "MM_MPS charging-exempt reason=ocs-unreachable\n");
+			} else if (zstr(policy) || strcasecmp(policy, "continue")) {
+				deny = 1;                          /* OCS unreachable + terminate policy */
+			} else {
+				granted = 30;                      /* OCS unreachable + continue: keep going */
+			}
 		}
 		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE,
 						  "MM_QUOTA seq=%d granted=%d deny=%d\n", seq, granted, deny);

@@ -142,7 +142,7 @@ def handle_sh(app, message):
     return answer
 
 
-GRANT = 5 if MODE in ("short_grant", "ocs_deny_update", "aoc") else 60
+GRANT = 5 if MODE in ("short_grant", "ocs_deny_update", "aoc", "ocs_silent_update") else 60
 
 
 def handle_ro(app, message):
