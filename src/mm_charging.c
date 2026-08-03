@@ -6,6 +6,13 @@
  * mm_quota_fire self-terminates (session-gone / channel-down / ccr-t-sent guards below). */
 #define MM_QUOTA_GROUP "mmtel_quota"
 
+/* Process-global hit counter (reset per process), same pattern as mm_emerg.c's g_emerg_hits. */
+static volatile uint32_t g_mps_charging_exempt = 0;
+void mm_charging_counts(uint32_t *mps_exempt)
+{
+	if (mps_exempt) *mps_exempt = g_mps_charging_exempt;
+}
+
 static long used_seconds(switch_channel_t *channel);
 static void mm_quota_arm(const char *uuid, int seconds);
 
@@ -263,14 +270,23 @@ switch_status_t mm_charging_start(switch_core_session_t *session, mm_cfg_gen_t *
 	switch_channel_set_variable(channel, "cc_requested_time", "30");
 	switch_channel_set_variable(channel, "cc_used_time", NULL);
 	switch_channel_set_variable(channel, "mmtel_on_ocs_failure", gen->st.on_ocs_failure);
+	switch_channel_set_variable(channel, "mmtel_mps_bypass_charging_deny",
+		gen->emerg.mps_bypass_charging_deny ? "true" : "false");
 	switch_core_session_execute_application(session, "diameter_request", "app=Ro command=CCR");
 
 	result = switch_channel_get_variable(channel, "diameter_result");
 	code = switch_channel_get_variable(channel, "diameter_result_code");
 	if (zstr(result) || strcmp(result, "OK")) {
+		int mps = !zstr(switch_channel_get_variable(channel, "mmtel_mps"));
 		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_WARNING,
 						  "MM_CHARGING ccr-i failed (result=%s), policy=%s\n",
 						  switch_str_nil(result), gen->st.on_ocs_failure);
+		if (mps && gen->emerg.mps_bypass_charging_deny) {
+			g_mps_charging_exempt++;
+			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+							  "MM_MPS charging-exempt reason=ccr-i-failed\n");
+			return SWITCH_STATUS_SUCCESS;
+		}
 		return strcasecmp(gen->st.on_ocs_failure, "continue")
 			   ? SWITCH_STATUS_FALSE : SWITCH_STATUS_SUCCESS;
 	}

@@ -78,6 +78,15 @@ seed_both_clusters() {
 	redis-cli -c -p $CL_DR_BASE  set "mmtel:prof:$impu" "$val" >/dev/null 2>&1
 }
 restore_conf() { local F="$DIR/fs_sandbox/conf/freeswitch.xml"; [ -f "$F.hasave" ] && mv "$F.hasave" "$F"; }
+# Live-toggle bypass-charging-deny="true" onto the sandbox's <priority> element, reusing
+# restore_conf's .hasave backup convention so the same revert call works for both.
+enable_mps_charging_bypass() {
+	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
+	cp "$F" "$F.hasave"
+	sed -i 's/<priority bypass-barring="true">/<priority bypass-barring="true" bypass-charging-deny="true">/' "$F"
+	api "reloadxml" >/dev/null
+	api "mmtel reload" >/dev/null
+}
 start_fs()   { $FS_CLI -x "fsctl shutdown now" >/dev/null 2>&1; rm -rf /tmp/mm_fs/log; "$DIR/fs_sandbox/start_fs.sh" "${1:-}"; local i;
                for i in $(seq 1 30); do $FS_CLI -x "status" 2>/dev/null | grep -q UP && break; sleep 1; done;
                sleep 4; }   # extra seconds for the Diameter peer connection
@@ -634,6 +643,28 @@ scenario_emerg_rp_inject() {
 	# the raw payload must never reach the egress marker / dial-string
 	if grep -qE "rp=wps.4}evilendpoint" "$LOG"; then FAIL=$((FAIL+1)); echo "FAIL: raw injection payload reached egress";
 	else PASS=$((PASS+1)); echo "PASS: raw injection payload did not reach egress"; fi
+	stop_fs; stop_peer; stop_redis
+}
+
+scenario_mps_charging_exempt_initial() {
+	gen_dnfile
+	start_redis; start_peer ocs_silent_initial; start_fs
+	# default: bypass-charging-deny is off -> MPS call denied per on-ocs-failure=terminate (today's behavior)
+	call 9131 2
+	expect_log "MM_CHARGING ccr-i failed" "CCR-I failure detected (OCS silent)"
+	expect_log "CALL_REJECTED" "MPS call rejected per policy with flag off (regression)"
+	# ponytail: this FS build logs a hangup cause multiple times (NOTICE + several DEBUG
+	# state-machine lines + the originate-error line), so the "1 total occurrence" check from
+	# the design doc is not viable verbatim -- compare a before/after delta instead, which is
+	# robust to however many lines a single hangup emits.
+	C0=$(grep -c "CALL_REJECTED" "$LOG")
+	enable_mps_charging_bypass
+	call 9131 2
+	expect_log "MM_MPS charging-exempt reason=ccr-i-failed" "CCR-I exemption fired with flag on"
+	C=$(grep -c "CALL_REJECTED" "$LOG")
+	if [ "$C" -eq "$C0" ]; then PASS=$((PASS+1)); echo "PASS: MPS call proceeded with flag on (not rejected)";
+	else FAIL=$((FAIL+1)); echo "FAIL: MPS call still rejected with flag on (CALL_REJECTED count=$C, baseline=$C0)"; fi
+	restore_conf; api "reloadxml" >/dev/null; api "mmtel reload" >/dev/null
 	stop_fs; stop_peer; stop_redis
 }
 
@@ -2007,7 +2038,7 @@ scenario_ics_i2_ect() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject supp_profile cw_busy cw conf_config conf ics_i2_conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc srvcc_multislot srvcc_held_single srvcc_multi_handover srvcc_reverse srvcc_alerting srvcc_video srvcc_emergency srvcc_emergency_off tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc tads ics_i2 ics_i2_ect stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config ics_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription cluster_roundtrip cluster_moved cluster_nodedown cluster_single_regression cluster_dr_failover cluster_failback cluster_failback_scan cluster_failopen"
+ALL="load redis config analyze_dnset location plans profile hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject mps_charging_exempt_initial supp_profile cw_busy cw conf_config conf ics_i2_conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc srvcc_multislot srvcc_held_single srvcc_multi_handover srvcc_reverse srvcc_alerting srvcc_video srvcc_emergency srvcc_emergency_off tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork anchor_fork cfnrc tads ics_i2 ics_i2_ect stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config ics_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription cluster_roundtrip cluster_moved cluster_nodedown cluster_single_regression cluster_dr_failover cluster_failback cluster_failback_scan cluster_failopen"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

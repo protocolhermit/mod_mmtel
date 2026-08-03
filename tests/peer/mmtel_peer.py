@@ -1,6 +1,7 @@
 """Scripted HSS/OCS test peer for mod_mmtel integration tests.
 
-Usage: mmtel_peer.py [normal|short_grant|ocs_deny|ocs_deny_update|hss_silent|hss_error]
+Usage: mmtel_peer.py [normal|short_grant|ocs_deny|ocs_deny_update|hss_silent|hss_error|
+                       ocs_silent_initial|ocs_silent_update]
 """
 import logging
 import signal
@@ -152,6 +153,10 @@ def handle_ro(app, message):
         return app.generate_answer(message, result_code=4012)
     if MODE == "ocs_deny_update" and rtype == 2:
         return app.generate_answer(message, result_code=4012)
+    if MODE == "ocs_silent_initial" and rtype == 1:
+        return None   # no answer: simulates OCS unreachable at CCR-I
+    if MODE == "ocs_silent_update" and rtype == 2:
+        return None   # no answer: simulates OCS unreachable at CCR-U
     answer = app.generate_answer(message, result_code=E_RESULT_CODE_DIAMETER_SUCCESS)
     answer.cc_request_type = rtype
     answer.cc_request_number = message.cc_request_number
