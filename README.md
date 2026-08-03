@@ -242,6 +242,13 @@ Reports emergency/MPS counters on the `emerg:` line:
   bypass — but is **still billed** (no CCR skip) unless it also triggers an emergency
   URN or number match (which is E-CSCF-gated in a real deployment). Un-charged treatment
   therefore requires an emergency URN/number signal, not just a `Resource-Priority` header.
+- **Charging-driven hangup is now MPS-exemptible.** With `bypass-charging-deny="true"` on
+  `<priority>`, an MPS-classified session no longer gets hung up when the OCS is unreachable or a
+  CCR fails (CCR-I or the mid-call CCR-U quota tick). This does **not** cover an explicit `4012`
+  (real credit-limit-reached) from a reachable OCS — that still denies/cuts off the call
+  regardless of MPS classification or the flag; the AS does not override the OCS's own billing
+  decision. Default is `false` (off): existing deployments see no behavior change unless they
+  opt in.
 
 ## Identity extras (SP6)
 
