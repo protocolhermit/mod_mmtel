@@ -43,4 +43,7 @@ tests/unit/test_na_ranges: tests/unit/test_na_ranges.c src/mm_na_match.c src/mm_
 tests/unit/test_na_plan: tests/unit/test_na_plan.c src/mm_na_match.c src/mm_na_match.h
 	$(CC) -g -O2 -Wall -o $@ tests/unit/test_na_plan.c src/mm_na_match.c
 
-.PHONY: install clean test-unit
+test-sql:
+	./tests/sql/test_schema.sh
+
+.PHONY: install clean test-unit test-sql
