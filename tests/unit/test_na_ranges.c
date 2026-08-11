@@ -2,6 +2,7 @@
  * Overlapping ranges must decompose into disjoint segments, each carrying
  * the single winning key by mm_na_better(). */
 #include <assert.h>
+#include <stdint.h>
 #include <stdio.h>
 #include "../../src/mm_na_match.h"
 
@@ -115,6 +116,33 @@ int main(void)
 		f = mm_na_ranges_build(in, 2);
 		assert(mm_na_ranges_lookup(f, 300, &out) == 0);
 		assert(mm_na_ranges_lookup(f, 650, &out) == 1 && out.id == 2);
+		mm_na_ranges_free(f);
+	}
+
+	/* --- a range ending at UINT64_MAX covers its whole span --- */
+	{
+		mm_na_range_t in[1];
+		mm_na_ranges_t *f;
+		in[0] = r(5, UINT64_MAX, 1, 0, 1);
+		f = mm_na_ranges_build(in, 1);
+		assert(mm_na_ranges_lookup(f, 5, &out) == 1 && out.id == 1);
+		assert(mm_na_ranges_lookup(f, 6, &out) == 1 && out.id == 1);
+		assert(mm_na_ranges_lookup(f, UINT64_MAX, &out) == 1 && out.id == 1);
+		assert(mm_na_ranges_lookup(f, 4, &out) == 0);
+		mm_na_ranges_free(f);
+	}
+
+	/* --- an open-ended range coexisting with a higher-priority island --- */
+	{
+		mm_na_range_t in[2];
+		mm_na_ranges_t *f;
+		in[0] = r(5, UINT64_MAX, 1,  0, 1);
+		in[1] = r(100, 200,      2, 50, 1);
+		f = mm_na_ranges_build(in, 2);
+		assert(mm_na_ranges_lookup(f, 50,  &out) == 1 && out.id == 1);
+		assert(mm_na_ranges_lookup(f, 150, &out) == 1 && out.id == 2);
+		assert(mm_na_ranges_lookup(f, 201, &out) == 1 && out.id == 1);
+		assert(mm_na_ranges_lookup(f, UINT64_MAX, &out) == 1 && out.id == 1);
 		mm_na_ranges_free(f);
 	}
 

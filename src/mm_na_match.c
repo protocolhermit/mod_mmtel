@@ -177,7 +177,11 @@ mm_na_ranges_t *mm_na_ranges_build(const mm_na_range_t *in, uint32_t n)
 	 * reach five figures, switch to a sorted sweep with an active-set heap. */
 	for (i = 0; i < uniq; i++) {
 		uint64_t lo = pts[i];
-		uint64_t hi = (i + 1 < uniq) ? pts[i + 1] - 1 : lo;
+		/* The last boundary can only still be covered by a range ending at
+		 * UINT64_MAX -- its end+1 boundary was skipped to avoid overflow.
+		 * Every other terminal boundary is some range's end+1, which nothing
+		 * covers, so the !best check below suppresses it. */
+		uint64_t hi = (i + 1 < uniq) ? pts[i + 1] - 1 : UINT64_MAX;
 		mm_na_key_t *best = NULL;
 		mm_na_key_t  cur;
 
