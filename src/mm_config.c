@@ -531,6 +531,18 @@ switch_status_t mm_config_load_and_swap(int startup, char *errbuf, size_t errlen
 		switch_snprintf(errbuf, errlen, "missing required param scscf-gateway");
 		goto fail;
 	}
+	{
+		switch_xml_t na = switch_xml_child(cfg, "number-analysis");
+		switch_xml_t db = na ? switch_xml_child(na, "db") : NULL;
+		const char *dsn = db ? switch_xml_attr(db, "dsn") : NULL;
+		if (na && zstr(dsn)) {
+			switch_snprintf(errbuf, errlen,
+			                "<number-analysis> needs a <db dsn=\"...\"/> element");
+			goto fail;
+		}
+		if (!zstr(dsn))
+			switch_copy_string(gen->na_dsn, dsn, sizeof(gen->na_dsn));
+	}
 	if (build_analysis(cfg, gen, errbuf, errlen) != SWITCH_STATUS_SUCCESS) goto fail;
 	if (parse_identity(cfg, &gen->identity, errbuf, errlen) != SWITCH_STATUS_SUCCESS) goto fail;
 	parse_emergency(cfg, &gen->emerg);

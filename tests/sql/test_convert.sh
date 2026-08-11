@@ -4,7 +4,8 @@
 set -e
 
 cd "$(dirname "$0")/../.." || exit 1
-test -f docs/samples/mmtel.conf.xml || { echo "FAIL: cannot find docs/samples/mmtel.conf.xml (run from the project root)" >&2; exit 1; }
+LEGACY=docs/samples/mmtel-number-analysis-legacy.xml
+test -f "$LEGACY" || { echo "FAIL: cannot find $LEGACY (run from the project root)" >&2; exit 1; }
 
 DB=$(mktemp -u /tmp/na_convert_test.XXXXXX.db)
 OUT=$(mktemp /tmp/na_convert_test.XXXXXX.sql)
@@ -14,7 +15,7 @@ BADXML=$(mktemp /tmp/na_convert_bad.XXXXXX)
 trap 'rm -f "$DB" "$OUT" "$DNFILE" "$XML" "$BADXML"' EXIT
 
 printf '+911140441111\n+911140442222\n\n' > "$DNFILE"
-sed "s#/etc/mmtel/dn_delhi.txt#$DNFILE#" docs/samples/mmtel.conf.xml > "$XML"
+sed "s#/etc/mmtel/dn_delhi.txt#$DNFILE#" "$LEGACY" > "$XML"
 
 python3 tools/na_convert.py "$XML" > "$OUT"
 sqlite3 "$DB" < sql/na_schema.sql
@@ -78,7 +79,7 @@ check "local plan rule order preserved" \
 # A dn file that cannot be read must abort the conversion, not silently
 # emit fewer entries.
 sed "s#/etc/mmtel/dn_delhi.txt#/nonexistent/definitely_not_here.txt#" \
-	docs/samples/mmtel.conf.xml > "$BADXML"
+	"$LEGACY" > "$BADXML"
 if python3 tools/na_convert.py "$BADXML" >/dev/null 2>&1; then
 	echo "FAIL: converter accepted an unreadable dn file= instead of aborting" >&2
 	exit 1

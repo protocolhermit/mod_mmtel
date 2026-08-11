@@ -1,4 +1,5 @@
 #include <switch.h>
+#include <ctype.h>
 #include "mm_redis.h"
 #include "mm_config.h"
 #include "mm_analysis.h"
@@ -151,6 +152,36 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 	switch_channel_set_variable(channel, "mmtel_original_callee", callee_res.digits);
 	switch_channel_set_variable(channel, "mmtel_user_location", callee_res.location);
 	switch_channel_set_variable(channel, "mmtel_dn_set", callee_res.dn_set);
+	if (callee_res.entry_id) {
+		char buf[32];
+		switch_channel_set_variable(channel, "mmtel_dn_tags", callee_res.tags);
+		switch_snprintf(buf, sizeof(buf), "%d", callee_res.entry_priority);
+		switch_channel_set_variable(channel, "mmtel_dn_priority", buf);
+		switch_snprintf(buf, sizeof(buf), "%lld", (long long)callee_res.entry_id);
+		switch_channel_set_variable(channel, "mmtel_dn_entry_id", buf);
+		switch_channel_set_variable(channel, "mmtel_dn_match_type",
+			callee_res.entry_match_type == MM_NA_EXACT  ? "exact"  :
+			callee_res.entry_match_type == MM_NA_PREFIX ? "prefix" :
+			callee_res.entry_match_type == MM_NA_RANGE  ? "range"  : "regex");
+		{
+			uint32_t i;
+			for (i = 0; i < callee_res.attr_count; i++) {
+				char name[96];
+				char sane[64];
+				size_t si = 0;
+				const char *k = callee_res.attrs[i].akey;
+				/* Sanitise to [A-Za-z0-9_]: an operator-supplied key must not
+				 * be able to produce a variable name that shadows one of ours. */
+				for (; *k && si < sizeof(sane) - 1; k++) {
+					sane[si++] = (isalnum((unsigned char)*k) || *k == '_') ? *k : '_';
+				}
+				sane[si] = '\0';
+				if (!si) continue;
+				switch_snprintf(name, sizeof(name), "mmtel_meta_%s", sane);
+				switch_channel_set_variable(channel, name, callee_res.attrs[i].avalue);
+			}
+		}
+	}
 	if (profile.aoc_active)   /* AoC provisioned: pass enabled sub-types to mm_aoc_send */
 		switch_channel_set_variable(channel, "mmtel_aoc", profile.aoc_type);
 
@@ -502,6 +533,22 @@ SWITCH_STANDARD_API(mmtel_api_function)
 				"number=%s digits=%s lrn=%s npdi=%d location=%s dn_set=%s member=%d plan=%s rule=%d normalized=%s category=%s\n",
 				number, res.digits, res.lrn, res.npdi, res.location, res.dn_set,
 				res.member, res.plan, res.rule_index, res.number, res.category);
+			if (res.entry_id) {
+				uint32_t i;
+				stream->write_function(stream,
+					"  winner: entry_id=%lld priority=%d match_type=%s tags=%s\n",
+					(long long)res.entry_id, res.entry_priority,
+					res.entry_match_type == MM_NA_EXACT  ? "exact"  :
+					res.entry_match_type == MM_NA_PREFIX ? "prefix" :
+					res.entry_match_type == MM_NA_RANGE  ? "range"  : "regex",
+					res.tags[0] ? res.tags : "(none)");
+				for (i = 0; i < res.attr_count; i++) {
+					stream->write_function(stream, "  meta: %s=%s\n",
+						res.attrs[i].akey, res.attrs[i].avalue);
+				}
+			} else {
+				stream->write_function(stream, "  winner: (no DN entry matched)\n");
+			}
 			mm_config_release(gen);
 		}
 	} else if (!strcasecmp(argv[0], "resolve") && argc >= 2) {
@@ -527,6 +574,22 @@ SWITCH_STANDARD_API(mmtel_api_function)
 			rr.hit_kind == MM_RESOLVE_LNP ? "lnp" :
 			rr.hit_kind == MM_RESOLVE_ENUM ? "enum" :
 			rr.hit_kind == MM_RESOLVE_BOTH ? "both" : "none");
+		if (res.entry_id) {
+			uint32_t i;
+			stream->write_function(stream,
+				"  winner: entry_id=%lld priority=%d match_type=%s tags=%s\n",
+				(long long)res.entry_id, res.entry_priority,
+				res.entry_match_type == MM_NA_EXACT  ? "exact"  :
+				res.entry_match_type == MM_NA_PREFIX ? "prefix" :
+				res.entry_match_type == MM_NA_RANGE  ? "range"  : "regex",
+				res.tags[0] ? res.tags : "(none)");
+			for (i = 0; i < res.attr_count; i++) {
+				stream->write_function(stream, "  meta: %s=%s\n",
+					res.attrs[i].akey, res.attrs[i].avalue);
+			}
+		} else {
+			stream->write_function(stream, "  winner: (no DN entry matched)\n");
+		}
 		mm_config_release(gen);
 		return SWITCH_STATUS_SUCCESS;
 	} else if (!strcasecmp(argv[0], "flush_cache")) {
