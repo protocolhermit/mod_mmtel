@@ -123,8 +123,11 @@ int main(void)
 			snprintf(buf, sizeof(buf), "+9111%04d", i);
 			ins(t, 1000 + i, 0, buf);
 		}
-		assert(mm_na_trie_lookup(t, "+91110042xxx", &out) == 0 ||
-		       out.match_type == MM_NA_PREFIX);   /* 'x' stops descent cleanly */
+		/* 'x' is not a valid symbol: descent stops there, but the prefix
+		 * matched before it must still be returned. */
+		assert(mm_na_trie_lookup(t, "+91110042xxx", &out) == 1);
+		assert(out.id == 1042);
+		assert(out.match_type == MM_NA_PREFIX);
 		assert(mm_na_trie_lookup(t, "+911100425555", &out) == 1);
 		assert(out.id == 1042);
 		mm_na_trie_free(t);

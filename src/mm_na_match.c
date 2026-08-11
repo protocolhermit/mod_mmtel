@@ -56,6 +56,8 @@ mm_na_trie_t *mm_na_trie_new(void)
 static uint32_t trie_alloc_node(mm_na_trie_t *t)
 {
 	if (t->count == t->cap) {
+		/* ponytail: cap doubling wraps above 2^31 nodes; unreachable at the
+		 * expected 10^3-10^4 prefix population. */
 		uint32_t ncap = t->cap * 2;
 		mm_na_trie_node_t *n = realloc(t->nodes, (size_t)ncap * sizeof(*n));
 		if (!n) return 0;
@@ -73,9 +75,14 @@ int mm_na_trie_insert(mm_na_trie_t *t, const char *prefix, const mm_na_key_t *ke
 
 	if (!t || !prefix || !*prefix || !key) return -1;
 
+	/* Validate before allocating: a rejected prefix must not leave orphaned
+	 * nodes wired into the trie. */
+	for (p = prefix; *p; p++) {
+		if (mm_na_symbol(*p) < 0) return -1;
+	}
+
 	for (p = prefix; *p; p++) {
 		int s = mm_na_symbol(*p);
-		if (s < 0) return -1;
 		if (!t->nodes[cur].child[s]) {
 			/* Must land the new index in a local first: trie_alloc_node may
 			 * realloc t->nodes, and C does not order the assignment's target
