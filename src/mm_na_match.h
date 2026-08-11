@@ -85,4 +85,15 @@ int mm_na_ranges_lookup(const mm_na_ranges_t *r, uint64_t v, mm_na_key_t *out);
 
 void mm_na_ranges_free(mm_na_ranges_t *r);
 
+/* Validate that every plan's fallback chain terminates.
+ * fallback[i] is the index of plan i's fallback plan, or -1 for none; any
+ * value outside [0, n) is treated as a broken chain and reported as failure.
+ *
+ * Returns 0 if every chain terminates, -1 on the first plan whose chain does
+ * not. When bad_plan is non-NULL it receives that plan's index.
+ *
+ * This runs at index-build time so a provisioning typo is rejected before it
+ * can hang a session thread. */
+int mm_na_plan_check_cycles(const int *fallback, int n, int *bad_plan);
+
 #endif

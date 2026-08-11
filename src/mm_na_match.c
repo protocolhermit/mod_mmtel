@@ -231,3 +231,31 @@ void mm_na_ranges_free(mm_na_ranges_t *r)
 	free(r->seg);
 	free(r);
 }
+
+int mm_na_plan_check_cycles(const int *fallback, int n, int *bad_plan)
+{
+	int i;
+
+	if (!fallback || n <= 0) return 0;
+
+	for (i = 0; i < n; i++) {
+		int cur = i, steps;
+		/* A chain that terminates does so within n hops. Anything longer is
+		 * revisiting a plan, which is a cycle by definition — no visited-set
+		 * allocation needed, and n is a handful of plans. */
+		for (steps = 0; steps <= n; steps++) {
+			int next = fallback[cur];
+			if (next == -1) break;                 /* terminates cleanly */
+			if (next < 0 || next >= n) {           /* dangling reference */
+				if (bad_plan) *bad_plan = i;
+				return -1;
+			}
+			cur = next;
+			if (steps == n) {
+				if (bad_plan) *bad_plan = i;
+				return -1;
+			}
+		}
+	}
+	return 0;
+}
