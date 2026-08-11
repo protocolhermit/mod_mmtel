@@ -16,10 +16,14 @@ install: mod_mmtel.so
 clean:
 	rm -f mod_mmtel.so
 
-test-unit: tests/unit/test_crc16
+test-unit: tests/unit/test_crc16 tests/unit/test_identity
 	./tests/unit/test_crc16
+	./tests/unit/test_identity
 
 tests/unit/test_crc16: tests/unit/test_crc16.c src/mm_crc16.c src/mm_crc16.h
 	$(CC) -g -O2 -Wall -o $@ tests/unit/test_crc16.c src/mm_crc16.c
+
+tests/unit/test_identity: tests/unit/test_identity.c src/mm_identity.c src/mm_identity.h
+	$(CC) -g -O2 -Wall -o $@ tests/unit/test_identity.c src/mm_identity.c
 
 .PHONY: install clean test-unit

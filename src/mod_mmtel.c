@@ -17,6 +17,7 @@
 #include "mm_li.h"
 #include "mm_imssf.h"
 #include "mm_ics.h"
+#include "mm_identity.h"
 
 SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load);
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown);
@@ -79,6 +80,8 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 			char *at;
 			if (!trig[ti].gated || zstr(u) || zstr(callee_raw)) continue;
 			if (!strncasecmp(u, "sip:", 4)) u += 4;
+			else if (!strncasecmp(u, "sips:", 5)) u += 5;
+			else if (!strncasecmp(u, "tel:", 4)) u += 4;
 			switch_copy_string(stn_user, u, sizeof(stn_user));
 			if ((at = strchr(stn_user, '@'))) *at = '\0';
 			if (zstr(stn_user) || !switch_stristr(stn_user, callee_raw)) continue;
@@ -99,12 +102,7 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 	{
 		char tmp[256];
 		const char *served = term ? callee_raw : caller_raw;
-		if (strchr(served, '@')) {
-			switch_snprintf(tmp, sizeof(tmp), "%s%s",
-							strncasecmp(served, "sip", 3) ? "sip:" : "", served);
-		} else {
-			switch_snprintf(tmp, sizeof(tmp), "sip:%s@%s", served, gen->st.default_domain);
-		}
+		mm_wrap_identity_uri(served, gen->st.default_domain, tmp, sizeof(tmp));
 		mm_profile_canonicalize_impu(tmp, impu, sizeof(impu));
 	}
 
@@ -120,17 +118,10 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 	memset(&liw, 0, sizeof(liw));
 	{
 		char peer_impu[256] = "";
-		/* ponytail: mirrors the served-IMPU canonicalization above (raw -> sip: URI ->
-		 * canonicalize); the served block isn't a shared helper, so this small parallel is
-		 * the smaller diff than refactoring working SP1 code. */
 		const char *peer_raw = term ? caller_raw : callee_raw;
 		if (!zstr(peer_raw)) {
 			char ptmp[256];
-			if (strchr(peer_raw, '@'))
-				switch_snprintf(ptmp, sizeof(ptmp), "%s%s",
-					strncasecmp(peer_raw, "sip", 3) ? "sip:" : "", peer_raw);
-			else
-				switch_snprintf(ptmp, sizeof(ptmp), "sip:%s@%s", peer_raw, gen->st.default_domain);
+			mm_wrap_identity_uri(peer_raw, gen->st.default_domain, ptmp, sizeof(ptmp));
 			mm_profile_canonicalize_impu(ptmp, peer_impu, sizeof(peer_impu));
 		}
 		if (mm_li_check(gen, impu, peer_impu, &liw) != MM_LI_NONE) {
