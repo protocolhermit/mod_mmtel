@@ -60,7 +60,7 @@ typedef struct {
 
 typedef struct {
 	int64_t id;
-	char    access_type_re[MM_NA_PAT]; /* empty = any */
+	char    access_type_re[MM_NA_PAT + 1]; /* +1: VARCHAR(128); empty = any */
 	char    param[MM_NA_NAME];
 	char    match_re[MM_NA_EXPR];
 	char    token_tpl[MM_NA_NAME];
@@ -69,8 +69,8 @@ typedef struct {
 
 typedef struct {
 	int64_t id;
-	char    call_source_re[MM_NA_PAT]; /* empty = any */
-	char    token_re[MM_NA_PAT];       /* empty = any */
+	char    call_source_re[MM_NA_PAT + 1]; /* empty = any */
+	char    token_re[MM_NA_PAT + 1];       /* empty = any */
 	char    location[MM_NA_NAME];
 	int     priority;
 } mm_na_row_locrule_t;
