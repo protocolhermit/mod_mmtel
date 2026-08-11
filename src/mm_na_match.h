@@ -64,4 +64,25 @@ int mm_na_trie_lookup(const mm_na_trie_t *t, const char *number, mm_na_key_t *ou
 
 void mm_na_trie_free(mm_na_trie_t *t);
 
+/* One configured range, inclusive of both bounds. */
+typedef struct {
+	uint64_t    start;
+	uint64_t    end;
+	mm_na_key_t key;
+} mm_na_range_t;
+
+/* Flattened, disjoint, sorted segments. */
+typedef struct mm_na_ranges mm_na_ranges_t;
+
+/* Decompose possibly-overlapping ranges into disjoint segments, each carrying
+ * the single winning key for that span. Ranges with start > end are dropped.
+ * The input array is not modified and need not outlive the call.
+ * Returns NULL only on allocation failure; n == 0 yields a valid empty set. */
+mm_na_ranges_t *mm_na_ranges_build(const mm_na_range_t *in, uint32_t n);
+
+/* Binary search for the segment containing v. Returns 1 and fills *out, or 0. */
+int mm_na_ranges_lookup(const mm_na_ranges_t *r, uint64_t v, mm_na_key_t *out);
+
+void mm_na_ranges_free(mm_na_ranges_t *r);
+
 #endif

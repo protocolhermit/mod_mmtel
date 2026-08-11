@@ -132,3 +132,98 @@ void mm_na_trie_free(mm_na_trie_t *t)
 	free(t->nodes);
 	free(t);
 }
+
+struct mm_na_ranges {
+	mm_na_range_t *seg;      /* disjoint, sorted by start */
+	uint32_t count;
+};
+
+static int u64_cmp(const void *a, const void *b)
+{
+	uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+	return x < y ? -1 : (x > y ? 1 : 0);
+}
+
+mm_na_ranges_t *mm_na_ranges_build(const mm_na_range_t *in, uint32_t n)
+{
+	mm_na_ranges_t *out = calloc(1, sizeof(*out));
+	uint64_t *pts = NULL;
+	uint32_t npts = 0, i, j, uniq;
+
+	if (!out) return NULL;
+	if (!in || !n) return out;                /* valid empty set */
+
+	/* Boundary sweep: every segment can only start at some range's start or
+	 * just past some range's end. */
+	pts = malloc((size_t)n * 2 * sizeof(*pts));
+	if (!pts) { free(out); return NULL; }
+	for (i = 0; i < n; i++) {
+		if (in[i].start > in[i].end) continue;         /* drop inverted */
+		pts[npts++] = in[i].start;
+		if (in[i].end != UINT64_MAX) pts[npts++] = in[i].end + 1;
+	}
+	if (!npts) { free(pts); return out; }
+
+	qsort(pts, npts, sizeof(*pts), u64_cmp);
+	for (i = 1, uniq = 1; i < npts; i++) {
+		if (pts[i] != pts[uniq - 1]) pts[uniq++] = pts[i];
+	}
+
+	out->seg = malloc((size_t)uniq * sizeof(*out->seg));
+	if (!out->seg) { free(pts); free(out); return NULL; }
+
+	/* ponytail: O(n * uniq) sweep. n is the per-dn-set range count (hundreds),
+	 * and this runs at build time, off the call path. If range counts ever
+	 * reach five figures, switch to a sorted sweep with an active-set heap. */
+	for (i = 0; i < uniq; i++) {
+		uint64_t lo = pts[i];
+		uint64_t hi = (i + 1 < uniq) ? pts[i + 1] - 1 : lo;
+		mm_na_key_t *best = NULL;
+		mm_na_key_t  cur;
+
+		/* The final boundary is an exclusive end marker unless a range
+		 * actually terminates at UINT64_MAX; either way lo..hi below is
+		 * validated by the covering test that follows. */
+		for (j = 0; j < n; j++) {
+			if (in[j].start > in[j].end) continue;
+			if (in[j].start <= lo && lo <= in[j].end) {
+				if (mm_na_better(&in[j].key, best)) {
+					cur = in[j].key;
+					best = &cur;
+				}
+			}
+		}
+		if (!best) continue;                  /* a gap between ranges */
+
+		out->seg[out->count].start = lo;
+		out->seg[out->count].end   = hi;
+		out->seg[out->count].key   = cur;
+		out->count++;
+	}
+
+	free(pts);
+	return out;
+}
+
+int mm_na_ranges_lookup(const mm_na_ranges_t *r, uint64_t v, mm_na_key_t *out)
+{
+	int lo, hi;
+
+	if (!r || !r->count || !out) return 0;
+
+	lo = 0; hi = (int)r->count - 1;
+	while (lo <= hi) {
+		int mid = lo + (hi - lo) / 2;
+		if (v < r->seg[mid].start)      hi = mid - 1;
+		else if (v > r->seg[mid].end)   lo = mid + 1;
+		else { *out = r->seg[mid].key; return 1; }
+	}
+	return 0;
+}
+
+void mm_na_ranges_free(mm_na_ranges_t *r)
+{
+	if (!r) return;
+	free(r->seg);
+	free(r);
+}
