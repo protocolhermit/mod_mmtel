@@ -1,0 +1,105 @@
+#ifndef MM_NA_DB_H
+#define MM_NA_DB_H
+#include <switch.h>
+#include "mm_na_match.h"
+
+#define MM_NA_NAME 64
+#define MM_NA_PAT  128
+#define MM_NA_EXPR 256
+#define MM_NA_VAL  256
+
+/* Flat row images, one struct per table. Loaded verbatim from SQL and handed
+ * to mm_na_index_build(); nothing here interprets them. All arrays are
+ * allocated from the caller's pool, so freeing is destroying the pool. */
+
+typedef struct {
+	int64_t id;
+	char    name[MM_NA_NAME];
+	int64_t plan_id;
+} mm_na_row_dnset_t;
+
+typedef struct {
+	int64_t id;
+	int64_t dn_set_id;
+	int     match_type;                /* MM_NA_EXACT | PREFIX | RANGE | REGEX */
+	char    pattern[MM_NA_PAT];
+	char    range_start[24];
+	char    range_end[24];
+	int     priority;
+	int     specificity;
+	int     rewrite_mode;              /* 0 none, 1 literal, 2 regex-substitute */
+	char    rewrite_tpl[MM_NA_PAT];
+	char    category[MM_NA_NAME];
+	char    tags[MM_NA_VAL];
+} mm_na_row_entry_t;
+
+typedef struct {
+	int64_t entry_id;
+	char    akey[MM_NA_NAME];
+	char    avalue[MM_NA_VAL];
+} mm_na_row_attr_t;
+
+typedef struct {
+	int64_t id;
+	char    name[MM_NA_NAME];
+	int64_t fallback_plan_id;          /* 0 = none */
+	int     has_fallback;
+} mm_na_row_plan_t;
+
+typedef struct {
+	int64_t id;
+	int64_t plan_id;
+	int     direction;                 /* 0 both, 1 calling, 2 called */
+	int     match_mode;                /* 1 full, 2 regex, 3 regex-substitute */
+	char    match_expr[MM_NA_EXPR];
+	char    replace_tpl[MM_NA_EXPR];
+	char    category[MM_NA_NAME];
+	int     priority;
+	int     seq;
+} mm_na_row_planrule_t;
+
+typedef struct {
+	int64_t id;
+	char    access_type_re[MM_NA_PAT]; /* empty = any */
+	char    param[MM_NA_NAME];
+	char    match_re[MM_NA_EXPR];
+	char    token_tpl[MM_NA_NAME];
+	int     priority;
+} mm_na_row_pani_t;
+
+typedef struct {
+	int64_t id;
+	char    call_source_re[MM_NA_PAT]; /* empty = any */
+	char    token_re[MM_NA_PAT];       /* empty = any */
+	char    location[MM_NA_NAME];
+	int     priority;
+} mm_na_row_locrule_t;
+
+typedef struct {
+	int64_t id;
+	char    location[MM_NA_NAME];
+	int64_t dn_set_id;
+} mm_na_row_locmap_t;
+
+typedef struct {
+	int64_t               revision;
+	int64_t               default_dn_set_id;   /* 0 = none */
+	int64_t               global_plan_id;
+
+	mm_na_row_dnset_t    *dnsets;     uint32_t dnset_count;
+	mm_na_row_entry_t    *entries;    uint32_t entry_count;
+	mm_na_row_attr_t     *attrs;      uint32_t attr_count;
+	mm_na_row_plan_t     *plans;      uint32_t plan_count;
+	mm_na_row_planrule_t *planrules;  uint32_t planrule_count;
+	mm_na_row_pani_t     *panis;      uint32_t pani_count;
+	mm_na_row_locrule_t  *locrules;   uint32_t locrule_count;
+	mm_na_row_locmap_t   *locmaps;    uint32_t locmap_count;
+} mm_na_rows_t;
+
+/* Load every enabled row from dsn into a freshly allocated mm_na_rows_t.
+ * On failure returns SWITCH_STATUS_FALSE with a human-readable errbuf and
+ * leaves *out untouched, so the caller keeps its previous index (fail-closed). */
+switch_status_t mm_na_db_load(const char *dsn, switch_memory_pool_t *pool,
+                              mm_na_rows_t **out, char *errbuf, size_t errlen);
+
+#endif
