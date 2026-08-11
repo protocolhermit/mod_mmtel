@@ -40,4 +40,28 @@ int mm_na_range_match_len(const char *start, const char *end);
  * "91..." are genuinely different numbering contexts. */
 int mm_na_symbol(char c);
 
+/* Prefix trie over the 11-symbol alphabet.
+ *
+ * Deliberately uncompressed: at the expected population (10^3-10^4 prefixes)
+ * an uncompressed trie costs roughly 7 MB, so path compression buys nothing
+ * for a materially harder implementation. The three functions below are the
+ * whole interface, so compression can be added later without touching callers.
+ */
+typedef struct mm_na_trie mm_na_trie_t;
+
+mm_na_trie_t *mm_na_trie_new(void);
+
+/* Insert prefix with its key. If an entry already terminates at this prefix,
+ * the better key by mm_na_better() is kept, so insert order does not matter.
+ * Returns 0 on success, -1 on empty prefix, invalid symbol, or allocation failure. */
+int mm_na_trie_insert(mm_na_trie_t *t, const char *prefix, const mm_na_key_t *key);
+
+/* Descend number, collecting the best key across every prefix that matches.
+ * Cannot stop at the first (longest) hit: a shorter prefix may carry a higher
+ * priority, which is exactly why this is a trie and not a length-indexed hash.
+ * Returns 1 and fills *out when something matched, 0 otherwise. */
+int mm_na_trie_lookup(const mm_na_trie_t *t, const char *number, mm_na_key_t *out);
+
+void mm_na_trie_free(mm_na_trie_t *t);
+
 #endif
