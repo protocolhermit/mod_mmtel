@@ -138,7 +138,7 @@ typedef struct mm_cfg_gen {
 	switch_memory_pool_t *pool;
 	int refs;
 	mm_settings_t st;
-	struct mm_analysis *analysis;   /* number-analysis engine; NULL only if config lacks <number-analysis> */
+	struct mm_analysis *analysis;   /* number-analysis engine; NULL when na_dsn is empty or the index failed to load */
 	mm_identity_t identity;         /* SP6: wildcard IMPU + ENUM/LNP resolve tables */
 	mm_emerg_cfg_t emerg;           /* SP7: emergency-session + MPS handling */
 	mm_stir_cfg_t stir;             /* SP8: STIR/SHAKEN */

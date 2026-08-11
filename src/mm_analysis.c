@@ -99,6 +99,11 @@ static void expand_captures(const char *tpl, const char *subject,
 	size_t oi = 0;
 	const char *t = tpl;
 
+	/* outlen is size_t, so outlen - 1 below would wrap to SIZE_MAX and write
+	 * into a zero-length buffer. Unreachable from today's callers (all pass a
+	 * sizeof), but this is a shared helper. */
+	if (!outlen) return;
+
 	while (*t && oi < outlen - 1) {
 		if (*t == '$' && t[1] >= '1' && t[1] <= '9') {
 			int g = t[1] - '0';
@@ -132,6 +137,7 @@ static void resolve_location(mm_na_index_t *ix, const char *cs, const char *pani
 	out[0] = '\0';
 
 	panis = mm_na_index_panis(ix, &n);
+	if (zstr(pani)) n = 0;                       /* no header: skip the table entirely */
 	for (i = 0; i < n; i++) {                    /* pre-sorted by priority */
 		char atype[MM_TOK], val[128];
 		int rc;
