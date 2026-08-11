@@ -45,5 +45,6 @@ tests/unit/test_na_plan: tests/unit/test_na_plan.c src/mm_na_match.c src/mm_na_m
 
 test-sql:
 	./tests/sql/test_schema.sh
+	./tests/sql/test_convert.sh
 
 .PHONY: install clean test-unit test-sql
