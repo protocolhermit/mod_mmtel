@@ -147,6 +147,7 @@ typedef struct mm_cfg_gen {
 	mm_imssf_cfg_t imssf;           /* SP11: IM-SSF DP event hook */
 	mm_ics_cfg_t ics;                /* ICS: I2 ingress trust config */
 	char source[16];                /* "xml" | "redis" */
+	char na_dsn[256];               /* DB connection string for number-analysis; Task 10 populates */
 } mm_cfg_gen_t;
 
 switch_status_t mm_config_init(switch_memory_pool_t *pool);
