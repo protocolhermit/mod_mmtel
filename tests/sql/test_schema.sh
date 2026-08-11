@@ -4,6 +4,9 @@
 # available without a server, and it is the engine the equivalence test uses.
 set -e
 
+cd "$(dirname "$0")/../.." || exit 1
+test -f sql/na_schema.sql || { echo "FAIL: cannot find sql/na_schema.sql (run from the project root)" >&2; exit 1; }
+
 DB=$(mktemp -u /tmp/na_schema_test.XXXXXX.db)
 trap 'rm -f "$DB"' EXIT
 
@@ -38,5 +41,17 @@ check "range entries carry both bounds" \
 	"SELECT COUNT(*) FROM na_dn_entry WHERE match_type=3 AND (range_start IS NULL OR range_end IS NULL);" "0"
 check "substitute rules carry a template" \
 	"SELECT COUNT(*) FROM na_plan_rule WHERE match_mode=3 AND replace_tpl IS NULL;" "0"
+check "dn entry attributes load by key" \
+	"SELECT avalue FROM na_dn_entry_attr WHERE entry_id=2 AND akey='operator';" \
+	"airtel"
+check "an entry can carry several attributes" \
+	"SELECT COUNT(*) FROM na_dn_entry_attr WHERE entry_id=2;" "2"
+check "attributes reference a real entry" \
+	"SELECT COUNT(*) FROM na_dn_entry_attr a LEFT JOIN na_dn_entry e ON a.entry_id=e.id WHERE e.id IS NULL;" \
+	"0"
+check "change log carries scope and revision" \
+	"SELECT scope FROM na_change_log WHERE revision=1;" "all"
+check "change log scope_key is nullable" \
+	"SELECT COUNT(*) FROM na_change_log WHERE scope_key IS NULL;" "1"
 
 echo "test_schema: all assertions passed"

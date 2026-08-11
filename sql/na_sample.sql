@@ -40,3 +40,14 @@ INSERT INTO na_location_map (id, location, dn_set_id) VALUES
 
 INSERT INTO na_config (id, revision, default_dn_set_id, global_plan_id, updated_at)
   VALUES (1, 1, 3, 2, '2026-08-11 00:00:00');
+
+-- Metadata on the exact-match Delhi number, so the attr table's shape is
+-- exercised by the schema test and by the Task 11 equivalence run.
+INSERT INTO na_dn_entry_attr (entry_id, akey, avalue) VALUES
+  (2, 'operator', 'airtel'),
+  (2, 'billing_zone', 'metro');
+
+-- One change-log row so the table's shape is exercised. Part 1 does not read
+-- this table; Part 2's live-update path does.
+INSERT INTO na_change_log (revision, scope, scope_key, changed_at) VALUES
+  (1, 'all', NULL, '2026-08-11 00:00:00');
