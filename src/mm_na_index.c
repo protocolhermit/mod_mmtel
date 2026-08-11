@@ -129,6 +129,12 @@ static switch_status_t build_plans(mm_na_index_t *ix, mm_na_rows_t *rows,
 			dst = &ix->plans[i].rules[k++];
 			dst->direction   = src->direction;
 			dst->match_mode  = src->match_mode;
+			if (!src->match_expr[0]) {
+				switch_snprintf(errbuf, errlen,
+				                "plan '%s': rule %lld has an empty match_expr",
+				                ix->plans[i].name, (long long)src->id);
+				return SWITCH_STATUS_FALSE;
+			}
 			dst->match_expr  = switch_core_strdup(ix->pool, src->match_expr);
 			dst->replace_tpl = src->replace_tpl[0]
 			                 ? switch_core_strdup(ix->pool, src->replace_tpl) : NULL;
@@ -165,6 +171,12 @@ static switch_status_t build_plans(mm_na_index_t *ix, mm_na_rows_t *rows,
 
 /* --- dn-sets --- */
 
+/* Strips a leading '+' before converting, so "+441000" and "441000" both fall
+ * inside a range configured as 441000-441999. The trie deliberately does NOT
+ * do this ('+' is a significant symbol there), so ranges and prefixes disagree
+ * about whether '+' matters. That asymmetry is inherited verbatim from the
+ * legacy implementation (mm_analysis.c num_val vs dnset_member) and is kept for
+ * behavioural parity. Revisit in Part 2, not here. */
 static uint64_t na_num_val(const char *num)
 {
 	return strtoull(num && num[0] == '+' ? num + 1 : (num ? num : ""), NULL, 10);
@@ -221,7 +233,15 @@ static switch_status_t build_dnsets(mm_na_index_t *ix, mm_na_rows_t *rows,
 		set->entry_count = nent;
 		set->total = nent;
 
-		if (nrange)  rbuf = malloc(sizeof(mm_na_range_t) * nrange);
+		if (nrange) {
+			rbuf = malloc(sizeof(mm_na_range_t) * nrange);
+			if (!rbuf) {
+				switch_snprintf(errbuf, errlen,
+				                "dn-set '%s': out of memory allocating range buffer",
+				                set->name);
+				return SWITCH_STATUS_FALSE;
+			}
+		}
 		if (nregex)  set->regex_entries =
 		                 switch_core_alloc(ix->pool, sizeof(mm_na_entry_t *) * nregex);
 
@@ -244,6 +264,17 @@ static switch_status_t build_dnsets(mm_na_index_t *ix, mm_na_rows_t *rows,
 			dst->key.priority   = src->priority;
 			dst->key.match_type = src->match_type;
 
+			/* e was post-incremented above; dst is slot e-1, previous is e-2. */
+			if (e > 1 && set->entries[e - 2].key.id >= dst->key.id) {
+				switch_snprintf(errbuf, errlen,
+				                "dn-set '%s': entries are not in ascending id order "
+				                "(id %lld follows %lld) -- the loader's ORDER BY id is required "
+				                "by na_entry_by_id's binary search",
+				                set->name, (long long)dst->key.id,
+				                (long long)set->entries[e - 2].key.id);
+				goto fail;
+			}
+
 			switch (src->match_type) {
 			case MM_NA_EXACT:
 				if (!src->pattern[0]) {
@@ -253,8 +284,16 @@ static switch_status_t build_dnsets(mm_na_index_t *ix, mm_na_rows_t *rows,
 					goto fail;
 				}
 				dst->key.match_len = (int)strlen(src->pattern);
-				switch_core_hash_insert(set->exact,
-				                        switch_core_strdup(ix->pool, src->pattern), dst);
+				{
+					mm_na_entry_t *prev = switch_core_hash_find(set->exact, src->pattern);
+					/* Duplicate exact patterns are legal (no UNIQUE constraint), so
+					 * resolve them the same way the trie and range table do rather
+					 * than letting insertion order decide. */
+					if (!prev || mm_na_better(&dst->key, &prev->key)) {
+						switch_core_hash_insert(set->exact,
+						                        switch_core_strdup(ix->pool, src->pattern), dst);
+					}
+				}
 				break;
 
 			case MM_NA_PREFIX:
@@ -314,6 +353,29 @@ static switch_status_t build_dnsets(mm_na_index_t *ix, mm_na_rows_t *rows,
 				switch_snprintf(errbuf, errlen, "dn-set '%s': entry %lld has unknown "
 				                "match_type %d", set->name, (long long)src->id,
 				                src->match_type);
+				goto fail;
+			}
+
+			/* Validate rewrite fields. build_plans already rejects the equivalent
+			 * shapes for plan rules; mirror that here so a provisioning error is
+			 * caught at index build time rather than silently dropped at runtime. */
+			if (dst->rewrite_mode < 0 || dst->rewrite_mode > 2) {
+				switch_snprintf(errbuf, errlen,
+				                "dn-set '%s': entry %lld has invalid rewrite_mode %d",
+				                set->name, (long long)src->id, dst->rewrite_mode);
+				goto fail;
+			}
+			if ((dst->rewrite_mode == 1 || dst->rewrite_mode == 2) && !dst->rewrite_tpl) {
+				switch_snprintf(errbuf, errlen,
+				                "dn-set '%s': entry %lld rewrite_mode %d requires a rewrite_tpl",
+				                set->name, (long long)src->id, dst->rewrite_mode);
+				goto fail;
+			}
+			if (dst->rewrite_mode == 2 && dst->key.match_type != MM_NA_REGEX) {
+				switch_snprintf(errbuf, errlen,
+				                "dn-set '%s': entry %lld rewrite_mode 2 (regex-substitute) "
+				                "requires match_type regex",
+				                set->name, (long long)src->id);
 				goto fail;
 			}
 
@@ -530,7 +592,10 @@ mm_na_entry_t *mm_na_dnset_lookup(const mm_na_dnset_idx_t *set, const char *numb
 		mm_na_entry_t *e = set->regex_entries[i];
 		int ovec[30];
 		if (!mm_na_better(&e->key, bkey)) continue;   /* cannot win: skip the exec */
-		if (mm_na_re_exec(&e->re, number, ovec, 30) > 0) { best = e; bkey = &e->key; }
+		/* pcre_exec returns 0 when the ovector is too small for all captures —
+		 * the pattern still matched. mm_na_re_exec returns -1 for its own NULL
+		 * guard, so any negative value means no-match or bad input. */
+		if (mm_na_re_exec(&e->re, number, ovec, 30) >= 0) { best = e; bkey = &e->key; }
 	}
 
 	#undef FIND_BY_ID
