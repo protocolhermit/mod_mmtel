@@ -8,9 +8,6 @@
 typedef struct {
 	mm_na_rows_t *rows;
 	uint32_t      idx;
-	int           failed;
-	char         *errbuf;
-	size_t        errlen;
 } load_ctx_t;
 
 static void copy_field(char *dst, size_t dstlen, const char *src)
@@ -211,7 +208,9 @@ static switch_status_t load_table(switch_cache_db_handle_t *dbh,
 		switch_snprintf(errbuf, errlen, "out of memory allocating %u rows", *count);
 		return SWITCH_STATUS_FALSE;
 	}
-	memset(*arr, 0, elem_size * *count);
+	/* switch_core_alloc already zero-fills; this is belt-and-braces for the
+	 * non-empty case. Guarded because memset(NULL, 0, 0) is UB. */
+	if (*count) memset(*arr, 0, elem_size * *count);
 
 	ctx->idx = 0;
 	if (*count &&

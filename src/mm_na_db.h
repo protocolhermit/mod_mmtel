@@ -28,7 +28,7 @@ typedef struct {
 	int     priority;
 	int     specificity;
 	int     rewrite_mode;              /* 0 none, 1 literal, 2 regex-substitute */
-	char    rewrite_tpl[MM_NA_PAT];
+	char    rewrite_tpl[MM_NA_PAT + 1];   /* +1: schema column is VARCHAR(128) */
 	char    category[MM_NA_NAME];
 	char    tags[MM_NA_VAL];
 } mm_na_row_entry_t;
