@@ -8,9 +8,15 @@ test -f docs/samples/mmtel.conf.xml || { echo "FAIL: cannot find docs/samples/mm
 
 DB=$(mktemp -u /tmp/na_convert_test.XXXXXX.db)
 OUT=$(mktemp /tmp/na_convert_test.XXXXXX.sql)
-trap 'rm -f "$DB" "$OUT"' EXIT
+DNFILE=$(mktemp /tmp/na_convert_dn.XXXXXX)
+XML=$(mktemp /tmp/na_convert_xml.XXXXXX)
+BADXML=$(mktemp /tmp/na_convert_bad.XXXXXX)
+trap 'rm -f "$DB" "$OUT" "$DNFILE" "$XML" "$BADXML"' EXIT
 
-python3 tools/na_convert.py docs/samples/mmtel.conf.xml > "$OUT"
+printf '+911140441111\n+911140442222\n\n' > "$DNFILE"
+sed "s#/etc/mmtel/dn_delhi.txt#$DNFILE#" docs/samples/mmtel.conf.xml > "$XML"
+
+python3 tools/na_convert.py "$XML" > "$OUT"
 sqlite3 "$DB" < sql/na_schema.sql
 sqlite3 "$DB" < "$OUT"
 
@@ -26,9 +32,16 @@ check "two plans"          "SELECT COUNT(*) FROM na_plan;" "2"
 check "nine plan rules"    "SELECT COUNT(*) FROM na_plan_rule;" "9"
 check "three dn-sets"      "SELECT COUNT(*) FROM na_dn_set;" "3"
 
-# The XML's dn file= attribute points at /etc/mmtel/dn_delhi.txt, which will
-# not exist here; the sample has 5 non-file entries.
-check "five dn entries"    "SELECT COUNT(*) FROM na_dn_entry;" "5"
+# The XML's dn file= attribute now points at a temp file with 2 entries;
+# the sample has 5 non-file entries, so total is 7.
+check "seven dn entries"    "SELECT COUNT(*) FROM na_dn_entry;" "7"
+
+# Verify the file-sourced numbers became exact entries.
+check "dn file= lines became exact entries" \
+	"SELECT COUNT(*) FROM na_dn_entry WHERE match_type=1 AND pattern IN ('+911140441111','+911140442222');" \
+	"2"
+check "blank lines in a dn file are skipped" \
+	"SELECT COUNT(*) FROM na_dn_entry WHERE pattern = '';" "0"
 
 check "local falls back to global-dn" \
 	"SELECT p2.name FROM na_plan p1 JOIN na_plan p2 ON p1.fallback_plan_id=p2.id WHERE p1.name='local';" \
@@ -61,5 +74,14 @@ check "default dn-set is 'default'" \
 check "local plan rule order preserved" \
 	"SELECT group_concat(category) FROM (SELECT category FROM na_plan_rule r JOIN na_plan p ON r.plan_id=p.id WHERE p.name='local' ORDER BY seq);" \
 	"local,local,intra-local,local"
+
+# A dn file that cannot be read must abort the conversion, not silently
+# emit fewer entries.
+sed "s#/etc/mmtel/dn_delhi.txt#/nonexistent/definitely_not_here.txt#" \
+	docs/samples/mmtel.conf.xml > "$BADXML"
+if python3 tools/na_convert.py "$BADXML" >/dev/null 2>&1; then
+	echo "FAIL: converter accepted an unreadable dn file= instead of aborting" >&2
+	exit 1
+fi
 
 echo "test_convert: all assertions passed"
