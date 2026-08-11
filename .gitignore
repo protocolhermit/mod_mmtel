@@ -1,6 +1,13 @@
 mod_mmtel.so
 .superpowers/
 .worktrees/
+# compiled unit-test binaries (built by `make test-unit`)
+tests/unit/test_crc16
+tests/unit/test_identity
+tests/unit/test_na_order
+tests/unit/test_na_trie
+tests/unit/test_na_ranges
+tests/unit/test_na_plan
 # sipp/FUSE transient artifacts
 *.fuse_hidden*
 *_errors.log

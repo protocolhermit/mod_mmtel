@@ -27,7 +27,8 @@ typedef struct {
 } mm_na_key_t;
 
 /* Ordering: priority DESC, match_len DESC, id ASC.
- * Returns 1 if a should beat b. b may be NULL, in which case a always wins. */
+ * a must not be NULL. b may be NULL, in which case a always wins.
+ * Returns 1 if a should beat b. */
 int mm_na_better(const mm_na_key_t *a, const mm_na_key_t *b);
 
 /* match_len for a range: the number of common leading digits of start and end. */
