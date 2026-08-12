@@ -1,0 +1,317 @@
+#include "mm_na_db.h"
+
+/* Two passes per table: COUNT(*) to size the array, then SELECT to fill it.
+ * ponytail: a counted pass costs one extra round trip per table at load time
+ * and buys exact allocation with no growth logic. Revisit only if load
+ * latency ever matters, which it does not -- this runs at startup and reload. */
+
+typedef struct {
+	mm_na_rows_t *rows;
+	uint32_t      idx;
+} load_ctx_t;
+
+static void copy_field(char *dst, size_t dstlen, const char *src)
+{
+	if (!src) { dst[0] = '\0'; return; }
+	switch_copy_string(dst, src, dstlen);
+}
+
+static int64_t to_i64(const char *s) { return s ? strtoll(s, NULL, 10) : 0; }
+static int     to_int(const char *s) { return s ? atoi(s) : 0; }
+
+static int count_cb(void *pArg, int argc, char **argv, char **cols)
+{
+	uint32_t *n = (uint32_t *)pArg;
+	(void)argc; (void)cols;
+	*n = argv[0] ? (uint32_t)strtoul(argv[0], NULL, 10) : 0;
+	return 0;
+}
+
+static switch_status_t count_rows(switch_cache_db_handle_t *dbh, const char *sql,
+                                  uint32_t *out, char *errbuf, size_t errlen)
+{
+	char *err = NULL;
+	*out = 0;
+	if (switch_cache_db_execute_sql_callback(dbh, sql, count_cb, out, &err)
+	    != SWITCH_STATUS_SUCCESS) {
+		switch_snprintf(errbuf, errlen, "count failed: %s", err ? err : "?");
+		switch_safe_free(err);
+		return SWITCH_STATUS_FALSE;
+	}
+	switch_safe_free(err);
+	return SWITCH_STATUS_SUCCESS;
+}
+
+/* argv mapping: 0=id, 1=name, 2=plan_id */
+static int cb_dnset(void *pArg, int argc, char **argv, char **cols)
+{
+	load_ctx_t *c = pArg;
+	mm_na_row_dnset_t *r;
+	(void)argc; (void)cols;
+	if (c->idx >= c->rows->dnset_count) return 0;
+	r = &c->rows->dnsets[c->idx++];
+	r->id = to_i64(argv[0]);
+	copy_field(r->name, sizeof(r->name), argv[1]);
+	r->plan_id = to_i64(argv[2]);
+	return 0;
+}
+
+/* argv mapping: 0=id, 1=dn_set_id, 2=match_type, 3=pattern, 4=range_start,
+ *               5=range_end, 6=priority, 7=specificity, 8=rewrite_mode,
+ *               9=rewrite_tpl, 10=category, 11=tags */
+static int cb_entry(void *pArg, int argc, char **argv, char **cols)
+{
+	load_ctx_t *c = pArg;
+	mm_na_row_entry_t *r;
+	(void)argc; (void)cols;
+	if (c->idx >= c->rows->entry_count) return 0;
+	r = &c->rows->entries[c->idx++];
+	r->id           = to_i64(argv[0]);
+	r->dn_set_id    = to_i64(argv[1]);
+	r->match_type   = to_int(argv[2]);
+	copy_field(r->pattern,     sizeof(r->pattern),     argv[3]);
+	copy_field(r->range_start, sizeof(r->range_start), argv[4]);
+	copy_field(r->range_end,   sizeof(r->range_end),   argv[5]);
+	r->priority     = to_int(argv[6]);
+	r->specificity  = to_int(argv[7]);
+	r->rewrite_mode = to_int(argv[8]);
+	copy_field(r->rewrite_tpl, sizeof(r->rewrite_tpl), argv[9]);
+	copy_field(r->category,    sizeof(r->category),    argv[10]);
+	copy_field(r->tags,        sizeof(r->tags),        argv[11]);
+	return 0;
+}
+
+/* argv mapping: 0=entry_id, 1=akey, 2=avalue */
+static int cb_attr(void *pArg, int argc, char **argv, char **cols)
+{
+	load_ctx_t *c = pArg;
+	mm_na_row_attr_t *r;
+	(void)argc; (void)cols;
+	if (c->idx >= c->rows->attr_count) return 0;
+	r = &c->rows->attrs[c->idx++];
+	r->entry_id = to_i64(argv[0]);
+	copy_field(r->akey,   sizeof(r->akey),   argv[1]);
+	copy_field(r->avalue, sizeof(r->avalue), argv[2]);
+	return 0;
+}
+
+/* argv mapping: 0=id, 1=name, 2=fallback_plan_id (nullable) */
+static int cb_plan(void *pArg, int argc, char **argv, char **cols)
+{
+	load_ctx_t *c = pArg;
+	mm_na_row_plan_t *r;
+	(void)argc; (void)cols;
+	if (c->idx >= c->rows->plan_count) return 0;
+	r = &c->rows->plans[c->idx++];
+	r->id = to_i64(argv[0]);
+	copy_field(r->name, sizeof(r->name), argv[1]);
+	r->has_fallback = argv[2] ? 1 : 0;
+	r->fallback_plan_id = to_i64(argv[2]);
+	return 0;
+}
+
+/* argv mapping: 0=id, 1=plan_id, 2=direction, 3=match_mode, 4=match_expr,
+ *               5=replace_tpl, 6=category, 7=priority, 8=seq */
+static int cb_planrule(void *pArg, int argc, char **argv, char **cols)
+{
+	load_ctx_t *c = pArg;
+	mm_na_row_planrule_t *r;
+	(void)argc; (void)cols;
+	if (c->idx >= c->rows->planrule_count) return 0;
+	r = &c->rows->planrules[c->idx++];
+	r->id         = to_i64(argv[0]);
+	r->plan_id    = to_i64(argv[1]);
+	r->direction  = to_int(argv[2]);
+	r->match_mode = to_int(argv[3]);
+	copy_field(r->match_expr,  sizeof(r->match_expr),  argv[4]);
+	copy_field(r->replace_tpl, sizeof(r->replace_tpl), argv[5]);
+	copy_field(r->category,    sizeof(r->category),    argv[6]);
+	r->priority = to_int(argv[7]);
+	r->seq      = to_int(argv[8]);
+	return 0;
+}
+
+/* argv mapping: 0=id, 1=access_type_re, 2=param, 3=match_re,
+ *               4=token_tpl, 5=priority */
+static int cb_pani(void *pArg, int argc, char **argv, char **cols)
+{
+	load_ctx_t *c = pArg;
+	mm_na_row_pani_t *r;
+	(void)argc; (void)cols;
+	if (c->idx >= c->rows->pani_count) return 0;
+	r = &c->rows->panis[c->idx++];
+	r->id = to_i64(argv[0]);
+	copy_field(r->access_type_re, sizeof(r->access_type_re), argv[1]);
+	copy_field(r->param,          sizeof(r->param),          argv[2]);
+	copy_field(r->match_re,       sizeof(r->match_re),       argv[3]);
+	copy_field(r->token_tpl,      sizeof(r->token_tpl),      argv[4]);
+	r->priority = to_int(argv[5]);
+	return 0;
+}
+
+/* argv mapping: 0=id, 1=call_source_re, 2=token_re, 3=location, 4=priority */
+static int cb_locrule(void *pArg, int argc, char **argv, char **cols)
+{
+	load_ctx_t *c = pArg;
+	mm_na_row_locrule_t *r;
+	(void)argc; (void)cols;
+	if (c->idx >= c->rows->locrule_count) return 0;
+	r = &c->rows->locrules[c->idx++];
+	r->id = to_i64(argv[0]);
+	copy_field(r->call_source_re, sizeof(r->call_source_re), argv[1]);
+	copy_field(r->token_re,       sizeof(r->token_re),       argv[2]);
+	copy_field(r->location,       sizeof(r->location),       argv[3]);
+	r->priority = to_int(argv[4]);
+	return 0;
+}
+
+/* argv mapping: 0=id, 1=location, 2=dn_set_id */
+static int cb_locmap(void *pArg, int argc, char **argv, char **cols)
+{
+	load_ctx_t *c = pArg;
+	mm_na_row_locmap_t *r;
+	(void)argc; (void)cols;
+	if (c->idx >= c->rows->locmap_count) return 0;
+	r = &c->rows->locmaps[c->idx++];
+	r->id = to_i64(argv[0]);
+	copy_field(r->location, sizeof(r->location), argv[1]);
+	r->dn_set_id = to_i64(argv[2]);
+	return 0;
+}
+
+/* argv mapping: 0=revision, 1=default_dn_set_id, 2=global_plan_id */
+static int cb_config(void *pArg, int argc, char **argv, char **cols)
+{
+	mm_na_rows_t *rows = pArg;
+	(void)argc; (void)cols;
+	rows->revision          = to_i64(argv[0]);
+	rows->default_dn_set_id = to_i64(argv[1]);
+	rows->global_plan_id    = to_i64(argv[2]);
+	return 0;
+}
+
+/* Size, allocate and fill one table. arr/count are the mm_na_rows_t members. */
+static switch_status_t load_table(switch_cache_db_handle_t *dbh,
+                                  switch_memory_pool_t *pool, load_ctx_t *ctx,
+                                  const char *count_sql, const char *select_sql,
+                                  size_t elem_size, void **arr, uint32_t *count,
+                                  switch_core_db_callback_func_t cb,
+                                  char *errbuf, size_t errlen)
+{
+	char *err = NULL;
+
+	if (count_rows(dbh, count_sql, count, errbuf, errlen) != SWITCH_STATUS_SUCCESS)
+		return SWITCH_STATUS_FALSE;
+
+	*arr = *count ? switch_core_alloc(pool, elem_size * *count) : NULL;
+	if (*count && !*arr) {
+		switch_snprintf(errbuf, errlen, "out of memory allocating %u rows", *count);
+		return SWITCH_STATUS_FALSE;
+	}
+	/* switch_core_alloc already zero-fills; this is belt-and-braces for the
+	 * non-empty case. Guarded because memset(NULL, 0, 0) is UB. */
+	if (*count) memset(*arr, 0, elem_size * *count);
+
+	ctx->idx = 0;
+	if (*count &&
+	    switch_cache_db_execute_sql_callback(dbh, select_sql, cb, ctx, &err)
+	    != SWITCH_STATUS_SUCCESS) {
+		switch_snprintf(errbuf, errlen, "select failed: %s", err ? err : "?");
+		switch_safe_free(err);
+		return SWITCH_STATUS_FALSE;
+	}
+	switch_safe_free(err);
+	return SWITCH_STATUS_SUCCESS;
+}
+
+switch_status_t mm_na_db_load(const char *dsn, switch_memory_pool_t *pool,
+                              mm_na_rows_t **out, char *errbuf, size_t errlen)
+{
+	switch_cache_db_handle_t *dbh = NULL;
+	mm_na_rows_t *rows;
+	load_ctx_t ctx;
+	char *err = NULL;
+	switch_status_t st = SWITCH_STATUS_FALSE;
+
+	if (zstr(dsn)) {
+		switch_snprintf(errbuf, errlen, "no dsn configured");
+		return SWITCH_STATUS_FALSE;
+	}
+	if (switch_cache_db_get_db_handle_dsn(&dbh, dsn) != SWITCH_STATUS_SUCCESS) {
+		switch_snprintf(errbuf, errlen, "cannot open dsn '%s'", dsn);
+		return SWITCH_STATUS_FALSE;
+	}
+
+	rows = switch_core_alloc(pool, sizeof(*rows));
+	memset(rows, 0, sizeof(*rows));
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.rows = rows;
+
+	if (switch_cache_db_execute_sql_callback(dbh,
+	        "SELECT revision, default_dn_set_id, global_plan_id FROM na_config WHERE id = 1",
+	        cb_config, rows, &err) != SWITCH_STATUS_SUCCESS) {
+		switch_snprintf(errbuf, errlen, "na_config read failed: %s", err ? err : "?");
+		goto done;
+	}
+	switch_safe_free(err);
+
+	if (!rows->global_plan_id) {
+		switch_snprintf(errbuf, errlen, "na_config row missing or global_plan_id unset");
+		goto done;
+	}
+
+#define LOAD(csql, ssql, type, member, cnt, cb)                                    \
+	if (load_table(dbh, pool, &ctx, csql, ssql, sizeof(type),                      \
+	               (void **)&rows->member, &rows->cnt, cb, errbuf, errlen)         \
+	    != SWITCH_STATUS_SUCCESS) goto done
+
+	LOAD("SELECT COUNT(*) FROM na_dn_set WHERE enabled = 1",
+	     "SELECT id, name, plan_id FROM na_dn_set WHERE enabled = 1 ORDER BY id",
+	     mm_na_row_dnset_t, dnsets, dnset_count, cb_dnset);
+
+	LOAD("SELECT COUNT(*) FROM na_dn_entry WHERE enabled = 1",
+	     "SELECT id, dn_set_id, match_type, pattern, range_start, range_end, "
+	     "priority, specificity, rewrite_mode, rewrite_tpl, category, tags "
+	     "FROM na_dn_entry WHERE enabled = 1 ORDER BY id",
+	     mm_na_row_entry_t, entries, entry_count, cb_entry);
+
+	LOAD("SELECT COUNT(*) FROM na_dn_entry_attr a JOIN na_dn_entry e "
+	     "ON a.entry_id = e.id WHERE e.enabled = 1",
+	     "SELECT a.entry_id, a.akey, a.avalue FROM na_dn_entry_attr a "
+	     "JOIN na_dn_entry e ON a.entry_id = e.id WHERE e.enabled = 1 "
+	     "ORDER BY a.entry_id, a.akey",
+	     mm_na_row_attr_t, attrs, attr_count, cb_attr);
+
+	LOAD("SELECT COUNT(*) FROM na_plan WHERE enabled = 1",
+	     "SELECT id, name, fallback_plan_id FROM na_plan WHERE enabled = 1 ORDER BY id",
+	     mm_na_row_plan_t, plans, plan_count, cb_plan);
+
+	LOAD("SELECT COUNT(*) FROM na_plan_rule WHERE enabled = 1",
+	     "SELECT id, plan_id, direction, match_mode, match_expr, replace_tpl, "
+	     "category, priority, seq FROM na_plan_rule WHERE enabled = 1 "
+	     "ORDER BY plan_id, priority DESC, seq",
+	     mm_na_row_planrule_t, planrules, planrule_count, cb_planrule);
+
+	LOAD("SELECT COUNT(*) FROM na_pani_rule WHERE enabled = 1",
+	     "SELECT id, access_type_re, param, match_re, token_tpl, priority "
+	     "FROM na_pani_rule WHERE enabled = 1 ORDER BY priority DESC, id",
+	     mm_na_row_pani_t, panis, pani_count, cb_pani);
+
+	LOAD("SELECT COUNT(*) FROM na_location_rule WHERE enabled = 1",
+	     "SELECT id, call_source_re, token_re, location, priority "
+	     "FROM na_location_rule WHERE enabled = 1 ORDER BY priority DESC, id",
+	     mm_na_row_locrule_t, locrules, locrule_count, cb_locrule);
+
+	LOAD("SELECT COUNT(*) FROM na_location_map",
+	     "SELECT id, location, dn_set_id FROM na_location_map ORDER BY id",
+	     mm_na_row_locmap_t, locmaps, locmap_count, cb_locmap);
+#undef LOAD
+
+	*out = rows;
+	st = SWITCH_STATUS_SUCCESS;
+
+done:
+	switch_safe_free(err);
+	switch_cache_db_release_db_handle(&dbh);
+	return st;
+}

@@ -1,0 +1,123 @@
+#ifndef MM_NA_INDEX_H
+#define MM_NA_INDEX_H
+#include <switch.h>
+#include <pcre.h>
+#include "mm_na_match.h"
+#include "mm_na_db.h"
+
+/* Operator-supplied regexes run on the session thread, so every one of them
+ * is compiled with explicit limits. A pathological pattern fails its match
+ * instead of hanging a call. */
+#define MM_NA_MATCH_LIMIT       100000
+#define MM_NA_MATCH_LIMIT_REC   1000
+
+/* Longest plan fallback chain, counted in plans tried (so 4 plans = 3 hops).
+ * mm_analysis_run stops here at runtime; build_plans rejects any chain longer
+ * than this, so the cap is a validated contract rather than silent truncation.
+ * Both must use this constant or they can drift apart. */
+#define MM_MAX_PLAN_DEPTH 4
+
+typedef struct {
+	pcre       *re;
+	pcre_extra *extra;
+} mm_na_re_t;
+
+typedef struct {
+	const char *akey;
+	const char *avalue;
+} mm_na_attr_t;
+
+typedef struct mm_na_dnset_idx mm_na_dnset_idx_t;
+
+typedef struct {
+	mm_na_key_t         key;          /* id, priority, match_len, match_type */
+	const char         *category;     /* NULL if unset */
+	const char         *tags;
+	const char         *rewrite_tpl;
+	int                 rewrite_mode; /* 0 none, 1 literal, 2 regex-substitute */
+	mm_na_re_t          re;           /* compiled only for MM_NA_REGEX */
+	int                 has_re;
+	mm_na_attr_t       *attrs;
+	uint32_t            attr_count;
+	mm_na_dnset_idx_t  *set;          /* owning dn-set, for plan resolution */
+} mm_na_entry_t;
+
+typedef struct {
+	int         direction;   /* 0 both, 1 calling, 2 called */
+	int         match_mode;  /* 1 full, 2 regex, 3 regex-substitute */
+	const char *match_expr;
+	const char *replace_tpl;
+	const char *category;
+	mm_na_re_t  re;
+	int         has_re;
+} mm_na_plan_rule_t;
+
+typedef struct mm_na_plan {
+	char                name[MM_NA_NAME];
+	struct mm_na_plan  *fallback;     /* NULL = chain ends here */
+	mm_na_plan_rule_t  *rules;
+	uint32_t            rule_count;
+} mm_na_plan_t;
+
+struct mm_na_dnset_idx {
+	char             name[MM_NA_NAME];
+	mm_na_plan_t    *plan;
+	switch_hash_t   *exact;          /* pattern -> mm_na_entry_t* */
+	mm_na_trie_t    *trie;
+	mm_na_ranges_t  *ranges;
+	mm_na_entry_t  **regex_entries;  /* load order; mm_na_better() picks the winner */
+	uint32_t         regex_count;
+	mm_na_entry_t   *entries;        /* all entries, sorted by id */
+	uint32_t         entry_count;
+	uint32_t         total;          /* for `mmtel status` */
+};
+
+typedef struct mm_na_index mm_na_index_t;
+
+/* Build an immutable index from loaded rows. Fail-closed: on any error the
+ * partially built index is destroyed, *out is untouched, and errbuf explains
+ * why, so the caller keeps its previous index. */
+switch_status_t mm_na_index_build(mm_na_rows_t *rows, switch_memory_pool_t *pool,
+                                  mm_na_index_t **out, char *errbuf, size_t errlen);
+
+/* Frees what the pool does not own: tries, flattened ranges, compiled PCREs
+ * and the switch hashes. */
+void mm_na_index_destroy(mm_na_index_t *ix);
+
+mm_na_dnset_idx_t *mm_na_index_dnset(const mm_na_index_t *ix, const char *name);
+mm_na_dnset_idx_t *mm_na_index_location(const mm_na_index_t *ix, const char *loc);
+mm_na_dnset_idx_t *mm_na_index_default_set(const mm_na_index_t *ix);
+mm_na_plan_t      *mm_na_index_global_plan(const mm_na_index_t *ix);
+int64_t            mm_na_index_revision(const mm_na_index_t *ix);
+void               mm_na_index_status(const mm_na_index_t *ix, switch_stream_handle_t *stream);
+
+/* Match number against every structure in set, returning the single best
+ * entry by mm_na_better(), or NULL. */
+mm_na_entry_t *mm_na_dnset_lookup(const mm_na_dnset_idx_t *set, const char *number);
+
+/* Location resolution inputs, exposed so mm_analysis.c can drive them. */
+typedef struct {
+	mm_na_re_t  access_type_re;
+	int         has_access_re;
+	const char *param;
+	mm_na_re_t  match_re;
+	const char *token_tpl;
+} mm_na_pani_t;
+
+typedef struct {
+	mm_na_re_t  call_source_re;
+	int         has_cs_re;
+	mm_na_re_t  token_re;
+	int         has_token_re;
+	const char *location;
+} mm_na_locrule_t;
+
+const mm_na_pani_t    *mm_na_index_panis(const mm_na_index_t *ix, uint32_t *count);
+const mm_na_locrule_t *mm_na_index_locrules(const mm_na_index_t *ix, uint32_t *count);
+
+/* Execute a compiled regex. Returns the pcre_exec return code: > 0 on match
+ * with ovec filled, 0 if ovec was too small, negative on no-match or on
+ * hitting the match limit. */
+int mm_na_re_exec(const mm_na_re_t *re, const char *subject, int *ovec, int ovecsize);
+
+#endif

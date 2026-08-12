@@ -3,7 +3,7 @@ PKGCONF := PKG_CONFIG_PATH=$(PKG_CONFIG_PATH) pkg-config
 FS_CFLAGS := $(shell $(PKGCONF) --cflags freeswitch)
 MODDIR := $(shell $(PKGCONF) --variable=modulesdir freeswitch)
 CFLAGS += -fPIC -g -O2 -Wall $(FS_CFLAGS)
-LDLIBS := -lhiredis -lpthread -lcrypto
+LDLIBS := -lhiredis -lpthread -lcrypto -lpcre
 SRCS := $(wildcard src/*.c)
 HDRS := $(wildcard src/*.h)
 
@@ -16,10 +16,38 @@ install: mod_mmtel.so
 clean:
 	rm -f mod_mmtel.so
 
-test-unit: tests/unit/test_crc16
+test-unit: tests/unit/test_crc16 tests/unit/test_identity tests/unit/test_na_order \
+           tests/unit/test_na_trie tests/unit/test_na_ranges tests/unit/test_na_plan
 	./tests/unit/test_crc16
+	./tests/unit/test_identity
+	./tests/unit/test_na_order
+	./tests/unit/test_na_trie
+	./tests/unit/test_na_ranges
+	./tests/unit/test_na_plan
 
 tests/unit/test_crc16: tests/unit/test_crc16.c src/mm_crc16.c src/mm_crc16.h
 	$(CC) -g -O2 -Wall -o $@ tests/unit/test_crc16.c src/mm_crc16.c
 
-.PHONY: install clean test-unit
+tests/unit/test_identity: tests/unit/test_identity.c src/mm_identity.c src/mm_identity.h
+	$(CC) -g -O2 -Wall -o $@ tests/unit/test_identity.c src/mm_identity.c
+
+tests/unit/test_na_order: tests/unit/test_na_order.c src/mm_na_match.c src/mm_na_match.h
+	$(CC) -g -O2 -Wall -o $@ tests/unit/test_na_order.c src/mm_na_match.c
+
+tests/unit/test_na_trie: tests/unit/test_na_trie.c src/mm_na_match.c src/mm_na_match.h
+	$(CC) -g -O2 -Wall -o $@ tests/unit/test_na_trie.c src/mm_na_match.c
+
+tests/unit/test_na_ranges: tests/unit/test_na_ranges.c src/mm_na_match.c src/mm_na_match.h
+	$(CC) -g -O2 -Wall -o $@ tests/unit/test_na_ranges.c src/mm_na_match.c
+
+tests/unit/test_na_plan: tests/unit/test_na_plan.c src/mm_na_match.c src/mm_na_match.h
+	$(CC) -g -O2 -Wall -o $@ tests/unit/test_na_plan.c src/mm_na_match.c
+
+test-sql:
+	./tests/sql/test_schema.sh
+	./tests/sql/test_convert.sh
+
+test-integration:
+	./tests/sql/test_equivalence.sh
+
+.PHONY: install clean test-unit test-sql test-integration

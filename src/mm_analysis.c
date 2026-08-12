@@ -1,56 +1,14 @@
 #include "mm_analysis.h"
+#include "mm_na_db.h"
 #include <ctype.h>
 
-#define MM_MAX_PFXLEN 23
-#define MM_MAX_RANGES 64
-#define MM_MAX_RULES 64
-
-typedef struct { uint64_t start; uint64_t end; } mm_range_t;
-
-typedef struct mm_dnset {
-	char name[MM_TOK];
-	char plan[MM_TOK];
-	switch_hash_t *exact;
-	switch_hash_t *prefix_by_len[MM_MAX_PFXLEN + 1];
-	mm_range_t ranges[MM_MAX_RANGES];
-	int range_count;
-	int total;
-	struct mm_dnset *next;
-} mm_dnset_t;
-
-typedef struct {
-	char access_type[MM_TOK];
-	char param[MM_TOK];
-	char match[128];
-	char token[MM_TOK];
-} mm_pani_rule_t;
-
-typedef struct {
-	int dir;                  /* 0 both, 1 calling, 2 called */
-	char match[256];
-	char replace[256];
-	int has_replace;
-	char category[MM_TOK];
-} mm_plan_rule_t;
-
-typedef struct mm_plan {
-	char name[MM_TOK];
-	mm_plan_rule_t rules[MM_MAX_RULES];
-	int rule_count;
-	struct mm_plan *next;
-} mm_plan_t;
 
 struct mm_analysis {
 	switch_memory_pool_t *pool;
-	switch_hash_t *dnsets;        /* name -> mm_dnset_t* */
-	mm_dnset_t *dnset_list;
-	switch_hash_t *pani_rules;    /* access-type -> mm_pani_rule_t* (Task 6) */
-	switch_hash_t *combine;       /* "cs\x1ftoken" -> location (Task 6) */
-	switch_hash_t *combine_wild;  /* cs -> location (Task 6) */
-	switch_hash_t *locmap;        /* location -> dn-set name (Task 6) */
-	char default_dnset[MM_TOK];
-	switch_hash_t *plans;         /* name -> mm_plan_t* (Task 7) */
+	mm_na_index_t        *ix;
 };
+
+/* --- unchanged from the XML implementation --- */
 
 static void clean_digits(char *dst, size_t dstlen, const char *src)
 {
@@ -61,203 +19,6 @@ static void clean_digits(char *dst, size_t dstlen, const char *src)
 		else if (isdigit((unsigned char)*q)) dst[di++] = (char)*q;
 	}
 	dst[di] = '\0';
-}
-
-static uint64_t num_val(const char *num)
-{
-	return strtoull(num[0] == '+' ? num + 1 : num, NULL, 10);
-}
-
-static switch_status_t dnset_add(mm_dnset_t *s, switch_memory_pool_t *pool,
-                                 const char *kind, const char *v1, const char *v2,
-                                 char *errbuf, size_t errlen)
-{
-	if (!strcmp(kind, "number")) {
-		switch_core_hash_insert(s->exact, switch_core_strdup(pool, v1), (void *)1);
-		s->total++;
-	} else if (!strcmp(kind, "prefix")) {
-		size_t len = strlen(v1);
-		if (len < 1 || len > MM_MAX_PFXLEN) {
-			switch_snprintf(errbuf, errlen, "dn prefix '%s' length out of range", v1);
-			return SWITCH_STATUS_FALSE;
-		}
-		if (!s->prefix_by_len[len]) switch_core_hash_init(&s->prefix_by_len[len]);
-		switch_core_hash_insert(s->prefix_by_len[len], switch_core_strdup(pool, v1), (void *)1);
-		s->total++;
-	} else if (!strcmp(kind, "range")) {
-		if (s->range_count >= MM_MAX_RANGES) {
-			switch_snprintf(errbuf, errlen, "dn-set %s: too many ranges (max %d)", s->name, MM_MAX_RANGES);
-			return SWITCH_STATUS_FALSE;
-		}
-		s->ranges[s->range_count].start = num_val(v1);
-		s->ranges[s->range_count].end = num_val(v2);
-		if (s->ranges[s->range_count].start > s->ranges[s->range_count].end) {
-			switch_snprintf(errbuf, errlen, "dn range %s-%s inverted", v1, v2);
-			return SWITCH_STATUS_FALSE;
-		}
-		s->range_count++;
-		s->total++;
-	}
-	return SWITCH_STATUS_SUCCESS;
-}
-
-static int range_cmp(const void *a, const void *b)
-{
-	const mm_range_t *ra = a, *rb = b;
-	if (ra->start < rb->start) return -1;
-	if (ra->start > rb->start) return 1;
-	return 0;
-}
-
-static int dnset_member(mm_dnset_t *s, const char *num)
-{
-	size_t len = strlen(num);
-	size_t l;
-
-	if (switch_core_hash_find(s->exact, num)) return 1;
-	for (l = len < MM_MAX_PFXLEN ? len : MM_MAX_PFXLEN; l >= 1; l--) {
-		if (s->prefix_by_len[l]) {
-			char pfx[MM_MAX_PFXLEN + 1];
-			memcpy(pfx, num, l);
-			pfx[l] = '\0';
-			if (switch_core_hash_find(s->prefix_by_len[l], pfx)) return 1;
-		}
-	}
-	if (s->range_count) {
-		uint64_t v = num_val(num);
-		int lo = 0, hi = s->range_count - 1;
-		while (lo <= hi) {
-			int mid = (lo + hi) / 2;
-			if (v < s->ranges[mid].start) hi = mid - 1;
-			else if (v > s->ranges[mid].end) lo = mid + 1;
-			else return 1;
-		}
-	}
-	return 0;
-}
-
-static switch_status_t build_dnsets(mm_analysis_t *an, switch_xml_t sets_xml,
-                                    char *errbuf, size_t errlen)
-{
-	switch_xml_t set_xml, dn;
-
-	for (set_xml = switch_xml_child(sets_xml, "local-dn-set"); set_xml; set_xml = set_xml->next) {
-		mm_dnset_t *s = switch_core_alloc(an->pool, sizeof(*s));
-		const char *name = switch_xml_attr_soft(set_xml, "name");
-		const char *plan = switch_xml_attr(set_xml, "plan");
-		if (zstr(name)) {
-			switch_snprintf(errbuf, errlen, "local-dn-set missing name");
-			return SWITCH_STATUS_FALSE;
-		}
-		switch_set_string(s->name, name);
-		switch_set_string(s->plan, plan ? plan : "local");
-		switch_core_hash_init(&s->exact);
-		for (dn = switch_xml_child(set_xml, "dn"); dn; dn = dn->next) {
-			const char *number = switch_xml_attr(dn, "number");
-			const char *prefix = switch_xml_attr(dn, "prefix");
-			const char *rs = switch_xml_attr(dn, "range-start");
-			const char *re_ = switch_xml_attr(dn, "range-end");
-			const char *file = switch_xml_attr(dn, "file");
-			if (number && dnset_add(s, an->pool, "number", number, NULL, errbuf, errlen) != SWITCH_STATUS_SUCCESS) return SWITCH_STATUS_FALSE;
-			if (prefix && dnset_add(s, an->pool, "prefix", prefix, NULL, errbuf, errlen) != SWITCH_STATUS_SUCCESS) return SWITCH_STATUS_FALSE;
-			if (rs && re_ && dnset_add(s, an->pool, "range", rs, re_, errbuf, errlen) != SWITCH_STATUS_SUCCESS) return SWITCH_STATUS_FALSE;
-			if (file) {
-				FILE *f = fopen(file, "r");
-				char line[256];
-				if (!f) {
-					switch_snprintf(errbuf, errlen, "cannot open dn file %s", file);
-					return SWITCH_STATUS_FALSE;
-				}
-				while (fgets(line, sizeof(line), f)) {
-					/* skip over-long lines (truncated DN would be a wrong exact-match key) */
-					if (strlen(line) == sizeof(line) - 1 && !strchr(line, '\n')) {
-						int c; while ((c = fgetc(f)) != EOF && c != '\n') ; /* drain remainder */
-						continue;
-					}
-					char *nl = strpbrk(line, "\r\n");
-					if (nl) *nl = '\0';
-					if (line[0]) {
-						switch_core_hash_insert(s->exact, switch_core_strdup(an->pool, line), (void *)1);
-						s->total++;
-					}
-				}
-				fclose(f);
-			}
-		}
-		qsort(s->ranges, s->range_count, sizeof(mm_range_t), range_cmp);
-		switch_core_hash_insert(an->dnsets, s->name, s);
-		s->next = an->dnset_list;
-		an->dnset_list = s;
-	}
-	return SWITCH_STATUS_SUCCESS;
-}
-
-/* Task 6 fills pani_rules/combine/combine_wild/locmap; empty tables here mean
- * resolution falls straight through to call-source, then default. */
-static void resolve_location(mm_analysis_t *an, const char *cs, const char *pani,
-                             char *out, size_t outlen)
-{
-	char token[MM_TOK] = "";
-	out[0] = '\0';
-	if (!zstr(pani) && an->pani_rules) {
-		char pbuf[512];
-		char *semi, *atype, *e;
-		mm_pani_rule_t *rule;
-		switch_snprintf(pbuf, sizeof(pbuf), "%s", pani);
-		atype = pbuf;
-		semi = strchr(pbuf, ';');
-		if (semi) *semi++ = '\0';
-		while (*atype == ' ') atype++;
-		e = atype + strlen(atype);
-		while (e > atype && e[-1] == ' ') *--e = '\0';
-		rule = switch_core_hash_find(an->pani_rules, atype);
-		if (rule && semi) {
-			char *tok = semi;
-			while (tok) {
-				char *next = strchr(tok, ';');
-				char *eq;
-				if (next) *next++ = '\0';
-				while (*tok == ' ') tok++;
-				eq = strchr(tok, '=');
-				if (eq) {
-					*eq++ = '\0';
-					if (!strcasecmp(tok, rule->param)) {
-						char val[128];
-						int vi = 0;
-						const char *q;
-						for (q = eq; *q && vi < (int)sizeof(val) - 1; q++) {
-							if (*q != '"') val[vi++] = *q;
-						}
-						val[vi] = '\0';
-						{
-							switch_regex_t *re = NULL;
-							int ovec[30];
-							int n = switch_regex_perform(val, rule->match, &re, ovec, 30);
-							if (n > 0) {
-								switch_perform_substitution(re, n, rule->token, val, token, sizeof(token), ovec);
-							}
-							switch_regex_safe_free(re);
-						}
-						break;
-					}
-				}
-				tok = next;
-			}
-		}
-	}
-	if (token[0] && !zstr(cs)) {
-		char key[160];
-		const char *loc;
-		switch_snprintf(key, sizeof(key), "%s\x1f%s", cs, token);
-		loc = an->combine ? switch_core_hash_find(an->combine, key) : NULL;
-		if (!loc) loc = an->combine_wild ? switch_core_hash_find(an->combine_wild, cs) : NULL;
-		if (loc) {
-			switch_snprintf(out, outlen, "%s", loc);
-			return;
-		}
-	}
-	/* mandated fallback: call-source alone is the final value */
-	if (!zstr(cs)) switch_snprintf(out, outlen, "%s", cs);
 }
 
 static void preparse(const char *input, mm_analysis_result_t *res)
@@ -284,159 +45,200 @@ static void preparse(const char *input, mm_analysis_result_t *res)
 	}
 }
 
-static void apply_plan(mm_plan_t *plan, int is_called, const char *subject,
-                       mm_analysis_result_t *res)
+/* Split a P-Access-Network-Info header into its access-type and one named
+ * parameter's value. Returns 1 when the parameter was found. */
+static int pani_split(const char *pani, const char *want_param,
+                      char *atype, size_t atypelen, char *val, size_t vallen)
 {
-	int i;
-	for (i = 0; i < plan->rule_count; i++) {
-		mm_plan_rule_t *r = &plan->rules[i];
-		switch_regex_t *re = NULL;
-		int ovec[30];
-		int n;
-		if (r->dir == 1 && is_called) continue;
-		if (r->dir == 2 && !is_called) continue;
-		n = switch_regex_perform(subject, r->match, &re, ovec, 30);
-		if (n > 0) {
-			if (r->has_replace) {
-				char sub[MM_NUM];
-				memset(sub, 0, sizeof(sub));
-				switch_perform_substitution(re, n, r->replace, subject, sub, sizeof(sub), ovec);
-				switch_set_string(res->number, sub);
-			}
-			if (r->category[0]) switch_set_string(res->category, r->category);
-			res->rule_index = i;
-			switch_regex_safe_free(re);
-			return;
-		}
-		switch_regex_safe_free(re);
-	}
-}
+	char pbuf[512];
+	char *semi, *a, *e, *tok;
 
-static int validate_regex(const char *pattern, char *errbuf, size_t errlen)
-{
-	const char *err = NULL;
-	int off = 0;
-	switch_regex_t *re = switch_regex_compile(pattern, 0, &err, &off, NULL);
-	if (!re) {
-		switch_snprintf(errbuf, errlen, "bad regex '%s': %s", pattern, err ? err : "?");
-		return -1;
+	atype[0] = val[0] = '\0';
+	if (zstr(pani)) return 0;
+
+	switch_snprintf(pbuf, sizeof(pbuf), "%s", pani);
+	a = pbuf;
+	semi = strchr(pbuf, ';');
+	if (semi) *semi++ = '\0';
+	while (*a == ' ') a++;
+	e = a + strlen(a);
+	while (e > a && e[-1] == ' ') *--e = '\0';
+	switch_copy_string(atype, a, atypelen);
+
+	for (tok = semi; tok; ) {
+		char *next = strchr(tok, ';');
+		char *eq;
+		if (next) *next++ = '\0';
+		while (*tok == ' ') tok++;
+		eq = strchr(tok, '=');
+		if (eq) {
+			*eq++ = '\0';
+			if (!strcasecmp(tok, want_param)) {
+				size_t vi = 0;
+				const char *q;
+				for (q = eq; *q && vi < vallen - 1; q++) {
+					if (*q != '"') val[vi++] = *q;
+				}
+				val[vi] = '\0';
+				return 1;
+			}
+		}
+		tok = next;
 	}
-	switch_regex_safe_free(re);
 	return 0;
 }
 
-static switch_status_t build_plans(mm_analysis_t *an, switch_xml_t na_xml,
-								   char *errbuf, size_t errlen)
+/* Expand $1..$9 in tpl from the capture groups of a completed pcre_exec over
+ * subject. Used by all three substitution sites -- the PANI token template,
+ * a plan rule's replace_tpl, and a DN entry's rewrite_tpl -- so the escape
+ * handling can only be got right or wrong in one place. */
+static void expand_captures(const char *tpl, const char *subject,
+                            const int *ovec, int rc, char *out, size_t outlen)
 {
-	switch_xml_t plan_xml, rule_xml;
+	size_t oi = 0;
+	const char *t = tpl;
 
-	for (plan_xml = switch_xml_child(na_xml, "plan"); plan_xml; plan_xml = plan_xml->next) {
-		mm_plan_t *p = switch_core_alloc(an->pool, sizeof(*p));
-		const char *name = switch_xml_attr_soft(plan_xml, "name");
-		if (zstr(name)) {
-			switch_snprintf(errbuf, errlen, "plan missing name");
-			return SWITCH_STATUS_FALSE;
-		}
-		switch_set_string(p->name, name);
-		for (rule_xml = switch_xml_child(plan_xml, "rule"); rule_xml; rule_xml = rule_xml->next) {
-			mm_plan_rule_t *r;
-			const char *dir = switch_xml_attr_soft(rule_xml, "direction");
-			const char *match = switch_xml_attr(rule_xml, "match");
-			const char *replace = switch_xml_attr(rule_xml, "replace");
-			const char *category = switch_xml_attr(rule_xml, "category");
-			if (p->rule_count >= MM_MAX_RULES) {
-				switch_snprintf(errbuf, errlen, "plan %s: too many rules (max %d)", name, MM_MAX_RULES);
-				return SWITCH_STATUS_FALSE;
+	/* outlen is size_t, so outlen - 1 below would wrap to SIZE_MAX and write
+	 * into a zero-length buffer. Unreachable from today's callers (all pass a
+	 * sizeof), but this is a shared helper. */
+	if (!outlen) return;
+
+	while (*t && oi < outlen - 1) {
+		if (*t == '$' && t[1] >= '1' && t[1] <= '9') {
+			int g = t[1] - '0';
+			if (g < rc) {
+				int s = ovec[2 * g], e = ovec[2 * g + 1];
+				int len = e - s;
+				if (s >= 0 && len > 0 && oi + (size_t)len < outlen) {
+					memcpy(out + oi, subject + s, (size_t)len);
+					oi += (size_t)len;
+				}
 			}
-			if (zstr(match)) {
-				switch_snprintf(errbuf, errlen, "plan %s: rule missing match", name);
-				return SWITCH_STATUS_FALSE;
-			}
-			if (validate_regex(match, errbuf, errlen) != 0) return SWITCH_STATUS_FALSE;
-			r = &p->rules[p->rule_count++];
-			r->dir = !strcasecmp(dir, "calling") ? 1 : (!strcasecmp(dir, "called") ? 2 : 0);
-			switch_set_string(r->match, match);
-			if (replace) { switch_set_string(r->replace, replace); r->has_replace = 1; }
-			if (category) switch_set_string(r->category, category);
+			t += 2;
+		} else {
+			out[oi++] = *t++;
 		}
-		switch_core_hash_insert(an->plans, p->name, p);
 	}
-	return SWITCH_STATUS_SUCCESS;
+	out[oi] = '\0';
 }
 
-switch_status_t mm_analysis_build(switch_xml_t na_xml, switch_memory_pool_t *pool,
+/* --- stage 1: location resolution --- */
+
+static void resolve_location(mm_na_index_t *ix, const char *cs, const char *pani,
+                             char *out, size_t outlen)
+{
+	char token[MM_TOK] = "";
+	const mm_na_pani_t *panis;
+	const mm_na_locrule_t *locs;
+	uint32_t n, i;
+	int ovec[30];
+
+	out[0] = '\0';
+
+	panis = mm_na_index_panis(ix, &n);
+	if (zstr(pani)) n = 0;                       /* no header: skip the table entirely */
+	for (i = 0; i < n; i++) {                    /* pre-sorted by priority */
+		char atype[MM_TOK], val[128];
+		int rc;
+		if (!pani_split(pani, panis[i].param, atype, sizeof(atype), val, sizeof(val)))
+			continue;
+		/* access_type_re: no captures consumed; rc==0 means ovector too small but still
+		 * matched; treat any non-negative return as a match. Rule: use >= 0. */
+		if (panis[i].has_access_re &&
+		    mm_na_re_exec(&panis[i].access_type_re, atype, ovec, 30) < 0) continue;
+		rc = mm_na_re_exec(&panis[i].match_re, val, ovec, 30);
+		/* match_re: captures ARE consumed for the token template. rc > 0 means ovec
+		 * is valid; rc == 0 means matched but ovector too small (captures unavailable).
+		 * Both are a hit; skip expansion only when rc == 0. Rule: >= 0 for the hit test,
+		 * > 0 to guard expand_captures. */
+		if (rc < 0) continue;
+		if (rc > 0)
+			expand_captures(panis[i].token_tpl, val, ovec, rc, token, sizeof(token));
+		/* rc == 0: matched but no usable captures; token stays empty, still break */
+		break;                                /* highest-priority match wins */
+	}
+
+	locs = mm_na_index_locrules(ix, &n);
+	for (i = 0; i < n; i++) {
+		/* call_source_re and token_re: no captures consumed; rc==0 is still a match.
+		 * Rule: use < 0 (i.e. continue only on definite no-match or error). */
+		if (locs[i].has_cs_re &&
+		    mm_na_re_exec(&locs[i].call_source_re, cs ? cs : "", ovec, 30) < 0) continue;
+		if (locs[i].has_token_re &&
+		    mm_na_re_exec(&locs[i].token_re, token, ovec, 30) < 0) continue;
+		switch_snprintf(out, outlen, "%s", locs[i].location);
+		return;
+	}
+
+	/* Spec-mandated fallback, preserved: call-source alone is the final value. */
+	if (!zstr(cs)) switch_snprintf(out, outlen, "%s", cs);
+}
+
+/* --- stage 4: plan rules --- */
+
+/* Returns 1 when a rule matched (and applied its replace/category), 0 otherwise. */
+static int apply_plan(mm_na_plan_t *plan, int is_called, const char *subject,
+                      mm_analysis_result_t *res)
+{
+	uint32_t i;
+	int ovec[30];
+
+	for (i = 0; i < plan->rule_count; i++) {
+		mm_na_plan_rule_t *r = &plan->rules[i];
+		int rc;
+
+		if (r->direction == 1 && is_called) continue;
+		if (r->direction == 2 && !is_called) continue;
+
+		if (r->match_mode == 1) {                 /* literal equality, no PCRE */
+			if (strcmp(subject, r->match_expr)) continue;
+		} else if (r->match_mode == 2) {
+			/* Plain regex match; no captures consumed. rc==0 means ovector too small
+			 * but pattern still matched. Rule: treat any rc >= 0 as a match. */
+			rc = mm_na_re_exec(&r->re, subject, ovec, 30);
+			if (rc < 0) continue;
+		} else {
+			/* match_mode == 3: regex-substitute; captures ARE consumed for replace_tpl.
+			 * rc > 0: ovec valid, expand; rc == 0: matched but ovec too small, skip
+			 * rewrite but rule is still a hit and category still applies.
+			 * Rule: rc < 0 = no match; rc == 0 = match without captures; rc > 0 = match
+			 * with captures. */
+			rc = mm_na_re_exec(&r->re, subject, ovec, 30);
+			if (rc < 0) continue;
+			if (rc > 0 && r->replace_tpl) {
+				char outb[MM_NUM];
+				expand_captures(r->replace_tpl, subject, ovec, rc, outb, sizeof(outb));
+				switch_set_string(res->number, outb);
+			}
+			/* rc == 0: matched; rewrite skipped (captures unavailable) */
+		}
+
+		if (r->category) switch_set_string(res->category, r->category);
+		res->rule_index = (int)i;
+		switch_copy_string(res->plan, plan->name, MM_TOK);
+		return 1;
+	}
+	return 0;
+}
+
+/* --- build / run --- */
+
+switch_status_t mm_analysis_build(const char *dsn, switch_memory_pool_t *pool,
                                   mm_analysis_t **out, char *errbuf, size_t errlen)
 {
-	mm_analysis_t *an = switch_core_alloc(pool, sizeof(*an));
-	switch_xml_t node;
+	mm_analysis_t *an;
+	mm_na_rows_t *rows = NULL;
+	mm_na_index_t *ix = NULL;
 
+	if (mm_na_db_load(dsn, pool, &rows, errbuf, errlen) != SWITCH_STATUS_SUCCESS)
+		return SWITCH_STATUS_FALSE;
+	if (mm_na_index_build(rows, pool, &ix, errbuf, errlen) != SWITCH_STATUS_SUCCESS)
+		return SWITCH_STATUS_FALSE;
+
+	an = switch_core_alloc(pool, sizeof(*an));
 	an->pool = pool;
-	switch_core_hash_init(&an->dnsets);
-	switch_core_hash_init(&an->pani_rules);
-	switch_core_hash_init(&an->combine);
-	switch_core_hash_init(&an->combine_wild);
-	switch_core_hash_init(&an->locmap);
-	switch_core_hash_init(&an->plans);
-	switch_set_string(an->default_dnset, "default");
-
-	/* set *out early so caller can clean up on partial failure */
+	an->ix = ix;
 	*out = an;
-
-	if ((node = switch_xml_child(na_xml, "location-resolution"))) {
-		switch_xml_t d = switch_xml_child(node, "default");
-		if (d) {
-			const char *ds = switch_xml_attr(d, "dn-set");
-			if (ds) switch_set_string(an->default_dnset, ds);
-		}
-		{
-			switch_xml_t x;
-			for (x = switch_xml_child(node, "pani-rule"); x; x = x->next) {
-				mm_pani_rule_t *r = switch_core_alloc(an->pool, sizeof(*r));
-				switch_set_string(r->access_type, switch_xml_attr_soft(x, "access-type"));
-				switch_set_string(r->param, switch_xml_attr_soft(x, "param"));
-				switch_set_string(r->match, switch_xml_attr_soft(x, "match"));
-				switch_set_string(r->token, switch_xml_attr_soft(x, "token"));
-				if (zstr(r->access_type) || zstr(r->param) || zstr(r->match) || zstr(r->token)) {
-					switch_snprintf(errbuf, errlen, "pani-rule needs access-type, param, match, token");
-					return SWITCH_STATUS_FALSE;
-				}
-				if (validate_regex(r->match, errbuf, errlen) != 0) return SWITCH_STATUS_FALSE;
-				switch_core_hash_insert(an->pani_rules, r->access_type, r);
-			}
-			for (x = switch_xml_child(node, "combine"); x; x = x->next) {
-				const char *cs = switch_xml_attr_soft(x, "call-source");
-				const char *tokv = switch_xml_attr_soft(x, "token");
-				const char *loc = switch_xml_attr_soft(x, "location");
-				if (zstr(cs) || zstr(tokv) || zstr(loc)) {
-					switch_snprintf(errbuf, errlen, "combine needs call-source, token, location");
-					return SWITCH_STATUS_FALSE;
-				}
-				if (!strcmp(tokv, "*")) {
-					switch_core_hash_insert(an->combine_wild, switch_core_strdup(an->pool, cs),
-											switch_core_strdup(an->pool, loc));
-				} else {
-					char key[160];
-					switch_snprintf(key, sizeof(key), "%s\x1f%s", cs, tokv);
-					switch_core_hash_insert(an->combine, switch_core_strdup(an->pool, key),
-											switch_core_strdup(an->pool, loc));
-				}
-			}
-			for (x = switch_xml_child(node, "map"); x; x = x->next) {
-				const char *loc = switch_xml_attr_soft(x, "location");
-				const char *ds = switch_xml_attr_soft(x, "dn-set");
-				if (zstr(loc) || zstr(ds)) {
-					switch_snprintf(errbuf, errlen, "map needs location and dn-set");
-					return SWITCH_STATUS_FALSE;
-				}
-				switch_core_hash_insert(an->locmap, switch_core_strdup(an->pool, loc),
-										switch_core_strdup(an->pool, ds));
-			}
-		}
-	}
-	if ((node = switch_xml_child(na_xml, "local-dn-sets"))) {
-		if (build_dnsets(an, node, errbuf, errlen) != SWITCH_STATUS_SUCCESS) return SWITCH_STATUS_FALSE;
-	}
-	if (build_plans(an, na_xml, errbuf, errlen) != SWITCH_STATUS_SUCCESS) return SWITCH_STATUS_FALSE;
 	return SWITCH_STATUS_SUCCESS;
 }
 
@@ -445,58 +247,82 @@ switch_status_t mm_analysis_run(mm_analysis_t *an, const char *input, int is_cal
                                 mm_analysis_result_t *res)
 {
 	const char *subject;
-	mm_dnset_t *set;
-	mm_plan_t *plan;
+	mm_na_dnset_idx_t *set;
+	mm_na_entry_t *best;
+	mm_na_plan_t *plan;
+	int depth = 0;
 
 	memset(res, 0, sizeof(*res));
 	res->rule_index = -1;
 	switch_set_string(res->category, "unknown");
+
+	if (!an || !an->ix) return SWITCH_STATUS_FALSE;
+
 	preparse(input, res);
 	subject = res->lrn[0] ? res->lrn : res->digits;
-	resolve_location(an, call_source, pani, res->location, sizeof(res->location));
-	{
-		const char *sname = NULL;
-		if (res->location[0]) sname = switch_core_hash_find(an->locmap, res->location);
-		if (!sname) sname = an->default_dnset;
-		switch_set_string(res->dn_set, sname);
-		set = switch_core_hash_find(an->dnsets, sname);
-	}
-	res->member = set ? dnset_member(set, subject) : 0;
-	switch_set_string(res->plan, (res->member && set) ? set->plan : "global-dn");
 	switch_set_string(res->number, subject);
-	plan = switch_core_hash_find(an->plans, res->plan);
-	if (plan) apply_plan(plan, is_called, subject, res);
+
+	resolve_location(an->ix, call_source, pani, res->location, sizeof(res->location));
+
+	set = mm_na_index_location(an->ix, res->location);
+	if (!set) set = mm_na_index_default_set(an->ix);
+	if (set) switch_copy_string(res->dn_set, set->name, MM_TOK);
+
+	best = set ? mm_na_dnset_lookup(set, subject) : NULL;
+	res->member = best ? 1 : 0;
+
+	if (best) {
+		res->entry_id         = best->key.id;
+		res->entry_priority   = best->key.priority;
+		res->entry_match_type = best->key.match_type;
+		if (best->tags) switch_copy_string(res->tags, best->tags, sizeof(res->tags));
+		if (best->category) switch_set_string(res->category, best->category);
+		res->attrs      = best->attrs;
+		res->attr_count = best->attr_count;
+
+		if (best->rewrite_mode == 1 && best->rewrite_tpl) {
+			switch_set_string(res->number, best->rewrite_tpl);
+		} else if (best->rewrite_mode == 2 && best->rewrite_tpl && best->has_re) {
+			int ovec[30];
+			/* rewrite_tpl regex-substitute: captures ARE consumed. rc > 0: ovec valid,
+			 * expand; rc == 0: matched but ovec too small, skip rewrite. Rule: use > 0
+			 * to guard expand_captures; rc == 0 is a match but we cannot expand. */
+			int rc = mm_na_re_exec(&best->re, subject, ovec, 30);
+			if (rc > 0) {
+				char outb[MM_NUM];
+				expand_captures(best->rewrite_tpl, subject, ovec, rc,
+				                outb, sizeof(outb));
+				switch_set_string(res->number, outb);
+			}
+			/* rc == 0: matched but captures unavailable; number stays unchanged */
+		}
+	}
+
+	/* Plan chain. A DN-set member whose local plan matches no rule now falls
+	 * through to the plan's fallback instead of being left unclassified.
+	 * Metadata (category, tags, attrs) from the matched DN entry is preserved
+	 * even when falling through to the global plan. */
+	plan = (best && best->set && best->set->plan)
+	     ? best->set->plan : mm_na_index_global_plan(an->ix);
+
+	while (plan && depth < MM_MAX_PLAN_DEPTH) {
+		switch_copy_string(res->plan, plan->name, MM_TOK);
+		if (apply_plan(plan, is_called, res->number, res)) break;
+		plan = plan->fallback;
+		depth++;
+	}
+
 	return SWITCH_STATUS_SUCCESS;
 }
 
 void mm_analysis_status(mm_analysis_t *an, switch_stream_handle_t *stream)
 {
-	mm_dnset_t *s;
-	for (s = an->dnset_list; s; s = s->next) {
-		stream->write_function(stream, "dn-set %s: %d entries (plan %s)\n", s->name, s->total, s->plan);
-	}
-	stream->write_function(stream, "default dn-set: %s\n", an->default_dnset);
+	mm_na_index_status(an ? an->ix : NULL, stream);
 }
 
 void mm_analysis_destroy(mm_analysis_t *an)
 {
-	int l;
-	mm_dnset_t *s;
 	if (!an) return;
-
-	/* destroy dnset prefix hashes and iterate dnset_list */
-	for (s = an->dnset_list; s; s = s->next) {
-		if (s->exact) switch_core_hash_destroy(&s->exact);
-		for (l = 1; l <= MM_MAX_PFXLEN; l++) {
-			if (s->prefix_by_len[l]) switch_core_hash_destroy(&s->prefix_by_len[l]);
-		}
-	}
-
-	/* destroy top-level hashes */
-	if (an->dnsets) switch_core_hash_destroy(&an->dnsets);
-	if (an->pani_rules) switch_core_hash_destroy(&an->pani_rules);
-	if (an->combine) switch_core_hash_destroy(&an->combine);
-	if (an->combine_wild) switch_core_hash_destroy(&an->combine_wild);
-	if (an->locmap) switch_core_hash_destroy(&an->locmap);
-	if (an->plans) switch_core_hash_destroy(&an->plans);
+	mm_na_index_destroy(an->ix);
+	an->ix = NULL;
 }

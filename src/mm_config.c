@@ -190,10 +190,10 @@ void mm_config_parse_ha(switch_xml_t cfg, mm_redis_ha_cfg_t *ha)
 static switch_status_t build_analysis(switch_xml_t cfg, mm_cfg_gen_t *gen,
 									  char *errbuf, size_t errlen)
 {
-	switch_xml_t na = switch_xml_child(cfg, "number-analysis");
+	(void)cfg;   /* <number-analysis> XML walk removed; config now comes from DB via na_dsn */
 	gen->analysis = NULL;
-	if (!na) return SWITCH_STATUS_SUCCESS;
-	return mm_analysis_build(na, gen->pool, &gen->analysis, errbuf, errlen);
+	if (zstr(gen->na_dsn)) return SWITCH_STATUS_SUCCESS;
+	return mm_analysis_build(gen->na_dsn, gen->pool, &gen->analysis, errbuf, errlen);
 }
 
 static int cfg_validate_regex(const char *pattern, char *errbuf, size_t errlen)
@@ -530,6 +530,18 @@ switch_status_t mm_config_load_and_swap(int startup, char *errbuf, size_t errlen
 	if (zstr(gen->st.scscf_gateway)) {
 		switch_snprintf(errbuf, errlen, "missing required param scscf-gateway");
 		goto fail;
+	}
+	{
+		switch_xml_t na = switch_xml_child(cfg, "number-analysis");
+		switch_xml_t db = na ? switch_xml_child(na, "db") : NULL;
+		const char *dsn = db ? switch_xml_attr(db, "dsn") : NULL;
+		if (na && zstr(dsn)) {
+			switch_snprintf(errbuf, errlen,
+			                "<number-analysis> needs a <db dsn=\"...\"/> element");
+			goto fail;
+		}
+		if (!zstr(dsn))
+			switch_copy_string(gen->na_dsn, dsn, sizeof(gen->na_dsn));
 	}
 	if (build_analysis(cfg, gen, errbuf, errlen) != SWITCH_STATUS_SUCCESS) goto fail;
 	if (parse_identity(cfg, &gen->identity, errbuf, errlen) != SWITCH_STATUS_SUCCESS) goto fail;
