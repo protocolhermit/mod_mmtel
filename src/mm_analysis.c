@@ -468,3 +468,29 @@ void mm_analysis_destroy(mm_analysis_t *an)
 	switch_mutex_unlock(an->mutex);
 	if (dead) mm_na_index_destroy(ix);
 }
+
+switch_status_t mm_analysis_explain(mm_analysis_t *an, const char *input, int is_called,
+                                    const char *call_source, const char *pani,
+                                    mm_na_cand_t *out, uint32_t max, uint32_t *count)
+{
+	mm_analysis_result_t res;
+	mm_na_index_t *ix;
+	mm_na_dnset_idx_t *set;
+	const char *subject;
+
+	*count = 0;
+	if (!an) return SWITCH_STATUS_FALSE;
+	/* Reuse the real path so the reported dn-set and subject are the ones the
+	 * lookup actually used, LRN substitution included. */
+	if (mm_analysis_run(an, input, is_called, call_source, pani, &res)
+	    != SWITCH_STATUS_SUCCESS)
+		return SWITCH_STATUS_FALSE;
+
+	if (!(ix = na_acquire(an))) return SWITCH_STATUS_FALSE;
+	set = mm_na_index_dnset(ix, res.dn_set);
+	if (!set) set = mm_na_index_default_set(ix);
+	subject = res.lrn[0] ? res.lrn : res.digits;
+	*count = set ? mm_na_dnset_explain(set, subject, out, max) : 0;
+	na_release(an, ix);
+	return SWITCH_STATUS_SUCCESS;
+}

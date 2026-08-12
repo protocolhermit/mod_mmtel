@@ -74,4 +74,11 @@ switch_status_t mm_analysis_reload_dnsets(mm_analysis_t *an, const char *dsn,
                                           int64_t revision, char *errbuf, size_t errlen);
 int64_t mm_analysis_revision(mm_analysis_t *an);
 
+/* Diagnostic: run the normal location and dn-set resolution, then report every
+ * candidate the winning dn-set produced for this number. Backs
+ * `mmtel analyze <number> candidates`. */
+switch_status_t mm_analysis_explain(mm_analysis_t *an, const char *input, int is_called,
+                                    const char *call_source, const char *pani,
+                                    mm_na_cand_t *out, uint32_t max, uint32_t *count);
+
 #endif

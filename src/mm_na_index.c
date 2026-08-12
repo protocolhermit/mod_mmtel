@@ -794,6 +794,56 @@ mm_na_entry_t *mm_na_dnset_lookup(const mm_na_dnset_idx_t *set, const char *numb
 	return best;
 }
 
+static void cand_add(mm_na_cand_t *out, uint32_t max, uint32_t *n,
+                     const char *source, const mm_na_key_t *k)
+{
+	if (*n >= max) return;
+	out[*n].source     = source;
+	out[*n].id         = k->id;
+	out[*n].priority   = k->priority;
+	out[*n].match_len  = k->match_len;
+	out[*n].match_type = k->match_type;
+	out[*n].winner     = 0;
+	(*n)++;
+}
+
+uint32_t mm_na_dnset_explain(const mm_na_dnset_idx_t *set, const char *number,
+                             mm_na_cand_t *out, uint32_t max)
+{
+	uint32_t n = 0, i, best = 0;
+	mm_na_key_t tkey, rkey;
+
+	if (!set || !number || !*number || !max) return 0;
+
+	if (set->exact) {
+		mm_na_entry_t *e = switch_core_hash_find(set->exact, number);
+		if (e) cand_add(out, max, &n, "exact", &e->key);
+	}
+	if (set->trie && mm_na_trie_lookup(set->trie, number, &tkey))
+		cand_add(out, max, &n, "prefix", &tkey);
+	if (set->ranges && mm_na_ranges_lookup(set->ranges, na_num_val(number), &rkey))
+		cand_add(out, max, &n, "range", &rkey);
+
+	for (i = 0; i < set->regex_count; i++) {
+		mm_na_entry_t *e = set->regex_entries[i];
+		int ovec[30];
+		/* No mm_na_better() short-circuit here: a candidate that cannot win is
+		 * exactly the one the operator needs to see. */
+		if (mm_na_re_exec(&e->re, number, ovec, 30) >= 0)
+			cand_add(out, max, &n, "regex", &e->key);
+	}
+
+	/* Mark the winner with the same comparator the lookup uses, so the two can
+	 * never disagree about who won. */
+	for (i = 1; i < n; i++) {
+		mm_na_key_t a = { out[i].id,    out[i].priority,    out[i].match_len,    out[i].match_type };
+		mm_na_key_t b = { out[best].id, out[best].priority, out[best].match_len, out[best].match_type };
+		if (mm_na_better(&a, &b)) best = i;
+	}
+	if (n) out[best].winner = 1;
+	return n;
+}
+
 /* --- accessors --- */
 
 mm_na_dnset_idx_t *mm_na_index_dnset(const mm_na_index_t *ix, const char *name)

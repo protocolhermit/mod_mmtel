@@ -517,6 +517,7 @@ SWITCH_STANDARD_API(mmtel_api_function)
 		const char *number = argv[1];
 		const char *cs = NULL, *pani = NULL;
 		int is_called = 1;
+		int want_cands = 0;
 		int i;
 		mm_analysis_result_t res;
 
@@ -529,6 +530,7 @@ SWITCH_STANDARD_API(mmtel_api_function)
 				else if (!strcasecmp(argv[i], "called")) is_called = 1;
 				else if (!strncasecmp(argv[i], "call-source=", 12)) cs = argv[i] + 12;
 				else if (!strncasecmp(argv[i], "pani=", 5)) pani = argv[i] + 5;
+				else if (!strcasecmp(argv[i], "candidates")) want_cands = 1;
 			}
 			mm_analysis_run(gen->analysis, number, is_called, cs, pani, &res);
 			stream->write_function(stream,
@@ -550,6 +552,26 @@ SWITCH_STANDARD_API(mmtel_api_function)
 				}
 			} else {
 				stream->write_function(stream, "  winner: (no DN entry matched)\n");
+			}
+			if (want_cands) {
+				mm_na_cand_t cands[32];
+				uint32_t n = 0, c;
+				mm_analysis_explain(gen->analysis, number, is_called, cs, pani,
+				                    cands, 32, &n);
+				if (!n) {
+					stream->write_function(stream, "  candidates: (none)\n");
+				}
+				for (c = 0; c < n; c++) {
+					stream->write_function(stream,
+						"  candidate: source=%s entry_id=%lld priority=%d match_len=%d%s\n",
+						cands[c].source, (long long)cands[c].id,
+						cands[c].priority, cands[c].match_len,
+						cands[c].winner ? "  <- WINNER" : "");
+				}
+				if (n > 1) {
+					stream->write_function(stream,
+						"  ordering: priority DESC, match_len DESC, entry_id ASC\n");
+				}
 			}
 			mm_config_release(gen);
 		}
@@ -855,7 +877,7 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load)
 				   "Run the MMTel service pipeline on an ISC leg",
 				   mmtel_inbound_function, "direction=orig|term", SAF_SUPPORT_NOMEDIA);
 	SWITCH_ADD_API(api_interface, "mmtel", "MMTel AS API", mmtel_api_function,
-				   "status|anchors|reload|na-sync|flush_cache [impu]|analyze <number> [calling|called] [call-source=<cs>] [pani=<hdr>]|mwi <impu> messages-waiting=yes|no [voice-new=N voice-old=N account=<uri>]|register <impu> contact=<uri> [expires=N gruu=<uri> q=.. call-id=.. associated=impu,impu]|unregister <impu> [contact=<uri>]|reg <impu>|stir|li|imssf|ha probe");
+				   "status|anchors|reload|na-sync|flush_cache [impu]|analyze <number> [calling|called] [call-source=<cs>] [pani=<hdr>] [candidates]|mwi <impu> messages-waiting=yes|no [voice-new=N voice-old=N account=<uri>]|register <impu> contact=<uri> [expires=N gruu=<uri> q=.. call-id=.. associated=impu,impu]|unregister <impu> [contact=<uri>]|reg <impu>|stir|li|imssf|ha probe");
 	switch_event_reserve_subclass(MM_IMSSF_EVENT_SUBCLASS);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_charging_on_hangup, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_anchor_on_hangup, NULL);

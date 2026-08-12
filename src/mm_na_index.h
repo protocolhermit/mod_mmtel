@@ -157,6 +157,31 @@ void               mm_na_index_status(const mm_na_index_t *ix, switch_stream_han
  * entry by mm_na_better(), or NULL. */
 mm_na_entry_t *mm_na_dnset_lookup(const mm_na_dnset_idx_t *set, const char *number);
 
+/* One candidate considered during a lookup, for `mmtel analyze … candidates`. */
+typedef struct {
+	const char *source;      /* "exact" | "prefix" | "range" | "regex" */
+	int64_t     id;
+	int         priority;
+	int         match_len;
+	int         match_type;
+	int         winner;      /* 1 on the entry mm_na_dnset_lookup() would return */
+} mm_na_cand_t;
+
+/* Diagnostic sibling of mm_na_dnset_lookup(): reports every structure that
+ * produced a candidate, so an operator can see WHY a short high-priority prefix
+ * beat a specific number instead of inferring it from a misroute.
+ *
+ * Reports each structure's best candidate plus every regex that matched -- not
+ * every row that could conceivably match. Overlapping ranges are already
+ * flattened to one winner per span at build time (§7.4), so a losing range is
+ * genuinely gone; it could only ever have been masked by another range, and
+ * that comparison was already resolved correctly.
+ *
+ * Off the call path: unlike the lookup, this executes every regex. Returns the
+ * number of candidates written, capped at max. */
+uint32_t mm_na_dnset_explain(const mm_na_dnset_idx_t *set, const char *number,
+                             mm_na_cand_t *out, uint32_t max);
+
 /* Location resolution inputs, exposed so mm_analysis.c can drive them. */
 typedef struct {
 	mm_na_re_t  access_type_re;

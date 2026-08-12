@@ -247,4 +247,55 @@ rebuilds_after=$($FS_CLI -x "mmtel status" | sed -n 's/.*rebuilds=\([0-9]*\).*/\
 [ "$rebuilds_after" -eq "$rebuilds_before" ] \
 	|| fail "50 no-op invalidations caused $((rebuilds_after - rebuilds_before)) rebuilds"
 
+
+# --- Task 7: priority inversion is visible, not silent ------------------------
+# A clean corpus must lint clean.
+lint=$(sqlite3 "$NA_DB" < sql/na_lint.sql)
+[ -z "$lint" ] || fail "lint reports an inversion in the converted corpus: $lint"
+
+# Now provision the exact inversion §7.1 describes: a short, high-priority
+# prefix over a specific exact DN that already exists in the delhi set.
+set_id=$(sqlite3 "$NA_DB" "SELECT dn_set_id FROM na_dn_entry WHERE pattern = '+911140449999';")
+max_id=$(sqlite3 "$NA_DB" "SELECT MAX(id) FROM na_dn_entry;")
+inv_id=$((max_id + 1))
+rev=$(sqlite3 "$NA_DB" "SELECT revision FROM na_config WHERE id = 1;")
+rev=$((rev + 1))
+sqlite3 "$NA_DB" "INSERT INTO na_dn_entry (id, dn_set_id, match_type, pattern, priority, category, enabled)
+                  VALUES ($inv_id, $set_id, 2, '+9111', 100, 'masking', 1);
+                  UPDATE na_config SET revision = $rev WHERE id = 1;"
+
+lint=$(sqlite3 "$NA_DB" < sql/na_lint.sql)
+case "$lint" in *"+9111"*) ;; *) fail "lint did not flag the provisioned inversion" ;; esac
+
+# Wait on entry_id=$inv_id in the candidate list, not on category: na_plan_rule
+# id=1 (plan 'local', called direction, ^\+9111\d{8}$) unconditionally
+# overwrites res.category for this number on every analyze (see Task 2's note),
+# and the candidate lines below don't print category at all. entry_id is
+# unique and guaranteed new, so it proves the insert has loaded either way.
+n=0
+while [ $n -lt 30 ]; do
+	out=$($FS_CLI -x "mmtel analyze +911140449999 called call-source=csDelhi candidates")
+	case "$out" in *"entry_id=$inv_id"*) break ;; esac
+	sleep 0.5
+	n=$((n + 1))
+done
+[ $n -lt 30 ] || fail "the masking prefix was never picked up"
+
+out=$($FS_CLI -x "mmtel analyze +911140449999 called call-source=csDelhi candidates")
+case "$out" in
+	*"source=prefix"*) ;;
+	*) fail "candidate list does not show the masking prefix: $out" ;;
+esac
+case "$out" in
+	*"source=exact"*) ;;
+	*) fail "candidate list does not show the masked exact entry: $out" ;;
+esac
+echo "$out" | grep 'source=prefix' | grep -q 'WINNER' \
+	|| fail "candidate list does not mark the high-priority prefix as the winner"
+
+# Put the corpus back so a re-run of this script starts clean.
+rev=$((rev + 1))
+sqlite3 "$NA_DB" "DELETE FROM na_dn_entry WHERE id = $inv_id;
+                  UPDATE na_config SET revision = $rev WHERE id = 1;"
+
 echo "test_live_update: all assertions passed"
