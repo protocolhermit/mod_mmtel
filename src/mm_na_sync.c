@@ -1,0 +1,216 @@
+#include "mm_na_sync.h"
+#include "mm_config.h"
+#include "mm_analysis.h"
+#include "mm_na_db.h"
+
+/* Consecutive failed cycles before the log escalates from DEBUG to WARNING.
+ * One failed poll is a blip; three in a row means this node is drifting and
+ * somebody should know before it shows up as a misroute. */
+#define MM_NA_SYNC_FAIL_WARN 3
+
+static struct {
+	switch_mutex_t      *mutex;
+	switch_thread_cond_t *cond;
+	switch_thread_t     *thread;
+	int                  running;
+	int                  kicked;        /* a wake arrived; deadline is armed */
+	switch_time_t        deadline;      /* usec; 0 = no debounce pending */
+
+	/* statistics, read by mmtel status */
+	time_t   last_attempt;
+	time_t   last_ok;
+	uint32_t cycles;
+	uint32_t rebuilds;
+	uint32_t failures;
+	int      fail_run;
+	char     last_err[256];
+} S;
+
+/* One synchronisation cycle. Returns SWITCH_STATUS_SUCCESS when the node is
+ * known to be current, which includes "nothing had changed". */
+static switch_status_t sync_once(char *errbuf, size_t errlen)
+{
+	mm_cfg_gen_t *gen = mm_config_acquire();
+	int64_t db_rev = 0, my_rev = 0;
+	switch_status_t st = SWITCH_STATUS_SUCCESS;
+	int rebuilt = 0;
+
+	errbuf[0] = '\0';
+	if (!gen || !gen->analysis || zstr(gen->na_dsn)) {
+		switch_snprintf(errbuf, errlen, "no number-analysis configuration");
+		if (gen) mm_config_release(gen);
+		return SWITCH_STATUS_FALSE;
+	}
+
+	if (mm_na_db_revision(gen->na_dsn, &db_rev, errbuf, errlen)
+	    != SWITCH_STATUS_SUCCESS) {
+		st = SWITCH_STATUS_FALSE;
+		goto done;
+	}
+
+	my_rev = mm_analysis_revision(gen->analysis);
+	if (db_rev <= my_rev) goto done;   /* current */
+
+	if (mm_analysis_reload(gen->analysis, gen->na_dsn, errbuf, errlen)
+	    != SWITCH_STATUS_SUCCESS) {
+		st = SWITCH_STATUS_FALSE;
+		goto done;
+	}
+	rebuilt = 1;
+	switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE,
+	                  "mmtel: number-analysis resynced, revision %lld -> %lld\n",
+	                  (long long)my_rev, (long long)db_rev);
+
+done:
+	mm_config_release(gen);
+
+	switch_mutex_lock(S.mutex);
+	S.cycles++;
+	S.last_attempt = switch_epoch_time_now(NULL);
+	if (rebuilt) S.rebuilds++;
+	if (st == SWITCH_STATUS_SUCCESS) {
+		S.last_ok = S.last_attempt;
+		S.fail_run = 0;
+		S.last_err[0] = '\0';
+	} else {
+		S.failures++;
+		S.fail_run++;
+		switch_copy_string(S.last_err, errbuf, sizeof(S.last_err));
+	}
+	switch_mutex_unlock(S.mutex);
+
+	if (st != SWITCH_STATUS_SUCCESS) {
+		/* Fail-closed: the previous index is still live and still serving.
+		 * This is a staleness warning, not a call-affecting error. */
+		switch_log_printf(SWITCH_CHANNEL_LOG,
+		                  S.fail_run >= MM_NA_SYNC_FAIL_WARN
+		                      ? SWITCH_LOG_WARNING : SWITCH_LOG_DEBUG,
+		                  "mmtel: number-analysis sync failed (%d in a row): %s\n",
+		                  S.fail_run, errbuf);
+	}
+	return st;
+}
+
+/* How long to sleep before the next cycle: the debounce deadline if one is
+ * armed, otherwise the poll interval. */
+static switch_interval_time_t next_wait_us(void)
+{
+	mm_cfg_gen_t *gen = mm_config_acquire();
+	int poll_secs = gen ? gen->na_poll_secs : 30;
+	switch_interval_time_t wait;
+	if (gen) mm_config_release(gen);
+
+	/* poll-interval="0" disables polling, but the thread must still wake for
+	 * kicks, so it parks on a long timeout rather than forever. */
+	wait = (switch_interval_time_t)(poll_secs > 0 ? poll_secs : 3600) * 1000000;
+
+	switch_mutex_lock(S.mutex);
+	if (S.deadline) {
+		switch_time_t now = switch_micro_time_now();
+		wait = S.deadline > now ? (switch_interval_time_t)(S.deadline - now) : 0;
+	}
+	switch_mutex_unlock(S.mutex);
+	return wait;
+}
+
+static void *SWITCH_THREAD_FUNC sync_run(switch_thread_t *thread, void *obj)
+{
+	char err[256];
+	(void)thread; (void)obj;
+
+	while (S.running) {
+		switch_interval_time_t wait = next_wait_us();
+
+		switch_mutex_lock(S.mutex);
+		if (S.running && wait > 0)
+			switch_thread_cond_timedwait(S.cond, S.mutex, wait);
+		S.kicked = 0;
+		S.deadline = 0;
+		switch_mutex_unlock(S.mutex);
+
+		if (!S.running) break;
+		sync_once(err, sizeof(err));
+	}
+	return NULL;
+}
+
+switch_status_t mm_na_sync_start(switch_memory_pool_t *pool)
+{
+	switch_threadattr_t *attr = NULL;
+
+	memset(&S, 0, sizeof(S));
+	switch_mutex_init(&S.mutex, SWITCH_MUTEX_NESTED, pool);
+	switch_thread_cond_create(&S.cond, pool);
+	S.running = 1;
+
+	switch_threadattr_create(&attr, pool);
+	switch_threadattr_detach_set(attr, 0);      /* joinable: stop() waits for it */
+	switch_threadattr_stacksize_set(attr, SWITCH_THREAD_STACKSIZE);
+	if (switch_thread_create(&S.thread, attr, sync_run, NULL, pool)
+	    != SWITCH_STATUS_SUCCESS) {
+		S.running = 0;
+		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_ERROR,
+		                  "mmtel: cannot start the number-analysis sync thread\n");
+		return SWITCH_STATUS_FALSE;
+	}
+	return SWITCH_STATUS_SUCCESS;
+}
+
+void mm_na_sync_stop(void)
+{
+	switch_status_t st;
+	if (!S.thread) return;
+	switch_mutex_lock(S.mutex);
+	S.running = 0;
+	switch_thread_cond_signal(S.cond);
+	switch_mutex_unlock(S.mutex);
+	/* Join rather than detach: this .so is about to unmap, and a thread still
+	 * executing sync_run() through freed code is the classic module-unload
+	 * crash. */
+	switch_thread_join(&st, S.thread);
+	S.thread = NULL;
+}
+
+void mm_na_sync_kick(void)
+{
+	if (!S.running) return;
+	switch_mutex_lock(S.mutex);
+	if (!S.kicked) {
+		mm_cfg_gen_t *gen = mm_config_acquire();
+		int deb = gen ? gen->na_debounce_ms : 1000;
+		if (gen) mm_config_release(gen);
+		/* Leading-edge window: the first kick sets the deadline and later ones
+		 * inside the window do not push it out. A rolling window would let a
+		 * steady stream of invalidations starve the rebuild indefinitely. */
+		S.kicked = 1;
+		S.deadline = switch_micro_time_now() + (switch_time_t)deb * 1000;
+		switch_thread_cond_signal(S.cond);
+	}
+	switch_mutex_unlock(S.mutex);
+}
+
+void mm_na_sync_now(char *errbuf, size_t errlen)
+{
+	sync_once(errbuf, errlen);
+}
+
+void mm_na_sync_status(switch_stream_handle_t *stream)
+{
+	time_t now = switch_epoch_time_now(NULL);
+	char age[32];
+
+	switch_mutex_lock(S.mutex);
+	/* last-sync-age is the number a monitoring check alerts on: it is how far
+	 * this node could be behind the database (§7.3). "never" means the node has
+	 * not had a single successful cycle since load. */
+	if (S.last_ok) switch_snprintf(age, sizeof(age), "%llds", (long long)(now - S.last_ok));
+	else           switch_copy_string(age, "never", sizeof(age));
+
+	stream->write_function(stream,
+		"number-analysis sync: thread=%s last-sync-age=%s cycles=%u rebuilds=%u "
+		"failures=%u fail-run=%d last-error=%s\n",
+		S.running ? "running" : "stopped", age,
+		S.cycles, S.rebuilds, S.failures, S.fail_run,
+		S.last_err[0] ? S.last_err : "(none)");
+	switch_mutex_unlock(S.mutex);
+}

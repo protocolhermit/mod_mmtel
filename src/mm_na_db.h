@@ -114,4 +114,9 @@ typedef struct {
 switch_status_t mm_na_db_load(const char *dsn, switch_memory_pool_t *pool,
                               mm_na_rows_t **out, char *errbuf, size_t errlen);
 
+/* Read na_config.revision only. This runs on the sync thread every poll
+ * interval, so it deliberately does not touch any other table. */
+switch_status_t mm_na_db_revision(const char *dsn, int64_t *out,
+                                  char *errbuf, size_t errlen);
+
 #endif

@@ -3,6 +3,7 @@
 #include "mm_redis.h"
 #include "mm_config.h"
 #include "mm_analysis.h"
+#include "mm_na_sync.h"
 #include "mm_profile.h"
 #include "mm_services.h"
 #include "mm_charging.h"
@@ -420,6 +421,7 @@ SWITCH_STANDARD_API(mmtel_api_function)
 			stream->write_function(stream, "conference: mode=%s factory-match=%s room-prefix=%s\n",
 				mm_media_mode(gen), gen->st.conf_factory_match, gen->st.conf_room_prefix);
 			if (gen->analysis) mm_analysis_status(gen->analysis, stream);
+			mm_na_sync_status(stream);
 			mm_resolve_status(gen, stream);
 			{
 				mm_emerg_cfg_t *e = &gen->emerg;
@@ -612,6 +614,11 @@ SWITCH_STANDARD_API(mmtel_api_function)
 		} else {
 			stream->write_function(stream, "-ERR reload failed (%s), kept previous config\n", err);
 		}
+	} else if (!strcasecmp(argv[0], "na-sync")) {
+		char err[256] = "";
+		mm_na_sync_now(err, sizeof(err));
+		if (err[0]) stream->write_function(stream, "-ERR sync failed (%s), kept previous index\n", err);
+		else        stream->write_function(stream, "+OK synced\n");
 	} else if (!strcasecmp(argv[0], "mwi")) {
 		const char *impu = argv[1], *waiting = NULL, *vnew = NULL, *vold = NULL, *acct = NULL;
 		int i;
@@ -841,12 +848,13 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load)
 			return SWITCH_STATUS_GENERR;
 		}
 	}
+	mm_na_sync_start(pool);
 
 	SWITCH_ADD_APP(app_interface, "mmtel_inbound", "MMTel AS inbound call pipeline",
 				   "Run the MMTel service pipeline on an ISC leg",
 				   mmtel_inbound_function, "direction=orig|term", SAF_SUPPORT_NOMEDIA);
 	SWITCH_ADD_API(api_interface, "mmtel", "MMTel AS API", mmtel_api_function,
-				   "status|anchors|reload|flush_cache [impu]|analyze <number> [calling|called] [call-source=<cs>] [pani=<hdr>]|mwi <impu> messages-waiting=yes|no [voice-new=N voice-old=N account=<uri>]|register <impu> contact=<uri> [expires=N gruu=<uri> q=.. call-id=.. associated=impu,impu]|unregister <impu> [contact=<uri>]|reg <impu>|stir|li|imssf|ha probe");
+				   "status|anchors|reload|na-sync|flush_cache [impu]|analyze <number> [calling|called] [call-source=<cs>] [pani=<hdr>]|mwi <impu> messages-waiting=yes|no [voice-new=N voice-old=N account=<uri>]|register <impu> contact=<uri> [expires=N gruu=<uri> q=.. call-id=.. associated=impu,impu]|unregister <impu> [contact=<uri>]|reg <impu>|stir|li|imssf|ha probe");
 	switch_event_reserve_subclass(MM_IMSSF_EVENT_SUBCLASS);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_charging_on_hangup, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_anchor_on_hangup, NULL);
@@ -882,6 +890,7 @@ SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown)
 	switch_event_unbind_callback(mm_reg_on_register);
 	mm_charging_shutdown();   /* cancel pending quota tasks before this .so unmaps */
 	mm_anchor_shutdown();
+	mm_na_sync_stop();        /* before mm_config_shutdown(): the sync thread dereferences config generations */
 	mm_config_shutdown();
 	mm_redis_shutdown();
 	switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE, "mmtel: shutdown complete\n");

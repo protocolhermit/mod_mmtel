@@ -535,6 +535,10 @@ switch_status_t mm_config_load_and_swap(int startup, char *errbuf, size_t errlen
 		switch_xml_t na = switch_xml_child(cfg, "number-analysis");
 		switch_xml_t db = na ? switch_xml_child(na, "db") : NULL;
 		const char *dsn = db ? switch_xml_attr(db, "dsn") : NULL;
+		const char *poll = db ? switch_xml_attr(db, "poll-interval") : NULL;
+		const char *deb  = db ? switch_xml_attr(db, "debounce-ms") : NULL;
+		const char *chan = db ? switch_xml_attr(db, "channel") : NULL;
+
 		if (na && zstr(dsn)) {
 			switch_snprintf(errbuf, errlen,
 			                "<number-analysis> needs a <db dsn=\"...\"/> element");
@@ -542,6 +546,17 @@ switch_status_t mm_config_load_and_swap(int startup, char *errbuf, size_t errlen
 		}
 		if (!zstr(dsn))
 			switch_copy_string(gen->na_dsn, dsn, sizeof(gen->na_dsn));
+
+		/* Defaults are the spec's: a 30s safety-net poll and a 1s debounce.
+		 * poll-interval="0" turns polling off, which is only ever right in a
+		 * test rig -- it removes the mechanism that bounds staleness. */
+		gen->na_poll_secs  = zstr(poll) ? 30   : atoi(poll);
+		gen->na_debounce_ms = zstr(deb) ? 1000 : atoi(deb);
+		if (gen->na_poll_secs   < 0) gen->na_poll_secs = 30;
+		if (gen->na_debounce_ms < 0) gen->na_debounce_ms = 1000;
+		switch_copy_string(gen->na_channel,
+		                   zstr(chan) ? "mmtel:na:invalidate" : chan,
+		                   sizeof(gen->na_channel));
 	}
 	if (build_analysis(cfg, gen, errbuf, errlen) != SWITCH_STATUS_SUCCESS) goto fail;
 	if (parse_identity(cfg, &gen->identity, errbuf, errlen) != SWITCH_STATUS_SUCCESS) goto fail;

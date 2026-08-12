@@ -52,4 +52,40 @@ growth=$((rss_after - rss_before))
 $FS_CLI -x "mmtel analyze +911140449999 called call-source=csDelhi" \
 	| grep -q 'operator=airtel' || fail "metadata lost after repeated reloads"
 
+# --- Task 2: the revision poll picks up a change with no reload ----------------
+# Retarget an existing entry's tags and bump the config revision. Nothing calls
+# `mmtel reload`; only the poll can make this visible.
+#
+# ponytail: this uses `tags`, not `category` as an earlier draft did -- the
+# 'local' plan has a called-direction rule (^\+9111\d{8}$) that always matches
+# this number and overwrites res.category with the plan rule's own category,
+# so a na_dn_entry.category edit could never surface in `mmtel analyze` output
+# regardless of whether the poll worked. `tags` is copied from the winning
+# entry with no plan-rule override, so it actually proves the poll path.
+before=$($FS_CLI -x "mmtel status" | awk '/number-analysis revision:/ {print $3}')
+[ -n "$before" ] || fail "mmtel status does not report a number-analysis revision"
+
+sqlite3 "$NA_DB" "UPDATE na_dn_entry SET tags = 'poll-proof'
+                  WHERE pattern = '+911140449999';
+                  UPDATE na_config SET revision = revision + 1 WHERE id = 1;"
+
+# poll-interval is 2s in the sandbox; 15s is generous headroom on a loaded box.
+n=0
+while [ $n -lt 30 ]; do
+	out=$($FS_CLI -x "mmtel analyze +911140449999 called call-source=csDelhi")
+	case "$out" in *poll-proof*) break ;; esac
+	sleep 0.5
+	n=$((n + 1))
+done
+[ $n -lt 30 ] || fail "revision poll did not apply the change within 15s"
+
+after=$($FS_CLI -x "mmtel status" | awk '/number-analysis revision:/ {print $3}')
+[ "$after" -gt "$before" ] || fail "reported revision did not advance ($before -> $after)"
+
+$FS_CLI -x "mmtel status" | grep -q 'number-analysis sync: thread=running' \
+	|| fail "sync thread is not reported as running"
+
+# `mmtel na-sync` must be a no-op when the node is already current.
+$FS_CLI -x "mmtel na-sync" | grep -q '+OK' || fail "manual na-sync failed"
+
 echo "test_live_update: all assertions passed"

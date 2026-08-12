@@ -187,7 +187,10 @@
            the sandbox's own legacy fixture (its data differs from
            docs/samples). Rebuilt on every sandbox start. -->
       <number-analysis>
-        <db dsn="sqlite:///tmp/mm_fs/db/mmtel_na.db"/>
+        <db dsn="sqlite:///tmp/mm_fs/db/mmtel_na.db"
+            poll-interval="2"
+            debounce-ms="200"
+            channel="mmtel:na:invalidate"/>
       </number-analysis>
       <emergency service-urn-prefix="urn:service:sos" upstream-marker-var="sip_h_P-Emergency" charge="false">
         <number>112</number>

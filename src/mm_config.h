@@ -148,6 +148,9 @@ typedef struct mm_cfg_gen {
 	mm_ics_cfg_t ics;                /* ICS: I2 ingress trust config */
 	char source[16];                /* "xml" | "redis" */
 	char na_dsn[256];               /* DB connection string for number-analysis; Task 10 populates */
+	int  na_poll_secs;              /* na_config.revision poll cadence; 0 disables polling */
+	int  na_debounce_ms;            /* collapse a burst of invalidations into one rebuild */
+	char na_channel[64];            /* redis pub/sub channel carrying invalidation hints */
 } mm_cfg_gen_t;
 
 switch_status_t mm_config_init(switch_memory_pool_t *pool);

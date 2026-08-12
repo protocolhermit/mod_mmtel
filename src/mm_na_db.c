@@ -315,3 +315,42 @@ done:
 	switch_cache_db_release_db_handle(&dbh);
 	return st;
 }
+
+static int cb_revision(void *pArg, int argc, char **argv, char **cols)
+{
+	int64_t *out = pArg;
+	(void)argc; (void)cols;
+	*out = to_i64(argv[0]);
+	return 0;
+}
+
+switch_status_t mm_na_db_revision(const char *dsn, int64_t *out,
+                                  char *errbuf, size_t errlen)
+{
+	switch_cache_db_handle_t *dbh = NULL;
+	char *err = NULL;
+	switch_status_t st = SWITCH_STATUS_FALSE;
+
+	*out = 0;
+	if (zstr(dsn)) {
+		switch_snprintf(errbuf, errlen, "no dsn configured");
+		return SWITCH_STATUS_FALSE;
+	}
+	if (switch_cache_db_get_db_handle_dsn(&dbh, dsn) != SWITCH_STATUS_SUCCESS) {
+		switch_snprintf(errbuf, errlen, "cannot open dsn '%s'", dsn);
+		return SWITCH_STATUS_FALSE;
+	}
+	if (switch_cache_db_execute_sql_callback(dbh,
+	        "SELECT revision FROM na_config WHERE id = 1",
+	        cb_revision, out, &err) != SWITCH_STATUS_SUCCESS) {
+		switch_snprintf(errbuf, errlen, "na_config revision read failed: %s",
+		                err ? err : "?");
+		goto done;
+	}
+	st = SWITCH_STATUS_SUCCESS;
+
+done:
+	switch_safe_free(err);
+	switch_cache_db_release_db_handle(&dbh);
+	return st;
+}
