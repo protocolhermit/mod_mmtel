@@ -151,86 +151,84 @@ Single-endpoint (no HA): omit the whole `<ha>` block — the `redis-host`/
 
 The digit-analysis engine ([`mm_analysis.c`](../src/mm_analysis.c)) resolves a
 caller's location to a **DN-set**, matches the dialled number against that set,
-and applies a numbering **plan** (normalisation + category tagging). Three
-child sections:
-
-#### 2.3.1 `<location-resolution>`
-
-Maps the call's access-network location to a DN-set.
-
-| Element | Attributes | Purpose |
-|---------|------------|---------|
-| `<pani-rule>` | `access-type`, `param`, `match` (PCRE, validated), `token` | Extracts a location `token` from a P-Access-Network-Info value for a given access type. All four attributes are required. |
-| `<combine>` | `call-source`, `token` (or `*`), `location` | Maps a (call-source, token) pair to a named `location`. `token="*"` is the wildcard for that call-source. |
-| `<map>` | `location`, `dn-set` | Maps a resolved `location` to the DN-set to use. |
-| `<default>` | `dn-set` | DN-set when nothing else matches (defaults to `default`). |
-
-Resolution order for a call: `pani-rule` extracts a token → `combine` turns
-(call-source, token) into a location → `map` turns location into a DN-set →
-else `default`.
+and applies a numbering **plan** (normalisation + category tagging).
+Configuration is DB-driven; the `<number-analysis>` element takes a single
+child `<db dsn="..."/>`.
 
 ```xml
-<location-resolution>
-  <pani-rule access-type="3GPP-E-UTRAN-FDD" param="utran-cell-id-3gpp"
-             match="^(\d{5})" token="$1"/>
-  <combine call-source="csDelhi" token="40587" location="delhi-lte"/>
-  <combine call-source="csDelhi" token="*"     location="delhi-any"/>
-  <map location="delhi-lte" dn-set="delhi"/>
-  <map location="delhi-any" dn-set="delhi"/>
-  <default dn-set="default"/>
-</location-resolution>
+<number-analysis>
+  <db dsn="sqlite:///var/lib/mmtel/na.db"/>
+</number-analysis>
 ```
 
-#### 2.3.2 `<local-dn-sets>` — number membership
+The DSN uses FreeSWITCH `switch_cache_db` syntax: `sqlite:///absolute/path` for
+SQLite, `odbc://dsn:user:pass` for an ODBC source.
 
-Each `<local-dn-set name=... plan=...>` groups the numbers considered "local"
-for a location, and names the `plan` (default `local`) applied to them.
-Children `<dn>` add members four ways:
+#### 2.3.1 Schema
 
-| `<dn>` attribute(s) | Meaning |
-|---------------------|---------|
-| `number="+91..."` | A single exact E.164 number. |
-| `prefix="+9111..."` | A dialling prefix (longest-prefix match). |
-| `range-start=... range-end=...` | An inclusive numeric range. |
-| `file="/path/to/list.txt"` | Load exact numbers from a file, one per line. Overlong lines are skipped; the load **fails** if the file can't be opened. |
+The database schema lives in [`sql/na_schema.sql`](../sql/na_schema.sql). The
+key tables are:
 
-```xml
-<local-dn-sets>
-  <local-dn-set name="delhi" plan="local">
-    <dn prefix="+91114044"/>
-    <dn number="+911140449999"/>
-    <dn range-start="+911140445200" range-end="+911140445299"/>
-    <dn file="/etc/mmtel/dn_delhi.txt"/>
-  </local-dn-set>
-  <local-dn-set name="default" plan="local">
-    <dn prefix="+9111"/>
-  </local-dn-set>
-</local-dn-sets>
+| Table | Purpose |
+|-------|---------|
+| `na_config` | Global config row: `default_dn_set_id`, `global_plan_id`, `revision`. |
+| `na_plan` | Named numbering plan; `fallback_plan_id` chains plans when no rule matches (depth ≤ 4, cycles rejected at build time). |
+| `na_plan_rule` | One rule per row: `direction` (0=both, 1=calling, 2=called), `match_mode` (2=plain regex, 3=substitute), `match_expr`, `replace_tpl`, `category`, `priority`, `seq`. Rules are evaluated `priority DESC, seq ASC`; first match wins. |
+| `na_dn_set` | Named DN-set linked to a plan. |
+| `na_dn_entry` | DN membership entry: `match_type` 1=exact, 2=prefix, 3=range, 4=regex. |
+| `na_dn_entry_attr` | Per-entry key/value metadata, surfaced as `mmtel_meta_<key>` channel variables on a match. |
+| `na_pani_rule` | Extracts a location token from `P-Access-Network-Info`. |
+| `na_location_rule` | Maps (call-source, token) to a location string; `token_re IS NULL` = wildcard, ranked by `priority DESC`. |
+| `na_location_map` | Maps a location string to a DN-set. |
+| `na_change_log` | Audit/delta log for Part 2 live-update (not read by Part 1). |
+
+#### 2.3.2 Migration from XML
+
+Use `tools/na_convert.py` to convert a legacy `<number-analysis>` XML block:
+
+```sh
+python3 tools/na_convert.py docs/samples/mmtel-number-analysis-legacy.xml > na.sql
+sqlite3 /var/lib/mmtel/na.db < sql/na_schema.sql
+sqlite3 /var/lib/mmtel/na.db < na.sql
 ```
 
-#### 2.3.3 `<plan>` — normalisation & categorisation rules
+The converter aborts if a `<dn file="...">` path is unreadable, preventing a
+silently incomplete migration. See [`docs/samples/mmtel-number-analysis-legacy.xml`](samples/mmtel-number-analysis-legacy.xml)
+for an example of the legacy XML format.
 
-Each `<plan name=...>` holds ordered `<rule>` elements applied in document
-order (first match wins per direction). A DN-set references a plan by name.
+#### 2.3.3 Numbering plan rules
 
-| `<rule>` attribute | Type | Purpose |
-|--------------------|------|---------|
-| `direction` | `calling`\|`called`\|`both` | Which party the rule applies to (`both` = default). |
-| `match` | PCRE (validated, required) | Pattern to match the number. Load fails on a bad regex. |
-| `replace` | string | Optional rewrite (backrefs `$1`… allowed), e.g. normalise `00` → `+`. |
-| `category` | string | Tag applied to the number (`local`, `national`, `international`, `helpline`, …). Categories drive downstream triggers (LNP/ENUM/charging). |
+Rules in `na_plan_rule` are evaluated in `priority DESC, seq ASC` order,
+filtered by `direction`. The first match wins. If no rule matches in the
+selected plan, the engine follows `na_plan.fallback_plan_id` (up to 4 hops).
 
-Max rules per plan is bounded (`MM_MAX_RULES`); exceeding it fails the load.
+| `direction` value | Applies to |
+|-------------------|------------|
+| 0 | Both calling and called |
+| 1 | Calling party only |
+| 2 | Called party only |
 
-```xml
-<plan name="global-dn">
-  <rule direction="both"   match="^00(\d+)$"       replace="+$1"   category="international"/>
-  <rule direction="both"   match="^0([1-9]\d{9})$" replace="+91$1" category="national"/>
-  <rule direction="called" match="^116\d{2}$"                      category="helpline"/>
-  <rule direction="called" match="^\+91\d+$"                       category="national"/>
-  <rule direction="called" match="^\+\d+$"                         category="international"/>
-</plan>
-```
+| `match_mode` value | Meaning |
+|--------------------|---------|
+| 2 | Plain PCRE match (no substitution) |
+| 3 | PCRE match with backreference substitution (`replace_tpl`, e.g. `+$1`) |
+
+#### 2.3.4 DN-set membership
+
+`mm_na_dnset_lookup()` resolves membership in four tiers, best match by
+`(priority DESC, match_len DESC, id ASC)`:
+
+1. **Exact hash** (`match_type=1`) — O(1).
+2. **Prefix trie** (`match_type=2`) — longest-prefix-first, O(digits).
+3. **Range segments** (`match_type=3`) — sorted array, binary search, O(log n).
+4. **Regex list** (`match_type=4`) — evaluated in priority order.
+
+#### 2.3.5 Reload
+
+After updating the database, run `mmtel reload` (or `reload mod_mmtel` from
+`fs_cli`) to rebuild the in-memory index from the new DB content. A failed
+build (bad regex, missing tables, cycle in fallback chain) leaves the current
+config untouched and returns an error string.
 
 ### 2.4 `<emergency>` — emergency sessions (SP7)
 
@@ -579,3 +577,7 @@ Runtime results land in channel variables: `${diameter_result}`,
 
 - [`samples/mmtel.conf.xml`](samples/mmtel.conf.xml) — every section, commented.
 - [`samples/diameter.conf.xml`](samples/diameter.conf.xml) — Sh + Ro, commented.
+- [`samples/mmtel-number-analysis-legacy.xml`](samples/mmtel-number-analysis-legacy.xml) — legacy `<number-analysis>` XML, for migration reference only.
+- [`../sql/na_schema.sql`](../sql/na_schema.sql) — number-analysis DB schema.
+- [`../sql/na_sample.sql`](../sql/na_sample.sql) — populated sample DB matching the legacy XML fixture.
+- [`../tools/na_convert.py`](../tools/na_convert.py) — XML-to-DB migration tool.

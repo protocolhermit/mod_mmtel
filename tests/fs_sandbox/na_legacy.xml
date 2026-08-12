@@ -1,0 +1,59 @@
+<?xml version="1.0"?>
+<!--
+  Sandbox number-analysis fixture, in the LEGACY XML form.
+
+  start_fs.sh converts this with tools/na_convert.py and loads the result into
+  the sandbox's SQLite database, so the sandbox seeds its own routing data and
+  does not depend on any test having run first.
+
+  This is deliberately a separate fixture from
+  docs/samples/mmtel-number-analysis-legacy.xml: the sandbox's data differs:
+  it maps the bare csDelhi call-source to the delhi dn-set, its `default` dn-set
+  uses prefix +91114044 rather than +9111, and its dn file= points at the
+  100k-entry file tests/run_integration.sh generates. The sipp scenarios depend
+  on those specifics.
+
+  Keeping it in legacy form rather than as pre-converted SQL means every sandbox
+  start exercises the converter, and there is one source of truth to edit.
+-->
+<configuration name="mmtel.conf" description="sandbox number analysis">
+  <number-analysis>
+    <location-resolution>
+      <pani-rule access-type="3GPP-E-UTRAN-FDD" param="utran-cell-id-3gpp" match="^(\d{5})" token="$1"/>
+      <combine call-source="csDelhi" token="40587" location="delhi-lte"/>
+      <combine call-source="csDelhi" token="*" location="delhi-any"/>
+      <map location="delhi-lte" dn-set="delhi"/>
+      <map location="delhi-any" dn-set="delhi"/>
+      <map location="csDelhi" dn-set="delhi"/>
+      <map location="csMumbai" dn-set="mumbai"/>
+      <default dn-set="default"/>
+    </location-resolution>
+    <local-dn-sets>
+      <local-dn-set name="delhi" plan="local">
+        <dn prefix="+91114044"/>
+        <dn number="+911140449999"/>
+        <dn range-start="+911140445200" range-end="+911140445299"/>
+        <dn file="/tmp/mm_fs/dn_delhi.txt"/>
+      </local-dn-set>
+      <local-dn-set name="mumbai" plan="local">
+        <dn prefix="+91224044"/>
+      </local-dn-set>
+      <local-dn-set name="default" plan="local">
+        <dn prefix="+91114044"/>
+      </local-dn-set>
+    </local-dn-sets>
+    <plan name="local">
+      <rule direction="called" match="^\+9111\d{8}$" category="local"/>
+      <rule direction="both" match="^\+9122\d{8}$" category="local"/>
+      <rule direction="both" match="^\+91\d{10}$" category="intra-local"/>
+      <rule direction="calling" match="^\+\d+$" category="local"/>
+    </plan>
+    <plan name="global-dn">
+      <rule direction="both" match="^00(\d+)$" replace="+$1" category="international"/>
+      <rule direction="both" match="^0([1-9]\d{9})$" replace="+91$1" category="national"/>
+      <rule direction="called" match="^116\d{2}$" category="helpline"/>
+      <rule direction="called" match="^\+91\d+$" category="national"/>
+      <rule direction="called" match="^\+\d+$" category="international"/>
+    </plan>
+  </number-analysis>
+</configuration>

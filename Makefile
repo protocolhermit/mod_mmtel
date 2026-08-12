@@ -47,4 +47,7 @@ test-sql:
 	./tests/sql/test_schema.sh
 	./tests/sql/test_convert.sh
 
-.PHONY: install clean test-unit test-sql
+test-integration:
+	./tests/sql/test_equivalence.sh
+
+.PHONY: install clean test-unit test-sql test-integration
