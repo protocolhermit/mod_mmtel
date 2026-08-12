@@ -224,7 +224,41 @@ static switch_status_t load_table(switch_cache_db_handle_t *dbh,
 	return SWITCH_STATUS_SUCCESS;
 }
 
+/* " AND dn_set_id IN (1,7,9)", or "" for no filter. Built from the ids of the
+ * already-loaded na_dn_set rows so nothing operator-supplied reaches the SQL
+ * text. A name that matches no enabled dn-set contributes nothing; the caller
+ * (mm_na_index_build_cow) rejects that case with a clearer message. */
+static const char *dnset_filter(switch_memory_pool_t *pool, mm_na_rows_t *rows,
+                                const char *const *dnsets, uint32_t dnset_count,
+                                const char *column)
+{
+	char *buf;
+	size_t used = 0;
+	uint32_t i, j;
+	int first = 1;
+
+	if (!dnsets || !dnset_count) return "";
+
+	buf = switch_core_alloc(pool, 2048);
+	used = (size_t)switch_snprintf(buf, 2048, " AND %s IN (", column);
+	for (i = 0; i < dnset_count; i++) {
+		for (j = 0; j < rows->dnset_count; j++) {
+			if (strcmp(rows->dnsets[j].name, dnsets[i])) continue;
+			used += (size_t)switch_snprintf(buf + used, 2048 - used, "%s%lld",
+			                                first ? "" : ",",
+			                                (long long)rows->dnsets[j].id);
+			first = 0;
+			break;
+		}
+	}
+	/* An empty IN () is not portable; -1 can never be a real id. */
+	if (first) used += (size_t)switch_snprintf(buf + used, 2048 - used, "-1");
+	switch_snprintf(buf + used, 2048 - used, ")");
+	return buf;
+}
+
 switch_status_t mm_na_db_load(const char *dsn, switch_memory_pool_t *pool,
+                              const char *const *dnsets, uint32_t dnset_count,
                               mm_na_rows_t **out, char *errbuf, size_t errlen)
 {
 	switch_cache_db_handle_t *dbh = NULL;
@@ -269,18 +303,28 @@ switch_status_t mm_na_db_load(const char *dsn, switch_memory_pool_t *pool,
 	     "SELECT id, name, plan_id FROM na_dn_set WHERE enabled = 1 ORDER BY id",
 	     mm_na_row_dnset_t, dnsets, dnset_count, cb_dnset);
 
-	LOAD("SELECT COUNT(*) FROM na_dn_entry WHERE enabled = 1",
-	     "SELECT id, dn_set_id, match_type, pattern, range_start, range_end, "
-	     "priority, specificity, rewrite_mode, rewrite_tpl, category, tags "
-	     "FROM na_dn_entry WHERE enabled = 1 ORDER BY id",
-	     mm_na_row_entry_t, entries, entry_count, cb_entry);
+	{
+		const char *ef = dnset_filter(pool, rows, dnsets, dnset_count, "dn_set_id");
+		const char *af = dnset_filter(pool, rows, dnsets, dnset_count, "e.dn_set_id");
+		char c1[2304], s1[2816], c2[2560], s2[2816];
 
-	LOAD("SELECT COUNT(*) FROM na_dn_entry_attr a JOIN na_dn_entry e "
-	     "ON a.entry_id = e.id WHERE e.enabled = 1",
-	     "SELECT a.entry_id, a.akey, a.avalue FROM na_dn_entry_attr a "
-	     "JOIN na_dn_entry e ON a.entry_id = e.id WHERE e.enabled = 1 "
-	     "ORDER BY a.entry_id, a.akey",
-	     mm_na_row_attr_t, attrs, attr_count, cb_attr);
+		switch_snprintf(c1, sizeof(c1),
+		    "SELECT COUNT(*) FROM na_dn_entry WHERE enabled = 1%s", ef);
+		switch_snprintf(s1, sizeof(s1),
+		    "SELECT id, dn_set_id, match_type, pattern, range_start, range_end, "
+		    "priority, specificity, rewrite_mode, rewrite_tpl, category, tags "
+		    "FROM na_dn_entry WHERE enabled = 1%s ORDER BY id", ef);
+		LOAD(c1, s1, mm_na_row_entry_t, entries, entry_count, cb_entry);
+
+		switch_snprintf(c2, sizeof(c2),
+		    "SELECT COUNT(*) FROM na_dn_entry_attr a JOIN na_dn_entry e "
+		    "ON a.entry_id = e.id WHERE e.enabled = 1%s", af);
+		switch_snprintf(s2, sizeof(s2),
+		    "SELECT a.entry_id, a.akey, a.avalue FROM na_dn_entry_attr a "
+		    "JOIN na_dn_entry e ON a.entry_id = e.id WHERE e.enabled = 1%s "
+		    "ORDER BY a.entry_id, a.akey", af);
+		LOAD(c2, s2, mm_na_row_attr_t, attrs, attr_count, cb_attr);
+	}
 
 	LOAD("SELECT COUNT(*) FROM na_plan WHERE enabled = 1",
 	     "SELECT id, name, fallback_plan_id FROM na_plan WHERE enabled = 1 ORDER BY id",
@@ -405,9 +449,18 @@ switch_status_t mm_na_db_changes(const char *dsn, int64_t since,
 	}
 	switch_safe_free(err);
 
-	/* No log at all, or the log starts after us: the rows that would have told
-	 * us what to narrow to no longer exist. Rebuild everything. */
-	if (!mc.have_rows || mc.min_rev > since) {
+	/* No log at all, or a gap below the first revision we still need: the rows
+	 * that would have told us what to narrow to no longer exist. Rebuild
+	 * everything.
+	 *
+	 * The first revision we have NOT yet applied is `since + 1`. Narrowing is
+	 * safe as long as the log still holds that row and everything above it, i.e.
+	 * min_rev <= since + 1. min_rev == since + 1 is the ordinary "one commit
+	 * since our last sync" case and MUST narrow -- guarding on min_rev > since
+	 * (rather than since + 1) is an off-by-one that promotes every single-change
+	 * delta to a full rebuild, making the whole per-dn-set COW path unreachable.
+	 * Only min_rev > since + 1 is a genuine gap (rows since+1..min_rev-1 pruned). */
+	if (!mc.have_rows || mc.min_rev > since + 1) {
 		out->full = 1;
 		st = SWITCH_STATUS_SUCCESS;
 		goto done;

@@ -133,4 +133,69 @@ done
 $FS_CLI -x "mmtel status" | grep -q 'number-analysis sync: .*rebuilds=[1-9]' \
 	|| fail "status reports no rebuilds after two applied changes"
 
+# --- Task 5: a dn-set-scoped change must not rebuild the other dn-sets ---------
+# `built@rev` in status is the revision each dn-set index was built from. After
+# a change scoped to 'delhi', delhi's must advance and every other dn-set's must
+# not -- that is the copy-on-write contract, and it is the only externally
+# visible difference between this task and a full rebuild.
+other_before=$($FS_CLI -x "mmtel status" | grep '^dn-set default:' | sed 's/.*built@rev //; s/)//')
+delhi_before=$($FS_CLI -x "mmtel status" | grep '^dn-set delhi:'   | sed 's/.*built@rev //; s/)//')
+[ -n "$other_before" ] || fail "status does not report built@rev for dn-set default"
+
+# tags, not category -- na_plan_rule id=1 (plan 'local', called direction,
+# ^\+9111\d{8}$) unconditionally overwrites res.category for this number on
+# every analyze, so a category edit can never surface here (see Task 2's note).
+rev=$(sqlite3 "$NA_DB" "SELECT revision FROM na_config WHERE id = 1;")
+rev=$((rev + 1))
+sqlite3 "$NA_DB" "UPDATE na_dn_entry SET tags = 'cow-proof'
+                  WHERE pattern = '+911140449999';
+                  INSERT INTO na_change_log (revision, scope, scope_key, changed_at)
+                  VALUES ($rev, 'dnset', 'delhi', CURRENT_TIMESTAMP);
+                  UPDATE na_config SET revision = $rev WHERE id = 1;"
+
+n=0
+while [ $n -lt 30 ]; do
+	out=$($FS_CLI -x "mmtel analyze +911140449999 called call-source=csDelhi")
+	case "$out" in *cow-proof*) break ;; esac
+	sleep 0.5
+	n=$((n + 1))
+done
+[ $n -lt 30 ] || fail "scoped rebuild did not apply within 15s"
+
+other_after=$($FS_CLI -x "mmtel status" | grep '^dn-set default:' | sed 's/.*built@rev //; s/)//')
+delhi_after=$($FS_CLI -x "mmtel status" | grep '^dn-set delhi:'   | sed 's/.*built@rev //; s/)//')
+[ "$other_after" = "$other_before" ] \
+	|| fail "clean dn-set 'default' was rebuilt ($other_before -> $other_after)"
+[ "$delhi_after" != "$delhi_before" ] \
+	|| fail "dirty dn-set 'delhi' was not rebuilt (still at $delhi_before)"
+
+# The adopted dn-set must still resolve correctly -- adoption shares pointers
+# across snapshots, so a broken adopt shows up as a wrong or missing answer here.
+$FS_CLI -x "mmtel analyze +919999999999 called" | grep -q 'category=national' \
+	|| fail "adopted dn-set stopped resolving after a scoped rebuild"
+
+# A scoped rebuild must claim only the revisions it applied, and must then keep
+# going until it catches up. Log a change at N while na_config already reads
+# N+1, as if a second commit landed between the delta query and the load: the
+# node must converge on N+1 rather than stalling at N believing itself current.
+rev=$(sqlite3 "$NA_DB" "SELECT revision FROM na_config WHERE id = 1;")
+logged=$((rev + 1))
+ahead=$((rev + 2))
+sqlite3 "$NA_DB" "UPDATE na_dn_entry SET tags = 'watermark-proof'
+                  WHERE pattern = '+911140449999';
+                  INSERT INTO na_change_log (revision, scope, scope_key, changed_at)
+                  VALUES ($logged, 'dnset', 'delhi', CURRENT_TIMESTAMP);
+                  UPDATE na_config SET revision = $ahead WHERE id = 1;"
+
+n=0
+while [ $n -lt 30 ]; do
+	got=$($FS_CLI -x "mmtel status" | awk '/number-analysis revision:/ {print $3}')
+	[ "$got" = "$ahead" ] && break
+	sleep 0.5
+	n=$((n + 1))
+done
+[ $n -lt 30 ] || fail "node stalled at revision $got, never caught up to $ahead"
+$FS_CLI -x "mmtel analyze +911140449999 called call-source=csDelhi" \
+	| grep -q 'watermark-proof' || fail "caught up on revision but not on data"
+
 echo "test_live_update: all assertions passed"

@@ -273,7 +273,7 @@ static switch_status_t na_load_build(const char *dsn, mm_na_index_t **out,
 	switch_status_t st;
 
 	switch_core_new_memory_pool(&rows_pool);
-	st = mm_na_db_load(dsn, rows_pool, &rows, errbuf, errlen);
+	st = mm_na_db_load(dsn, rows_pool, NULL, 0, &rows, errbuf, errlen);
 	if (st == SWITCH_STATUS_SUCCESS)
 		st = mm_na_index_build(rows, out, errbuf, errlen);
 	switch_core_destroy_memory_pool(&rows_pool);
@@ -313,6 +313,36 @@ switch_status_t mm_analysis_reload(mm_analysis_t *an, const char *dsn,
 		return SWITCH_STATUS_FALSE;
 	na_publish(an, ix);
 	return SWITCH_STATUS_SUCCESS;
+}
+
+switch_status_t mm_analysis_reload_dnsets(mm_analysis_t *an, const char *dsn,
+                                          const char *const *names, uint32_t count,
+                                          int64_t revision, char *errbuf, size_t errlen)
+{
+	switch_memory_pool_t *rows_pool = NULL;
+	mm_na_rows_t *rows = NULL;
+	mm_na_index_t *old = NULL, *ix = NULL;
+	switch_status_t st;
+
+	if (!an || !count) {
+		switch_snprintf(errbuf, errlen, "no analysis handle or empty dirty list");
+		return SWITCH_STATUS_FALSE;
+	}
+	if (!(old = na_acquire(an))) {
+		switch_snprintf(errbuf, errlen, "no live index to rebuild from");
+		return SWITCH_STATUS_FALSE;
+	}
+
+	switch_core_new_memory_pool(&rows_pool);
+	st = mm_na_db_load(zstr(dsn) ? an->dsn : dsn, rows_pool, names, count,
+	                   &rows, errbuf, errlen);
+	if (st == SWITCH_STATUS_SUCCESS)
+		st = mm_na_index_build_cow(rows, old, names, count, revision, &ix, errbuf, errlen);
+	switch_core_destroy_memory_pool(&rows_pool);
+
+	if (st == SWITCH_STATUS_SUCCESS) na_publish(an, ix);
+	na_release(an, old);
+	return st;
 }
 
 int64_t mm_analysis_revision(mm_analysis_t *an)
@@ -404,8 +434,9 @@ switch_status_t mm_analysis_run(mm_analysis_t *an, const char *input, int is_cal
 	 * through to the plan's fallback instead of being left unclassified.
 	 * Metadata (category, tags, attrs) from the matched DN entry is preserved
 	 * even when falling through to the global plan. */
-	plan = (best && best->set && best->set->plan)
-	     ? best->set->plan : mm_na_index_global_plan(ix);
+	plan = NULL;
+	if (best && best->set) plan = mm_na_index_plan_by_id(ix, best->set->plan_id);
+	if (!plan) plan = mm_na_index_global_plan(ix);
 
 	while (plan && depth < MM_MAX_PLAN_DEPTH) {
 		switch_copy_string(res->plan, plan->name, MM_TOK);

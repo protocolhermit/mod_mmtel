@@ -9,11 +9,68 @@ struct mm_na_index {
 	mm_na_locrule_t      *locrules;   uint32_t locrule_count;
 	switch_hash_t        *locmap;     /* location -> mm_na_dnset_idx_t* */
 	switch_hash_t        *dnsets;     /* name     -> mm_na_dnset_idx_t* */
-	mm_na_dnset_idx_t    *sets;       uint32_t set_count;
+	mm_na_dnset_idx_t   **sets;       uint32_t set_count;
 	mm_na_dnset_idx_t    *default_set;
 	mm_na_plan_t         *plans;      uint32_t plan_count;
 	mm_na_plan_t         *global_plan;
 };
+
+/* Dn-set reference counts are touched by the sync thread (adopting into a new
+ * snapshot) and by whichever session thread happens to release the last
+ * reference to a retiring snapshot. One module-wide lock is enough: every
+ * critical section is an integer increment. */
+static switch_mutex_t *na_set_lock = NULL;
+
+void mm_na_index_global_init(switch_memory_pool_t *pool)
+{
+	if (!na_set_lock) switch_mutex_init(&na_set_lock, SWITCH_MUTEX_NESTED, pool);
+}
+
+/* Forward declaration: dnset_free() frees regex/hash/trie/range and the pool,
+ * mirroring what mm_na_index_destroy() used to do inline per set. */
+static void na_re_free(mm_na_re_t *re);
+
+static void dnset_free(mm_na_dnset_idx_t *s)
+{
+	switch_memory_pool_t *pool = s->pool;
+	uint32_t j;
+	for (j = 0; j < s->entry_count; j++)
+		if (s->entries[j].has_re) na_re_free(&s->entries[j].re);
+	if (s->exact) switch_core_hash_destroy(&s->exact);
+	mm_na_trie_free(s->trie);
+	mm_na_ranges_free(s->ranges);
+	switch_core_destroy_memory_pool(&pool);
+}
+
+static void dnset_ref(mm_na_dnset_idx_t *s)
+{
+	switch_mutex_lock(na_set_lock);
+	s->refs++;
+	switch_mutex_unlock(na_set_lock);
+}
+
+static void dnset_release(mm_na_dnset_idx_t *s)
+{
+	int dead;
+	if (!s) return;
+	switch_mutex_lock(na_set_lock);
+	dead = (--s->refs == 0);
+	switch_mutex_unlock(na_set_lock);
+	if (dead) dnset_free(s);      /* pool teardown outside the lock */
+}
+
+/* Allocate an empty dn-set with its own pool and one reference. */
+static mm_na_dnset_idx_t *dnset_new(void)
+{
+	switch_memory_pool_t *pool = NULL;
+	mm_na_dnset_idx_t *s;
+	switch_core_new_memory_pool(&pool);
+	s = switch_core_alloc(pool, sizeof(*s));
+	memset(s, 0, sizeof(*s));
+	s->pool = pool;
+	s->refs = 1;
+	return s;
+}
 
 /* --- compiled regex helpers --- */
 
@@ -81,6 +138,7 @@ static switch_status_t build_plans(mm_na_index_t *ix, mm_na_rows_t *rows,
 	fallback_idx = switch_core_alloc(ix->pool, sizeof(int) * ix->plan_count);
 
 	for (i = 0; i < ix->plan_count; i++) {
+		ix->plans[i].id = rows->plans[i].id;
 		switch_copy_string(ix->plans[i].name, rows->plans[i].name, MM_NA_NAME);
 		fallback_idx[i] = -1;
 		if (rows->plans[i].has_fallback) {
@@ -202,8 +260,25 @@ static uint64_t na_num_val(const char *num)
 	return strtoull(num && num[0] == '+' ? num + 1 : (num ? num : ""), NULL, 10);
 }
 
+/* NULL cow means "build every dn-set from rows". Otherwise a dn-set named in
+ * dirty[] is rebuilt from rows and every other one is adopted from cow->old. */
+typedef struct {
+	mm_na_index_t     *old;
+	const char *const *dirty;
+	uint32_t           dirty_count;
+} na_cow_t;
+
+static int cow_is_dirty(const na_cow_t *cow, const char *name)
+{
+	uint32_t i;
+	if (!cow) return 1;
+	for (i = 0; i < cow->dirty_count; i++)
+		if (!strcmp(cow->dirty[i], name)) return 1;
+	return 0;
+}
+
 static switch_status_t build_dnsets(mm_na_index_t *ix, mm_na_rows_t *rows,
-                                    char *errbuf, size_t errlen)
+                                    const na_cow_t *cow, char *errbuf, size_t errlen)
 {
 	uint32_t i, j;
 
@@ -213,18 +288,46 @@ static switch_status_t build_dnsets(mm_na_index_t *ix, mm_na_rows_t *rows,
 	ix->sets = switch_core_alloc(ix->pool, sizeof(*ix->sets) * ix->set_count);
 	memset(ix->sets, 0, sizeof(*ix->sets) * ix->set_count);
 
+	switch_core_hash_init(&ix->dnsets);
+
 	for (i = 0; i < ix->set_count; i++) {
-		mm_na_dnset_idx_t *set = &ix->sets[i];
 		mm_na_row_dnset_t *srow = &rows->dnsets[i];
+		mm_na_dnset_idx_t *set;
 		mm_na_range_t *rbuf = NULL;
 		uint32_t nent = 0, nrange = 0, nregex = 0, e = 0, k = 0, g = 0;
 
+		if (!cow_is_dirty(cow, srow->name)) {
+			/* Adopt: the expensive structures are already built and immutable. */
+			mm_na_dnset_idx_t *prev =
+				cow->old ? mm_na_index_dnset(cow->old, srow->name) : NULL;
+			if (!prev) {
+				switch_snprintf(errbuf, errlen,
+				                "dn-set '%s' is not dirty but the previous snapshot "
+				                "does not have it -- rebuild everything",
+				                srow->name);
+				return SWITCH_STATUS_FALSE;
+			}
+			if (!mm_na_index_plan_by_id(ix, prev->plan_id)) {
+				switch_snprintf(errbuf, errlen,
+				                "adopted dn-set '%s' references plan id %lld, which no "
+				                "longer exists -- rebuild everything",
+				                srow->name, (long long)prev->plan_id);
+				return SWITCH_STATUS_FALSE;
+			}
+			dnset_ref(prev);
+			ix->sets[i] = prev;
+			switch_core_hash_insert(ix->dnsets, prev->name, prev);
+			continue;
+		}
+
+		set = dnset_new();
+		ix->sets[i] = set;
+		set->id        = srow->id;
+		set->plan_id   = srow->plan_id;
+		set->built_rev = ix->revision;   /* the snapshot's watermark, not rows->revision */
 		switch_copy_string(set->name, srow->name, MM_NA_NAME);
 
-		for (j = 0; j < ix->plan_count; j++) {
-			if (rows->plans[j].id == srow->plan_id) { set->plan = &ix->plans[j]; break; }
-		}
-		if (!set->plan) {
+		if (!mm_na_index_plan_by_id(ix, set->plan_id)) {
 			switch_snprintf(errbuf, errlen, "dn-set '%s' references unknown plan id %lld",
 			                set->name, (long long)srow->plan_id);
 			return SWITCH_STATUS_FALSE;
@@ -248,7 +351,7 @@ static switch_status_t build_dnsets(mm_na_index_t *ix, mm_na_rows_t *rows,
 			continue;
 		}
 
-		set->entries = switch_core_alloc(ix->pool, sizeof(mm_na_entry_t) * nent);
+		set->entries = switch_core_alloc(set->pool, sizeof(mm_na_entry_t) * nent);
 		memset(set->entries, 0, sizeof(mm_na_entry_t) * nent);
 		set->entry_count = nent;
 		set->total = nent;
@@ -263,7 +366,7 @@ static switch_status_t build_dnsets(mm_na_index_t *ix, mm_na_rows_t *rows,
 			}
 		}
 		if (nregex)  set->regex_entries =
-		                 switch_core_alloc(ix->pool, sizeof(mm_na_entry_t *) * nregex);
+		                 switch_core_alloc(set->pool, sizeof(mm_na_entry_t *) * nregex);
 
 		for (j = 0; j < rows->entry_count; j++) {
 			mm_na_row_entry_t *src = &rows->entries[j];
@@ -274,11 +377,11 @@ static switch_status_t build_dnsets(mm_na_index_t *ix, mm_na_rows_t *rows,
 			dst->set          = set;
 			dst->rewrite_mode = src->rewrite_mode;
 			dst->rewrite_tpl  = src->rewrite_tpl[0]
-			                  ? switch_core_strdup(ix->pool, src->rewrite_tpl) : NULL;
+			                  ? switch_core_strdup(set->pool, src->rewrite_tpl) : NULL;
 			dst->category     = src->category[0]
-			                  ? switch_core_strdup(ix->pool, src->category) : NULL;
+			                  ? switch_core_strdup(set->pool, src->category) : NULL;
 			dst->tags         = src->tags[0]
-			                  ? switch_core_strdup(ix->pool, src->tags) : NULL;
+			                  ? switch_core_strdup(set->pool, src->tags) : NULL;
 
 			dst->key.id         = src->id;
 			dst->key.priority   = src->priority;
@@ -311,7 +414,7 @@ static switch_status_t build_dnsets(mm_na_index_t *ix, mm_na_rows_t *rows,
 					 * than letting insertion order decide. */
 					if (!prev || mm_na_better(&dst->key, &prev->key)) {
 						switch_core_hash_insert(set->exact,
-						                        switch_core_strdup(ix->pool, src->pattern), dst);
+						                        switch_core_strdup(set->pool, src->pattern), dst);
 					}
 				}
 				break;
@@ -405,14 +508,14 @@ static switch_status_t build_dnsets(mm_na_index_t *ix, mm_na_rows_t *rows,
 				for (a = 0; a < rows->attr_count; a++)
 					if (rows->attrs[a].entry_id == src->id) n++;
 				if (n) {
-					dst->attrs = switch_core_alloc(ix->pool, sizeof(mm_na_attr_t) * n);
+					dst->attrs = switch_core_alloc(set->pool, sizeof(mm_na_attr_t) * n);
 					dst->attr_count = n;
 					for (a = 0; a < rows->attr_count; a++) {
 						if (rows->attrs[a].entry_id != src->id) continue;
 						dst->attrs[ai].akey =
-						    switch_core_strdup(ix->pool, rows->attrs[a].akey);
+						    switch_core_strdup(set->pool, rows->attrs[a].akey);
 						dst->attrs[ai].avalue =
-						    switch_core_strdup(ix->pool, rows->attrs[a].avalue);
+						    switch_core_strdup(set->pool, rows->attrs[a].avalue);
 						ai++;
 					}
 				}
@@ -435,11 +538,14 @@ fail:
 		return SWITCH_STATUS_FALSE;
 	}
 
-	switch_core_hash_init(&ix->dnsets);
+	/* Dirty (rebuilt) sets are not yet in the hash -- the adopt path inserts
+	 * adopted ones inline, but the build path defers to here. Insert the
+	 * remainder and resolve default_set over the whole array. Re-inserting an
+	 * already-present key with the same pointer is a harmless no-op. */
 	for (i = 0; i < ix->set_count; i++) {
-		switch_core_hash_insert(ix->dnsets, ix->sets[i].name, &ix->sets[i]);
+		switch_core_hash_insert(ix->dnsets, ix->sets[i]->name, ix->sets[i]);
 		if (rows->default_dn_set_id && rows->dnsets[i].id == rows->default_dn_set_id) {
-			ix->default_set = &ix->sets[i];
+			ix->default_set = ix->sets[i];
 		}
 	}
 
@@ -448,7 +554,7 @@ fail:
 		for (j = 0; j < ix->set_count; j++) {
 			if (rows->dnsets[j].id == rows->locmaps[i].dn_set_id) {
 				switch_core_hash_insert(ix->locmap,
-				    switch_core_strdup(ix->pool, rows->locmaps[i].location), &ix->sets[j]);
+				    switch_core_strdup(ix->pool, rows->locmaps[i].location), ix->sets[j]);
 				break;
 			}
 		}
@@ -527,8 +633,18 @@ static switch_status_t build_location_rules(mm_na_index_t *ix, mm_na_rows_t *row
 
 /* --- entry point --- */
 
-switch_status_t mm_na_index_build(mm_na_rows_t *rows, mm_na_index_t **out,
-                                  char *errbuf, size_t errlen)
+mm_na_plan_t *mm_na_index_plan_by_id(const mm_na_index_t *ix, int64_t plan_id)
+{
+	uint32_t i;
+	if (!ix) return NULL;
+	for (i = 0; i < ix->plan_count; i++)
+		if (ix->plans[i].id == plan_id) return &ix->plans[i];
+	return NULL;
+}
+
+static switch_status_t index_build_common(mm_na_rows_t *rows, const na_cow_t *cow,
+                                          int64_t revision, mm_na_index_t **out,
+                                          char *errbuf, size_t errlen)
 {
 	switch_memory_pool_t *pool = NULL;
 	mm_na_index_t *ix;
@@ -537,11 +653,11 @@ switch_status_t mm_na_index_build(mm_na_rows_t *rows, mm_na_index_t **out,
 	ix = switch_core_alloc(pool, sizeof(*ix));
 	memset(ix, 0, sizeof(*ix));
 	ix->pool = pool;
-	ix->refs = 1;                 /* the "current snapshot" reference */
-	ix->revision = rows->revision;
+	ix->refs = 1;
+	ix->revision = revision;
 
 	if (build_plans(ix, rows, errbuf, errlen) != SWITCH_STATUS_SUCCESS)          goto fail;
-	if (build_dnsets(ix, rows, errbuf, errlen) != SWITCH_STATUS_SUCCESS)         goto fail;
+	if (build_dnsets(ix, rows, cow, errbuf, errlen) != SWITCH_STATUS_SUCCESS)    goto fail;
 	if (build_location_rules(ix, rows, errbuf, errlen) != SWITCH_STATUS_SUCCESS) goto fail;
 
 	if (rows->default_dn_set_id && !ix->default_set) {
@@ -557,6 +673,47 @@ switch_status_t mm_na_index_build(mm_na_rows_t *rows, mm_na_index_t **out,
 fail:
 	mm_na_index_destroy(ix);
 	return SWITCH_STATUS_FALSE;
+}
+
+switch_status_t mm_na_index_build(mm_na_rows_t *rows, mm_na_index_t **out,
+                                  char *errbuf, size_t errlen)
+{
+	/* A full build read every table in one go, so na_config.revision is exactly
+	 * what this snapshot contains. Only the partial path needs a watermark. */
+	return index_build_common(rows, NULL, rows->revision, out, errbuf, errlen);
+}
+
+switch_status_t mm_na_index_build_cow(mm_na_rows_t *rows, mm_na_index_t *old,
+                                      const char *const *dirty, uint32_t dirty_count,
+                                      int64_t revision, mm_na_index_t **out,
+                                      char *errbuf, size_t errlen)
+{
+	na_cow_t cow;
+	uint32_t i, j;
+
+	if (!old || !dirty_count) {
+		switch_snprintf(errbuf, errlen, "cow rebuild needs a previous snapshot and a dirty list");
+		return SWITCH_STATUS_FALSE;
+	}
+	/* Every dirty name must still name a loaded dn-set. If one does not, the
+	 * dn-set was renamed or disabled, which is a topology change this path
+	 * cannot express. */
+	for (i = 0; i < dirty_count; i++) {
+		int found = 0;
+		for (j = 0; j < rows->dnset_count; j++)
+			if (!strcmp(rows->dnsets[j].name, dirty[i])) { found = 1; break; }
+		if (!found) {
+			switch_snprintf(errbuf, errlen,
+			                "dirty dn-set '%s' is not an enabled dn-set any more",
+			                dirty[i]);
+			return SWITCH_STATUS_FALSE;
+		}
+	}
+
+	cow.old = old;
+	cow.dirty = dirty;
+	cow.dirty_count = dirty_count;
+	return index_build_common(rows, &cow, revision, out, errbuf, errlen);
 }
 
 void mm_na_index_ref(mm_na_index_t *ix)
@@ -685,9 +842,11 @@ void mm_na_index_status(const mm_na_index_t *ix, switch_stream_handle_t *stream)
 	stream->write_function(stream, "number-analysis revision: %lld\n",
 	                       (long long)ix->revision);
 	for (i = 0; i < ix->set_count; i++) {
-		stream->write_function(stream, "dn-set %s: %u entries (plan %s)\n",
-		                       ix->sets[i].name, ix->sets[i].total,
-		                       ix->sets[i].plan ? ix->sets[i].plan->name : "?");
+		mm_na_dnset_idx_t *s = ix->sets[i];
+		mm_na_plan_t *p = mm_na_index_plan_by_id(ix, s->plan_id);
+		stream->write_function(stream, "dn-set %s: %u entries (plan %s, built@rev %lld)\n",
+		                       s->name, s->total, p ? p->name : "?",
+		                       (long long)s->built_rev);
 	}
 	stream->write_function(stream, "default dn-set: %s\n",
 	                       ix->default_set ? ix->default_set->name : "(none)");
@@ -708,15 +867,10 @@ void mm_na_index_destroy(mm_na_index_t *ix)
 			if (ix->plans[i].rules[j].has_re) na_re_free(&ix->plans[i].rules[j].re);
 		}
 	}
-	for (i = 0; i < ix->set_count; i++) {
-		mm_na_dnset_idx_t *s = &ix->sets[i];
-		for (j = 0; j < s->entry_count; j++) {
-			if (s->entries[j].has_re) na_re_free(&s->entries[j].re);
-		}
-		if (s->exact)  switch_core_hash_destroy(&s->exact);
-		mm_na_trie_free(s->trie);      s->trie = NULL;
-		mm_na_ranges_free(s->ranges);  s->ranges = NULL;
-	}
+	/* Each dn-set owns its own pool and reference count now: drop this
+	 * snapshot's reference and free only the ones no other snapshot still
+	 * holds. dnset_release() frees the pool outside na_set_lock. */
+	for (i = 0; i < ix->set_count; i++) dnset_release(ix->sets[i]);
 	for (i = 0; i < ix->pani_count; i++) {
 		na_re_free(&ix->panis[i].match_re);
 		if (ix->panis[i].has_access_re) na_re_free(&ix->panis[i].access_type_re);

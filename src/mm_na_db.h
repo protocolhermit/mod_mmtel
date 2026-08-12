@@ -110,9 +110,15 @@ typedef struct {
 } mm_na_rows_t;
 
 /* Load every enabled row from dsn into a freshly allocated mm_na_rows_t.
+ *
+ * dnsets/dnset_count restrict which dn-sets' na_dn_entry and na_dn_entry_attr
+ * rows are read; pass NULL/0 for all of them. Every other table is small and is
+ * always loaded in full -- the filter exists for the one table that is not.
+ *
  * On failure returns SWITCH_STATUS_FALSE with a human-readable errbuf and
  * leaves *out untouched, so the caller keeps its previous index (fail-closed). */
 switch_status_t mm_na_db_load(const char *dsn, switch_memory_pool_t *pool,
+                              const char *const *dnsets, uint32_t dnset_count,
                               mm_na_rows_t **out, char *errbuf, size_t errlen);
 
 /* Read na_config.revision only. This runs on the sync thread every poll

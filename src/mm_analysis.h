@@ -58,6 +58,20 @@ void mm_analysis_destroy(mm_analysis_t *an);
  * index stays live and errbuf explains why. */
 switch_status_t mm_analysis_reload(mm_analysis_t *an, const char *dsn,
                                    char *errbuf, size_t errlen);
+
+/* Rebuild only the named dn-sets, adopting the rest from the live snapshot.
+ *
+ * `revision` is the highest na_change_log revision covered by `names` -- the
+ * watermark this rebuild is allowed to claim. Pass mm_na_scope_high(); passing
+ * na_config.revision instead would silently drop any change committed between
+ * the delta query and this call.
+ *
+ * Returns SWITCH_STATUS_FALSE on anything the narrow path cannot express --
+ * a renamed dn-set, a deleted plan, a DB error -- and the caller's correct
+ * response is mm_analysis_reload(). The previous index stays live either way. */
+switch_status_t mm_analysis_reload_dnsets(mm_analysis_t *an, const char *dsn,
+                                          const char *const *names, uint32_t count,
+                                          int64_t revision, char *errbuf, size_t errlen);
 int64_t mm_analysis_revision(mm_analysis_t *an);
 
 #endif

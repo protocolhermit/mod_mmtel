@@ -53,15 +53,31 @@ typedef struct {
 } mm_na_plan_rule_t;
 
 typedef struct mm_na_plan {
+	int64_t             id;           /* na_plan.id, for mm_na_index_plan_by_id() */
 	char                name[MM_NA_NAME];
 	struct mm_na_plan  *fallback;     /* NULL = chain ends here */
 	mm_na_plan_rule_t  *rules;
 	uint32_t            rule_count;
 } mm_na_plan_t;
 
+/* One dn-set's matching structures.
+ *
+ * This is the copy-on-write unit (§5.3): it owns its own memory pool and is
+ * reference counted, so a new snapshot can adopt an unchanged dn-set by
+ * pointer instead of rebuilding two million entries to pick up one.
+ *
+ * Note plan_id rather than a plan pointer. An adopted dn-set outlives the
+ * snapshot that built it, and a plan pointer would then aim into a pool that
+ * snapshot owned -- a use-after-free the moment two snapshots retire out of
+ * order. The id is resolved against the current snapshot instead, by
+ * mm_na_index_plan_by_id(). */
 struct mm_na_dnset_idx {
+	switch_memory_pool_t *pool;      /* this dn-set's own pool */
+	int              refs;           /* snapshots referencing it; see na_set_lock */
+	int64_t          id;             /* na_dn_set.id */
 	char             name[MM_NA_NAME];
-	mm_na_plan_t    *plan;
+	int64_t          plan_id;        /* resolved via mm_na_index_plan_by_id() */
+	int64_t          built_rev;      /* na_config.revision this was built from */
 	switch_hash_t   *exact;          /* pattern -> mm_na_entry_t* */
 	mm_na_trie_t    *trie;
 	mm_na_ranges_t  *ranges;
@@ -81,6 +97,40 @@ typedef struct mm_na_index mm_na_index_t;
  * errbuf explains why, so the caller keeps its previous index. */
 switch_status_t mm_na_index_build(mm_na_rows_t *rows, mm_na_index_t **out,
                                   char *errbuf, size_t errlen);
+
+/* Initialise the lock guarding dn-set reference counts. Call once from
+ * mod_mmtel_load() before any index is built. */
+void mm_na_index_global_init(switch_memory_pool_t *pool);
+
+/* Resolve a dn-set's plan within this snapshot. Returns NULL if the plan is
+ * gone, which the caller treats as "fall back to the global plan".
+ *
+ * ponytail: a linear scan. Plans number in the tens -- the sandbox has three --
+ * so this is a handful of int64 compares per call, cheaper than a hash lookup
+ * and with nothing to keep in sync. Build a hash here if plan counts ever reach
+ * the hundreds. */
+mm_na_plan_t *mm_na_index_plan_by_id(const mm_na_index_t *ix, int64_t plan_id);
+
+/* Build a snapshot that rebuilds only the named dn-sets and adopts every other
+ * dn-set from `old` by reference. `rows` must have been loaded with the same
+ * dirty list, so entries for clean dn-sets are absent.
+ *
+ * `revision` is the watermark to stamp on the result, and it must be the
+ * highest na_change_log revision this rebuild actually applied -- NOT
+ * na_config.revision. Provisioning can bump na_config between the delta query
+ * and the load; stamping the newer value would mark this node current for a
+ * change whose dn-set was never rebuilt, and the next poll would see nothing
+ * to do. Under-claiming costs one redundant cycle. Over-claiming loses the
+ * change permanently.
+ *
+ * Fail-closed, and fails rather than guesses: a dirty name unknown to `rows`, a
+ * clean dn-set missing from `old`, or an adopted dn-set whose plan_id no longer
+ * resolves all return SWITCH_STATUS_FALSE with an explanation. The caller's
+ * correct response is a full rebuild, not an override. */
+switch_status_t mm_na_index_build_cow(mm_na_rows_t *rows, mm_na_index_t *old,
+                                      const char *const *dirty, uint32_t dirty_count,
+                                      int64_t revision, mm_na_index_t **out,
+                                      char *errbuf, size_t errlen);
 
 /* Frees the compiled PCREs, tries, flattened ranges and switch hashes, then
  * destroys the index's pool. Safe to call from any thread; must be called only

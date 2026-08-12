@@ -60,19 +60,27 @@ static switch_status_t sync_once(char *errbuf, size_t errlen)
 			goto done;
 		}
 
-		/* Task 5 replaces this branch with a per-dn-set rebuild; until then
-		 * both paths do the same work and only the log line differs. */
-		if (mm_na_scope_is_full(&scope)) {
-			switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_DEBUG,
-			                  "mmtel: number-analysis full rebuild, revision %lld -> %lld\n",
-			                  (long long)my_rev, (long long)db_rev);
-		} else {
-			int i;
-			for (i = 0; i < mm_na_scope_count(&scope); i++) {
-				switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_DEBUG,
-				                  "mmtel: number-analysis dn-set '%s' is dirty\n",
-				                  mm_na_scope_name(&scope, i));
+		if (!mm_na_scope_is_full(&scope)) {
+			const char *names[MM_NA_SCOPE_MAX];
+			int i, n = mm_na_scope_count(&scope);
+			for (i = 0; i < n; i++) names[i] = mm_na_scope_name(&scope, i);
+
+			/* Claim only the revisions this rebuild actually applied. If
+			 * provisioning committed more while we were reading, the new
+			 * snapshot's revision stays below na_config's and the next cycle
+			 * picks the rest up -- one extra cycle, no lost change. */
+			if (mm_analysis_reload_dnsets(gen->analysis, gen->na_dsn,
+			                              names, (uint32_t)n,
+			                              mm_na_scope_high(&scope), errbuf, errlen)
+			    == SWITCH_STATUS_SUCCESS) {
+				rebuilt = 1;
+				goto published;
 			}
+			/* The narrow path refuses anything it cannot express exactly.
+			 * Falling back is the whole point of it being allowed to refuse. */
+			switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_INFO,
+			                  "mmtel: scoped rebuild declined (%s), rebuilding everything\n",
+			                  errbuf);
 		}
 
 		if (mm_analysis_reload(gen->analysis, gen->na_dsn, errbuf, errlen)
@@ -80,11 +88,18 @@ static switch_status_t sync_once(char *errbuf, size_t errlen)
 			st = SWITCH_STATUS_FALSE;
 			goto done;
 		}
+		rebuilt = 1;
 	}
-	rebuilt = 1;
-	switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE,
-	                  "mmtel: number-analysis resynced, revision %lld -> %lld\n",
-	                  (long long)my_rev, (long long)db_rev);
+
+published:
+	/* Report where we landed, not where the database was: after a scoped
+	 * rebuild those are deliberately allowed to differ. */
+	if (rebuilt)
+		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE,
+		                  "mmtel: number-analysis resynced, revision %lld -> %lld (db at %lld)\n",
+		                  (long long)my_rev,
+		                  (long long)mm_analysis_revision(gen->analysis),
+		                  (long long)db_rev);
 
 done:
 	mm_config_release(gen);
