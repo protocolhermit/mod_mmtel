@@ -354,3 +354,81 @@ done:
 	switch_cache_db_release_db_handle(&dbh);
 	return st;
 }
+
+typedef struct { int64_t min_rev; int have_rows; } minrev_ctx_t;
+
+static int cb_minrev(void *pArg, int argc, char **argv, char **cols)
+{
+	minrev_ctx_t *c = pArg;
+	(void)argc; (void)cols;
+	/* MIN() over an empty table is one row of NULL, not zero rows. */
+	if (argv[0]) { c->min_rev = to_i64(argv[0]); c->have_rows = 1; }
+	return 0;
+}
+
+/* argv mapping: 0=revision, 1=scope, 2=scope_key */
+static int cb_change(void *pArg, int argc, char **argv, char **cols)
+{
+	mm_na_scope_set_t *s = pArg;
+	(void)argc; (void)cols;
+	mm_na_scope_add(s, argv[1], argv[2], to_i64(argv[0]));
+	return 0;
+}
+
+switch_status_t mm_na_db_changes(const char *dsn, int64_t since,
+                                 mm_na_scope_set_t *out,
+                                 char *errbuf, size_t errlen)
+{
+	switch_cache_db_handle_t *dbh = NULL;
+	minrev_ctx_t mc;
+	char sql[256];
+	char *err = NULL;
+	switch_status_t st = SWITCH_STATUS_FALSE;
+
+	mm_na_scope_reset(out);
+	memset(&mc, 0, sizeof(mc));
+
+	if (zstr(dsn)) {
+		switch_snprintf(errbuf, errlen, "no dsn configured");
+		return SWITCH_STATUS_FALSE;
+	}
+	if (switch_cache_db_get_db_handle_dsn(&dbh, dsn) != SWITCH_STATUS_SUCCESS) {
+		switch_snprintf(errbuf, errlen, "cannot open dsn '%s'", dsn);
+		return SWITCH_STATUS_FALSE;
+	}
+
+	if (switch_cache_db_execute_sql_callback(dbh,
+	        "SELECT MIN(revision) FROM na_change_log",
+	        cb_minrev, &mc, &err) != SWITCH_STATUS_SUCCESS) {
+		switch_snprintf(errbuf, errlen, "na_change_log probe failed: %s", err ? err : "?");
+		goto done;
+	}
+	switch_safe_free(err);
+
+	/* No log at all, or the log starts after us: the rows that would have told
+	 * us what to narrow to no longer exist. Rebuild everything. */
+	if (!mc.have_rows || mc.min_rev > since) {
+		out->full = 1;
+		st = SWITCH_STATUS_SUCCESS;
+		goto done;
+	}
+
+	/* `since` is our own revision counter, not user input, so interpolating it
+	 * is safe and keeps this portable across the three engines' placeholder
+	 * syntaxes. */
+	switch_snprintf(sql, sizeof(sql),
+	                "SELECT revision, scope, scope_key FROM na_change_log "
+	                "WHERE revision > %lld ORDER BY revision", (long long)since);
+
+	if (switch_cache_db_execute_sql_callback(dbh, sql, cb_change, out, &err)
+	    != SWITCH_STATUS_SUCCESS) {
+		switch_snprintf(errbuf, errlen, "na_change_log read failed: %s", err ? err : "?");
+		goto done;
+	}
+	st = SWITCH_STATUS_SUCCESS;
+
+done:
+	switch_safe_free(err);
+	switch_cache_db_release_db_handle(&dbh);
+	return st;
+}

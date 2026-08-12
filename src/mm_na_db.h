@@ -2,6 +2,7 @@
 #define MM_NA_DB_H
 #include <switch.h>
 #include "mm_na_match.h"
+#include "mm_na_scope.h"
 
 /* Each buffer is its schema column's width PLUS ONE.
  *
@@ -118,5 +119,18 @@ switch_status_t mm_na_db_load(const char *dsn, switch_memory_pool_t *pool,
  * interval, so it deliberately does not touch any other table. */
 switch_status_t mm_na_db_revision(const char *dsn, int64_t *out,
                                   char *errbuf, size_t errlen);
+
+/* Fold every na_change_log row newer than `since` into *out.
+ *
+ * The log is a hint about granularity, never the source of truth for content.
+ * Two conditions force a full rebuild regardless of what the rows say:
+ *   - the log is empty, or its oldest surviving revision is already newer than
+ *     `since` -- retention pruned past this node and the deltas it needed are
+ *     gone;
+ *   - anything mm_na_scope_add() refuses to narrow.
+ * Callers must therefore always check mm_na_scope_is_full() first. */
+switch_status_t mm_na_db_changes(const char *dsn, int64_t since,
+                                 mm_na_scope_set_t *out,
+                                 char *errbuf, size_t errlen);
 
 #endif

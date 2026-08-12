@@ -2,6 +2,7 @@
 #include "mm_config.h"
 #include "mm_analysis.h"
 #include "mm_na_db.h"
+#include "mm_na_scope.h"
 
 /* Consecutive failed cycles before the log escalates from DEBUG to WARNING.
  * One failed poll is a blip; three in a row means this node is drifting and
@@ -51,10 +52,34 @@ static switch_status_t sync_once(char *errbuf, size_t errlen)
 	my_rev = mm_analysis_revision(gen->analysis);
 	if (db_rev <= my_rev) goto done;   /* current */
 
-	if (mm_analysis_reload(gen->analysis, gen->na_dsn, errbuf, errlen)
-	    != SWITCH_STATUS_SUCCESS) {
-		st = SWITCH_STATUS_FALSE;
-		goto done;
+	{
+		mm_na_scope_set_t scope;
+		if (mm_na_db_changes(gen->na_dsn, my_rev, &scope, errbuf, errlen)
+		    != SWITCH_STATUS_SUCCESS) {
+			st = SWITCH_STATUS_FALSE;
+			goto done;
+		}
+
+		/* Task 5 replaces this branch with a per-dn-set rebuild; until then
+		 * both paths do the same work and only the log line differs. */
+		if (mm_na_scope_is_full(&scope)) {
+			switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_DEBUG,
+			                  "mmtel: number-analysis full rebuild, revision %lld -> %lld\n",
+			                  (long long)my_rev, (long long)db_rev);
+		} else {
+			int i;
+			for (i = 0; i < mm_na_scope_count(&scope); i++) {
+				switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_DEBUG,
+				                  "mmtel: number-analysis dn-set '%s' is dirty\n",
+				                  mm_na_scope_name(&scope, i));
+			}
+		}
+
+		if (mm_analysis_reload(gen->analysis, gen->na_dsn, errbuf, errlen)
+		    != SWITCH_STATUS_SUCCESS) {
+			st = SWITCH_STATUS_FALSE;
+			goto done;
+		}
 	}
 	rebuilt = 1;
 	switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE,

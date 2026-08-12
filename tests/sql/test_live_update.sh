@@ -88,4 +88,49 @@ $FS_CLI -x "mmtel status" | grep -q 'number-analysis sync: thread=running' \
 # `mmtel na-sync` must be a no-op when the node is already current.
 $FS_CLI -x "mmtel na-sync" | grep -q '+OK' || fail "manual na-sync failed"
 
+# --- Task 4: change_log deltas and the debounce window ------------------------
+# A scoped change_log row must be applied like any other. The visible contract
+# at this task is "it still converges"; Task 5 asserts that it converges
+# without touching the clean dn-sets.
+# tags, not category -- na_plan_rule id=1 (plan 'local', called direction,
+# ^\+9111\d{8}$) unconditionally overwrites res.category for this number on
+# every analyze, so a category edit can never surface here (see Task 2's note).
+rev=$(sqlite3 "$NA_DB" "SELECT revision FROM na_config WHERE id = 1;")
+rev=$((rev + 1))
+sqlite3 "$NA_DB" "UPDATE na_dn_entry SET tags = 'delta-proof'
+                  WHERE pattern = '+911140449999';
+                  INSERT INTO na_change_log (revision, scope, scope_key, changed_at)
+                  VALUES ($rev, 'dnset', 'delhi', CURRENT_TIMESTAMP);
+                  UPDATE na_config SET revision = $rev WHERE id = 1;"
+
+n=0
+while [ $n -lt 30 ]; do
+	out=$($FS_CLI -x "mmtel analyze +911140449999 called call-source=csDelhi")
+	case "$out" in *delta-proof*) break ;; esac
+	sleep 0.5
+	n=$((n + 1))
+done
+[ $n -lt 30 ] || fail "scoped change_log delta was not applied within 15s"
+
+# A pruned log must fail safe rather than skip the change: wipe the log, bump
+# the revision, and the node should still converge via a full rebuild.
+rev=$((rev + 1))
+sqlite3 "$NA_DB" "DELETE FROM na_change_log;
+                  UPDATE na_dn_entry SET tags = 'pruned-proof'
+                  WHERE pattern = '+911140449999';
+                  UPDATE na_config SET revision = $rev WHERE id = 1;"
+
+n=0
+while [ $n -lt 30 ]; do
+	out=$($FS_CLI -x "mmtel analyze +911140449999 called call-source=csDelhi")
+	case "$out" in *pruned-proof*) break ;; esac
+	sleep 0.5
+	n=$((n + 1))
+done
+[ $n -lt 30 ] || fail "pruned change_log did not fall back to a full rebuild"
+
+# Rebuild accounting must reflect the work actually done, not the polls.
+$FS_CLI -x "mmtel status" | grep -q 'number-analysis sync: .*rebuilds=[1-9]' \
+	|| fail "status reports no rebuilds after two applied changes"
+
 echo "test_live_update: all assertions passed"
