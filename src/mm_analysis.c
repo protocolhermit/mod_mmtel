@@ -2,7 +2,6 @@
 #include "mm_na_db.h"
 #include <ctype.h>
 
-#define MM_MAX_PLAN_DEPTH 4
 
 struct mm_analysis {
 	switch_memory_pool_t *pool;

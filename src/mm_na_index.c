@@ -107,6 +107,25 @@ static switch_status_t build_plans(mm_na_index_t *ix, mm_na_rows_t *rows,
 		return SWITCH_STATUS_FALSE;
 	}
 
+	/* Cycles are excluded above, so every chain terminates -- but a chain can
+	 * still be longer than mm_analysis_run will walk, and a truncated chain
+	 * leaves numbers unclassified with no error anywhere. Every other
+	 * constraint on this data fails the build loudly; this one should too. */
+	for (i = 0; i < ix->plan_count; i++) {
+		uint32_t len = 1;
+		int cur = (int)i;
+		while (fallback_idx[cur] >= 0) {
+			cur = fallback_idx[cur];
+			if (++len > MM_MAX_PLAN_DEPTH) {
+				switch_snprintf(errbuf, errlen,
+				                "plan '%s' starts a fallback chain longer than %d plans; "
+				                "mm_analysis_run would stop before reaching the end",
+				                ix->plans[i].name, MM_MAX_PLAN_DEPTH);
+				return SWITCH_STATUS_FALSE;
+			}
+		}
+	}
+
 	for (i = 0; i < ix->plan_count; i++) {
 		if (fallback_idx[i] >= 0) ix->plans[i].fallback = &ix->plans[fallback_idx[i]];
 	}

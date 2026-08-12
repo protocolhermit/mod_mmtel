@@ -3,10 +3,22 @@
 #include <switch.h>
 #include "mm_na_match.h"
 
-#define MM_NA_NAME 64
-#define MM_NA_PAT  128
-#define MM_NA_EXPR 256
-#define MM_NA_VAL  256
+/* Each buffer is its schema column's width PLUS ONE.
+ *
+ * copy_field() uses switch_copy_string(dst, src, sizeof(dst)), which stores at
+ * most sizeof-1 characters plus the terminator. Sizing a buffer at exactly the
+ * column width therefore drops the last byte of a full-width value, silently.
+ * That matters most for the regex columns: truncating "^3GPP-E-UTRAN-FDD$" to
+ * "^3GPP-E-UTRAN-FDD" removes the anchor and leaves a pattern that still
+ * compiles and matches as a prefix -- a misroute, not a load failure.
+ *
+ * Keep the +1 here rather than at the field declarations, so the rule lives in
+ * one place and a field added later cannot forget it.
+ */
+#define MM_NA_NAME 65    /* VARCHAR(64)  */
+#define MM_NA_PAT  129   /* VARCHAR(128) */
+#define MM_NA_EXPR 257   /* VARCHAR(256) */
+#define MM_NA_VAL  256   /* VARCHAR(255) */
 
 /* Flat row images, one struct per table. Loaded verbatim from SQL and handed
  * to mm_na_index_build(); nothing here interprets them. All arrays are
@@ -28,7 +40,7 @@ typedef struct {
 	int     priority;
 	int     specificity;
 	int     rewrite_mode;              /* 0 none, 1 literal, 2 regex-substitute */
-	char    rewrite_tpl[MM_NA_PAT + 1];   /* +1: schema column is VARCHAR(128) */
+	char    rewrite_tpl[MM_NA_PAT];
 	char    category[MM_NA_NAME];
 	char    tags[MM_NA_VAL];
 } mm_na_row_entry_t;
@@ -60,7 +72,7 @@ typedef struct {
 
 typedef struct {
 	int64_t id;
-	char    access_type_re[MM_NA_PAT + 1]; /* +1: VARCHAR(128); empty = any */
+	char    access_type_re[MM_NA_PAT]; /* empty = any */
 	char    param[MM_NA_NAME];
 	char    match_re[MM_NA_EXPR];
 	char    token_tpl[MM_NA_NAME];
@@ -69,8 +81,8 @@ typedef struct {
 
 typedef struct {
 	int64_t id;
-	char    call_source_re[MM_NA_PAT + 1]; /* empty = any */
-	char    token_re[MM_NA_PAT + 1];       /* empty = any */
+	char    call_source_re[MM_NA_PAT]; /* empty = any */
+	char    token_re[MM_NA_PAT];       /* empty = any */
 	char    location[MM_NA_NAME];
 	int     priority;
 } mm_na_row_locrule_t;

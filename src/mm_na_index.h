@@ -11,6 +11,12 @@
 #define MM_NA_MATCH_LIMIT       100000
 #define MM_NA_MATCH_LIMIT_REC   1000
 
+/* Longest plan fallback chain, counted in plans tried (so 4 plans = 3 hops).
+ * mm_analysis_run stops here at runtime; build_plans rejects any chain longer
+ * than this, so the cap is a validated contract rather than silent truncation.
+ * Both must use this constant or they can drift apart. */
+#define MM_MAX_PLAN_DEPTH 4
+
 typedef struct {
 	pcre       *re;
 	pcre_extra *extra;
