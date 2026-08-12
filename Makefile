@@ -17,13 +17,15 @@ clean:
 	rm -f mod_mmtel.so
 
 test-unit: tests/unit/test_crc16 tests/unit/test_identity tests/unit/test_na_order \
-           tests/unit/test_na_trie tests/unit/test_na_ranges tests/unit/test_na_plan
+           tests/unit/test_na_trie tests/unit/test_na_ranges tests/unit/test_na_plan \
+           tests/unit/test_na_scope
 	./tests/unit/test_crc16
 	./tests/unit/test_identity
 	./tests/unit/test_na_order
 	./tests/unit/test_na_trie
 	./tests/unit/test_na_ranges
 	./tests/unit/test_na_plan
+	./tests/unit/test_na_scope
 
 tests/unit/test_crc16: tests/unit/test_crc16.c src/mm_crc16.c src/mm_crc16.h
 	$(CC) -g -O2 -Wall -o $@ tests/unit/test_crc16.c src/mm_crc16.c
@@ -42,6 +44,9 @@ tests/unit/test_na_ranges: tests/unit/test_na_ranges.c src/mm_na_match.c src/mm_
 
 tests/unit/test_na_plan: tests/unit/test_na_plan.c src/mm_na_match.c src/mm_na_match.h
 	$(CC) -g -O2 -Wall -o $@ tests/unit/test_na_plan.c src/mm_na_match.c
+
+tests/unit/test_na_scope: tests/unit/test_na_scope.c src/mm_na_scope.c src/mm_na_scope.h
+	$(CC) -g -O2 -Wall -o $@ tests/unit/test_na_scope.c src/mm_na_scope.c
 
 test-sql:
 	./tests/sql/test_schema.sh
