@@ -685,7 +685,7 @@ void mm_redis_ha_probe(void)
 
 static struct {
 	switch_thread_t  *thread;
-	int               running;
+	volatile int      running;
 	int               up;
 	char              channel[64];
 	mm_redis_sub_cb_t cb;
