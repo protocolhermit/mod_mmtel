@@ -274,6 +274,101 @@ Observability: `mmtel ha probe` forces a probe; `mmtel status` reports
 
 ---
 
+## 12. Number-analysis snapshot lifecycle
+
+The number-analysis subsystem uses a **refcounted snapshot model** that mirrors
+the config-generation lifecycle (§6) but at a finer grain: individual DN-set
+indexes can be rebuilt and replaced without rebuilding the whole set.
+
+### 12.1 Snapshot build and publish
+
+A snapshot (`mm_na_index_t`) owns a memory pool containing every dn-set index,
+plan table, trie, range array, and regex list built from one database query.
+Building a snapshot is off the call path: the sync thread (`mm_na_sync.c`) does
+it, then calls `na_publish()` in `mm_analysis.c`.
+
+`na_publish()` atomically swaps the current pointer under `an->mutex`:
+
+```
+old snapshot ◄── an->cur
+                      │
+     new snapshot ────┘  (mm_na_index_ref already held by builder)
+     an->cur = new
+     mm_na_index_unref(old)
+         └── if refcount hits 0: mm_na_index_destroy(old) immediately
+             otherwise:          last reader destroys it on na_release()
+```
+
+The lock is held only for the pointer swap; no lock is held across the
+DB query, the index build, or any call processing.
+
+### 12.2 Copy-on-write (CoW) scoped rebuilds
+
+When `na_change_log` reports a change scoped to specific DN-sets (scope
+`dnset`), the sync thread calls `mm_na_index_build_cow()` rather than a full
+rebuild. The new snapshot:
+
+- **Rebuilds** each dirty DN-set from fresh DB rows.
+- **Adopts** every clean DN-set by incrementing its reference count and sharing
+  the pointer (`mm_na_index_ref` on the set). The clean sets' pools are not
+  copied.
+
+A DN-set index (`mm_na_dnset_idx_t`) is therefore the copy-on-write unit: it
+has its own refcount, separate from the snapshot. A set adopted by N snapshots
+has a refcount of N; it is freed when the last snapshot that holds it is retired.
+
+Plans are **not** shared across snapshots. A DN-set stores only the plan id;
+it resolves against the current snapshot's plan table on each lookup. This
+avoids a use-after-free when two snapshots retire out of order.
+
+### 12.3 Live-update thread and debounce
+
+The sync thread wakes on two signals:
+
+1. **Periodic poll** — every `poll-interval` seconds it reads `na_config.revision`
+   and compares it with the last built revision.
+2. **Redis pub/sub hint** — when a message arrives on `channel`, the thread
+   is kicked immediately (`mm_na_sync_kick()`).
+
+Both signals flow through a **debounce timer**: a signal arms a deadline
+`now + debounce-ms`; subsequent signals within the window extend it. The rebuild
+fires exactly once after the window expires. This collapses a provisioning burst
+(e.g. 50 row updates followed by 50 publishes) into a single rebuild.
+
+```
+  signal 1 ──►  arm deadline T+debounce_ms
+  signal 2 ──►  extend to T'+debounce_ms
+  ...
+  deadline expires ──► rebuild (one call to mm_analysis_rebuild / mm_analysis_rebuild_cow)
+```
+
+If `na_change_log` contains no rows covering the revision gap, or if the log
+has been pruned, the thread falls back to a full rebuild rather than skipping
+the change or stalling.
+
+### 12.4 Reader path
+
+Every call to `mm_analysis_run()` or `mm_analysis_explain()` acquires the
+current snapshot via `na_acquire()` (lock → increment refcount → unlock) and
+releases it via `na_release()` (lock → decrement refcount → unlock; destroy if
+zero). The lock is never held across the analysis computation. A snapshot that
+is retired while a call is mid-flight stays alive until `na_release()` drops the
+last reference.
+
+### 12.5 Diagnostic commands
+
+| Command | Output |
+|---------|--------|
+| `mmtel status` | `number-analysis revision: N`, `sync: thread=running subscriber=up\|down`, `rebuilds=N cycles=N`. |
+| `mmtel na-sync` | Forces an immediate revision check and rebuild if stale. |
+| `mmtel analyze <number> [called\|calling] [call-source=<cs>] [candidates]` | Resolves the number and optionally lists every candidate structure with winner marked. |
+| `sqlite3 <db> < sql/na_lint.sql` | Flags priority inversions (short high-priority prefix masking a specific DN) before they cause a misroute. |
+
+Configuration parameters for the live-update system are documented in
+[CONFIGURATION.md §2.3](CONFIGURATION.md#23-number-analysis--digit-analysis--routing).
+
+---
+
 ## 11. Related documents
 
 - [CONFIGURATION.md](CONFIGURATION.md) — every `mmtel.conf` / `diameter.conf` parameter.

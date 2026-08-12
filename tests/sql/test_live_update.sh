@@ -298,4 +298,29 @@ rev=$((rev + 1))
 sqlite3 "$NA_DB" "DELETE FROM na_dn_entry WHERE id = $inv_id;
                   UPDATE na_config SET revision = $rev WHERE id = 1;"
 
+# --- Task 8: na_init.sql is idempotent ----------------------------------------
+# Running the provisioning script twice on the same database must leave the
+# row counts unchanged. This validates the INSERT OR IGNORE guard and the
+# CREATE TABLE IF NOT EXISTS schema bootstrap.
+INIT_DB=$(mktemp /tmp/mmtel_na_init_XXXXXX.db)
+trap 'rm -f "$INIT_DB"' EXIT
+sqlite3 "$INIT_DB" < sql/na_init.sql || fail "na_init.sql failed on first run"
+counts_first=$(sqlite3 "$INIT_DB" "
+  SELECT 'plan:'   || COUNT(*) FROM na_plan      UNION ALL
+  SELECT 'rule:'   || COUNT(*) FROM na_plan_rule  UNION ALL
+  SELECT 'dnset:'  || COUNT(*) FROM na_dn_set     UNION ALL
+  SELECT 'entry:'  || COUNT(*) FROM na_dn_entry   UNION ALL
+  SELECT 'config:' || COUNT(*) FROM na_config     UNION ALL
+  SELECT 'chglog:' || COUNT(*) FROM na_change_log;")
+sqlite3 "$INIT_DB" < sql/na_init.sql || fail "na_init.sql failed on second run"
+counts_second=$(sqlite3 "$INIT_DB" "
+  SELECT 'plan:'   || COUNT(*) FROM na_plan      UNION ALL
+  SELECT 'rule:'   || COUNT(*) FROM na_plan_rule  UNION ALL
+  SELECT 'dnset:'  || COUNT(*) FROM na_dn_set     UNION ALL
+  SELECT 'entry:'  || COUNT(*) FROM na_dn_entry   UNION ALL
+  SELECT 'config:' || COUNT(*) FROM na_config     UNION ALL
+  SELECT 'chglog:' || COUNT(*) FROM na_change_log;")
+[ "$counts_first" = "$counts_second" ] \
+  || fail "na_init.sql is not idempotent: row counts changed on second run"
+
 echo "test_live_update: all assertions passed"

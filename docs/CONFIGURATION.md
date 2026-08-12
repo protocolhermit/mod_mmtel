@@ -153,7 +153,16 @@ The digit-analysis engine ([`mm_analysis.c`](../src/mm_analysis.c)) resolves a
 caller's location to a **DN-set**, matches the dialled number against that set,
 and applies a numbering **plan** (normalisation + category tagging).
 Configuration is DB-driven; the `<number-analysis>` element takes a single
-child `<db dsn="..."/>`.
+child `<db>` with the following attributes:
+
+| `<db>` attribute | Type | Default | Purpose |
+|------------------|------|---------|---------|
+| `dsn` | string | *(required)* | `switch_cache_db` DSN: `sqlite:///absolute/path` or `odbc://dsn:user:pass`. |
+| `poll-interval` | int (s) | `30` | How often the sync thread polls `na_config.revision` for changes. Set to `0` to disable polling (subscriber-only mode); the subscriber still wakes the thread when a message arrives. |
+| `debounce-ms` | int (ms) | `1000` | Collapse a burst of invalidation signals into one rebuild. A signal (poll or pub/sub) arms a timer; subsequent signals within the window extend it. The rebuild fires once the window expires. |
+| `channel` | string | `mmtel:na:invalidate` | Redis pub/sub channel the sync thread subscribes to. Provisioning publishes to this channel after a DB commit to cut rebuild latency from `poll-interval` seconds to `debounce-ms` milliseconds. |
+
+Minimal configuration (polling only, no pub/sub):
 
 ```xml
 <number-analysis>
@@ -161,8 +170,32 @@ child `<db dsn="..."/>`.
 </number-analysis>
 ```
 
+Full configuration with tuned live-update parameters:
+
+```xml
+<number-analysis>
+  <db dsn="sqlite:///var/lib/mmtel/na.db"
+      poll-interval="30"
+      debounce-ms="500"
+      channel="mmtel:na:invalidate"/>
+</number-analysis>
+```
+
 The DSN uses FreeSWITCH `switch_cache_db` syntax: `sqlite:///absolute/path` for
 SQLite, `odbc://dsn:user:pass` for an ODBC source.
+
+**Live-update flow.** After committing a change to the database, increment
+`na_config.revision` and optionally publish a message to the configured
+channel (payload is ignored — it is treated as a hint only):
+
+```sh
+redis-cli publish mmtel:na:invalidate <new-revision>
+```
+
+The node applies the change within `debounce-ms` of the publish (or within
+`poll-interval` seconds if no subscriber is present). See
+[ARCHITECTURE.md §12](ARCHITECTURE.md#12-number-analysis-snapshot-lifecycle)
+for the snapshot build-and-retire model.
 
 #### 2.3.1 Schema
 
@@ -225,10 +258,11 @@ selected plan, the engine follows `na_plan.fallback_plan_id` (up to 4 hops).
 
 #### 2.3.5 Reload
 
-After updating the database, run `mmtel reload` (or `reload mod_mmtel` from
-`fs_cli`) to rebuild the in-memory index from the new DB content. A failed
-build (bad regex, missing tables, cycle in fallback chain) leaves the current
-config untouched and returns an error string.
+After updating the database the live-update sync thread (§2.3 `poll-interval` /
+`channel`) applies changes automatically. For an immediate manual sync, run
+`mmtel na-sync` or `mmtel reload` (or `reload mod_mmtel` from `fs_cli`).
+A failed build (bad regex, missing tables, cycle in fallback chain) leaves the
+current in-memory index untouched and returns an error string.
 
 ### 2.4 `<emergency>` — emergency sessions (SP7)
 
