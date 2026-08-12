@@ -3,6 +3,7 @@
 #include "mm_analysis.h"
 #include "mm_na_db.h"
 #include "mm_na_scope.h"
+#include "mm_redis.h"
 
 /* Consecutive failed cycles before the log escalates from DEBUG to WARNING.
  * One failed poll is a blip; three in a row means this node is drifting and
@@ -174,6 +175,15 @@ static void *SWITCH_THREAD_FUNC sync_run(switch_thread_t *thread, void *obj)
 	return NULL;
 }
 
+/* The payload is deliberately unused. Parsing it would make a future
+ * provisioning system's message format a correctness dependency; ignoring it
+ * means the message can never be wrong (§6.2). */
+static void on_invalidate(const char *channel, const char *payload, void *user_data)
+{
+	(void)channel; (void)payload; (void)user_data;
+	mm_na_sync_kick();
+}
+
 switch_status_t mm_na_sync_start(switch_memory_pool_t *pool)
 {
 	switch_threadattr_t *attr = NULL;
@@ -193,12 +203,19 @@ switch_status_t mm_na_sync_start(switch_memory_pool_t *pool)
 		                  "mmtel: cannot start the number-analysis sync thread\n");
 		return SWITCH_STATUS_FALSE;
 	}
+	{
+		mm_cfg_gen_t *gen = mm_config_acquire();
+		if (gen && !zstr(gen->na_channel))
+			mm_redis_subscribe(gen->na_channel, on_invalidate, NULL);
+		if (gen) mm_config_release(gen);
+	}
 	return SWITCH_STATUS_SUCCESS;
 }
 
 void mm_na_sync_stop(void)
 {
 	switch_status_t st;
+	mm_redis_unsubscribe();
 	if (!S.thread) return;
 	switch_mutex_lock(S.mutex);
 	S.running = 0;
@@ -247,9 +264,10 @@ void mm_na_sync_status(switch_stream_handle_t *stream)
 	else           switch_copy_string(age, "never", sizeof(age));
 
 	stream->write_function(stream,
-		"number-analysis sync: thread=%s last-sync-age=%s cycles=%u rebuilds=%u "
-		"failures=%u fail-run=%d last-error=%s\n",
-		S.running ? "running" : "stopped", age,
+		"number-analysis sync: thread=%s subscriber=%s last-sync-age=%s cycles=%u "
+		"rebuilds=%u failures=%u fail-run=%d last-error=%s\n",
+		S.running ? "running" : "stopped",
+		mm_redis_sub_up() ? "up" : "down", age,
 		S.cycles, S.rebuilds, S.failures, S.fail_run,
 		S.last_err[0] ? S.last_err : "(none)");
 	switch_mutex_unlock(S.mutex);

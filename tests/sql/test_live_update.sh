@@ -198,4 +198,53 @@ done
 $FS_CLI -x "mmtel analyze +911140449999 called call-source=csDelhi" \
 	| grep -q 'watermark-proof' || fail "caught up on revision but not on data"
 
+# --- Task 6: pub/sub cuts the latency, and losing it costs only latency --------
+command -v redis-cli >/dev/null 2>&1 || {
+	echo "SKIP: redis-cli not installed, skipping subscriber assertions" >&2
+	echo "test_live_update: all assertions passed"
+	exit 0
+}
+REDIS_PORT=${MMTEL_REDIS_PORT:-6390}
+
+$FS_CLI -x "mmtel status" | grep -q 'subscriber=up' \
+	|| fail "subscriber is not connected to redis on port $REDIS_PORT"
+
+# Write the change first, THEN publish. The message is only a hint: if it
+# arrives before the data is committed the node reads the old rows, and the
+# poll -- not the message -- is what eventually corrects that.
+#
+# tags, not category -- na_plan_rule id=1 (plan 'local', called direction,
+# ^\+9111\d{8}$) unconditionally overwrites res.category for this number on
+# every analyze, so a category edit can never surface here (see Task 2's note).
+rev=$(sqlite3 "$NA_DB" "SELECT revision FROM na_config WHERE id = 1;")
+rev=$((rev + 1))
+sqlite3 "$NA_DB" "UPDATE na_dn_entry SET tags = 'pubsub-proof'
+                  WHERE pattern = '+911140449999';
+                  INSERT INTO na_change_log (revision, scope, scope_key, changed_at)
+                  VALUES ($rev, 'dnset', 'delhi', CURRENT_TIMESTAMP);
+                  UPDATE na_config SET revision = $rev WHERE id = 1;"
+redis-cli -p "$REDIS_PORT" publish mmtel:na:invalidate "$rev" >/dev/null
+
+# debounce-ms is 200 in the sandbox, so this must land well inside the 2s poll.
+n=0
+while [ $n -lt 12 ]; do
+	out=$($FS_CLI -x "mmtel analyze +911140449999 called call-source=csDelhi")
+	case "$out" in *pubsub-proof*) break ;; esac
+	sleep 0.1
+	n=$((n + 1))
+done
+[ $n -lt 12 ] || fail "publish did not trigger a rebuild within 1.2s"
+
+# A burst must collapse into the debounce window rather than one rebuild each.
+rebuilds_before=$($FS_CLI -x "mmtel status" | sed -n 's/.*rebuilds=\([0-9]*\).*/\1/p')
+i=0
+while [ $i -lt 50 ]; do
+	redis-cli -p "$REDIS_PORT" publish mmtel:na:invalidate "$rev" >/dev/null
+	i=$((i + 1))
+done
+sleep 2
+rebuilds_after=$($FS_CLI -x "mmtel status" | sed -n 's/.*rebuilds=\([0-9]*\).*/\1/p')
+[ "$rebuilds_after" -eq "$rebuilds_before" ] \
+	|| fail "50 no-op invalidations caused $((rebuilds_after - rebuilds_before)) rebuilds"
+
 echo "test_live_update: all assertions passed"

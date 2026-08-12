@@ -38,4 +38,21 @@ int mm_redis_ha_failover_count(void);
 /* Force a primary re-probe; on success while on DR, fail back to primary. */
 void mm_redis_ha_probe(void);
 
+/* Pub/sub subscriber.
+ *
+ * A subscribed connection cannot serve commands, so this gets its own context
+ * and its own thread rather than borrowing one from the command pool.
+ *
+ * The callback runs on the subscriber thread and must not block: it exists to
+ * wake something up, not to do work. It is also invoked once with an empty
+ * payload after every (re)connect, because a reconnect means messages were
+ * missed and the subscriber's job is to say "go and check". */
+typedef void (*mm_redis_sub_cb_t)(const char *channel, const char *payload,
+                                  void *user_data);
+
+switch_status_t mm_redis_subscribe(const char *channel, mm_redis_sub_cb_t cb,
+                                   void *user_data);
+void mm_redis_unsubscribe(void);
+int  mm_redis_sub_up(void);
+
 #endif

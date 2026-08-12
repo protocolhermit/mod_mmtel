@@ -1,6 +1,7 @@
 #include "mm_redis.h"
 #include "mm_crc16.h"
 #include <hiredis/hiredis.h>
+#include <poll.h>
 
 #define MM_REDIS_MAX_POOL 32
 #define MM_CNODE_MAX      64
@@ -30,6 +31,7 @@ static struct {
 	int pool_size;
 	char prefix[32];
 	switch_mutex_t *mutex;
+	switch_memory_pool_t *pool;
 	mm_redis_ha_cfg_t ha;   /* cluster/DR config; ha.cluster==0 => SP1 single-endpoint */
 
 	/* --- cluster state (used when ha.cluster == 1) --- */
@@ -373,6 +375,7 @@ switch_status_t mm_redis_init(switch_memory_pool_t *pool, const char *host, int 
 	switch_snprintf(R.prefix, sizeof(R.prefix), "%s", key_prefix);
 	switch_snprintf(R.endpoint, sizeof(R.endpoint), "%s:%d", R.host, R.port);
 	switch_mutex_init(&R.mutex, SWITCH_MUTEX_NESTED, pool);
+	R.pool = pool;
 	R.up = -1;                     /* first set_up() always logs */
 	if (!R.ha.cluster) {           /* SP1 single-endpoint bootstrap; cluster health comes from slot_map_build below */
 		redisContext *c = NULL;
@@ -674,3 +677,181 @@ void mm_redis_ha_probe(void)
 		}
 	}
 }
+
+/* ==== pub/sub subscriber ==== */
+
+#define MM_SUB_POLL_MS      500    /* how often the loop checks the stop flag */
+#define MM_SUB_RECONNECT_MS 1000
+
+static struct {
+	switch_thread_t  *thread;
+	int               running;
+	int               up;
+	char              channel[64];
+	mm_redis_sub_cb_t cb;
+	void             *user_data;
+} SUB;
+
+/* Any reachable node will do in cluster mode: a plain PUBLISH is broadcast on
+ * the cluster bus, so there is no slot to route to. */
+static int sub_endpoint(char *host, size_t hostlen, int *port)
+{
+	int found = 0;
+	switch_mutex_lock(R.mutex);
+	if (R.ha.cluster && R.node_count) {
+		int i;
+		for (i = 0; i < R.node_count; i++) {
+			if (R.nodes[i].cluster_side != R.active_side) continue;
+			switch_copy_string(host, R.nodes[i].host, hostlen);
+			*port = R.nodes[i].port;
+			found = 1;
+			break;
+		}
+	} else {
+		switch_copy_string(host, R.host, hostlen);
+		*port = R.port;
+		found = 1;
+	}
+	switch_mutex_unlock(R.mutex);
+	return found;
+}
+
+static redisContext *sub_connect(void)
+{
+	struct timeval tv = { R.timeout_ms / 1000, (R.timeout_ms % 1000) * 1000 };
+	char host[64] = "";
+	int port = 0;
+	redisContext *c;
+	redisReply *rep;
+
+	if (!sub_endpoint(host, sizeof(host), &port)) return NULL;
+
+	c = redisConnectWithTimeout(host, port, tv);
+	if (!c || c->err) {
+		if (c) redisFree(c);
+		return NULL;
+	}
+	/* Connect timeout only. The read side must block indefinitely -- a
+	 * subscriber is idle by design, and a read timeout would poison the
+	 * hiredis context on every quiet interval. poll() provides the wakeups. */
+	rep = redisCommand(c, "SUBSCRIBE %s", SUB.channel);
+	if (!rep) { redisFree(c); return NULL; }
+	freeReplyObject(rep);
+
+	switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE,
+	                  "mmtel: subscribed to %s on %s:%d\n", SUB.channel, host, port);
+	return c;
+}
+
+static void sub_dispatch(redisReply *r)
+{
+	/* A message is ["message", <channel>, <payload>]. The payload is read for
+	 * the log line and nothing else: §6.2 -- the message is a hint, the
+	 * database is the truth. That is what makes a dropped, duplicated or
+	 * differently-shaped message harmless. */
+	if (!r || r->type != REDIS_REPLY_ARRAY || r->elements != 3) return;
+	if (!r->element[0] || !r->element[0]->str) return;
+	if (strcmp(r->element[0]->str, "message")) return;
+	if (SUB.cb) {
+		SUB.cb(r->element[1] ? r->element[1]->str : "",
+		       r->element[2] && r->element[2]->str ? r->element[2]->str : "",
+		       SUB.user_data);
+	}
+}
+
+static void *SWITCH_THREAD_FUNC sub_run(switch_thread_t *thread, void *obj)
+{
+	redisContext *c = NULL;
+	(void)thread; (void)obj;
+
+	while (SUB.running) {
+		struct pollfd pfd;
+		int rc;
+
+		if (!c) {
+			if (!(c = sub_connect())) {
+				if (SUB.up) {
+					SUB.up = 0;
+					switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_WARNING,
+					                  "mmtel: number-analysis subscriber down, "
+					                  "falling back to the revision poll\n");
+				}
+				/* A subscriber that cannot connect may also mean the primary
+				 * is gone; let the HA logic re-evaluate before the next try. */
+				mm_redis_ha_probe();
+				switch_yield(MM_SUB_RECONNECT_MS * 1000);
+				continue;
+			}
+			SUB.up = 1;
+			/* Reconnect means missed messages. Force a resync rather than
+			 * assume nothing happened while we were away. */
+			if (SUB.cb) SUB.cb(SUB.channel, "", SUB.user_data);
+		}
+
+		pfd.fd = c->fd;
+		pfd.events = POLLIN;
+		pfd.revents = 0;
+		rc = poll(&pfd, 1, MM_SUB_POLL_MS);
+		if (rc == 0) continue;                       /* idle; re-check running */
+		if (rc < 0) {
+			if (errno == EINTR) continue;
+			redisFree(c); c = NULL; SUB.up = 0;
+			continue;
+		}
+
+		if (redisBufferRead(c) != REDIS_OK) {        /* peer closed or errored */
+			redisFree(c); c = NULL; SUB.up = 0;
+			continue;
+		}
+		for (;;) {
+			void *raw = NULL;
+			if (redisGetReplyFromReader(c, &raw) != REDIS_OK) {
+				redisFree(c); c = NULL; SUB.up = 0;
+				break;
+			}
+			if (!raw) break;                          /* buffer drained */
+			sub_dispatch((redisReply *)raw);
+			freeReplyObject(raw);
+		}
+	}
+
+	if (c) redisFree(c);
+	SUB.up = 0;
+	return NULL;
+}
+
+switch_status_t mm_redis_subscribe(const char *channel, mm_redis_sub_cb_t cb,
+                                   void *user_data)
+{
+	switch_threadattr_t *attr = NULL;
+
+	if (SUB.thread) return SWITCH_STATUS_FALSE;   /* one subscriber per module */
+	memset(&SUB, 0, sizeof(SUB));
+	switch_copy_string(SUB.channel, channel, sizeof(SUB.channel));
+	SUB.cb = cb;
+	SUB.user_data = user_data;
+	SUB.running = 1;
+
+	switch_threadattr_create(&attr, R.pool);
+	switch_threadattr_detach_set(attr, 0);
+	switch_threadattr_stacksize_set(attr, SWITCH_THREAD_STACKSIZE);
+	if (switch_thread_create(&SUB.thread, attr, sub_run, NULL, R.pool)
+	    != SWITCH_STATUS_SUCCESS) {
+		SUB.running = 0;
+		return SWITCH_STATUS_FALSE;
+	}
+	return SWITCH_STATUS_SUCCESS;
+}
+
+void mm_redis_unsubscribe(void)
+{
+	switch_status_t st;
+	if (!SUB.thread) return;
+	SUB.running = 0;
+	/* The loop wakes at most MM_SUB_POLL_MS later; join rather than detach so
+	 * the thread is provably out of this .so before it unmaps. */
+	switch_thread_join(&st, SUB.thread);
+	SUB.thread = NULL;
+}
+
+int mm_redis_sub_up(void) { return SUB.up; }
