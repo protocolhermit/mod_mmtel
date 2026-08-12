@@ -6,6 +6,20 @@
 #define MM_TOK 64
 #define MM_NUM 64
 
+/* Metadata is copied out of the index rather than pointed into it: the sync
+ * thread can retire the snapshot that produced a result while the session
+ * thread is still holding it. Eight attributes covers every provisioned use;
+ * anything beyond that is truncated with a warning rather than reallocated on
+ * the call path. Two of these live on the stack in mmtel_inbound_function,
+ * which is ~5 KB -- fine for an FS session thread, and worth it to make the
+ * result self-contained. */
+#define MM_NA_ATTR_MAX 8
+
+typedef struct {
+	char akey[MM_NA_NAME];
+	char avalue[MM_NA_VAL];
+} mm_na_attr_kv_t;
+
 typedef struct {
 	char number[MM_NUM];      /* normalized output */
 	char digits[MM_NUM];      /* pre-parsed input digits (the original dialled DN) */
@@ -19,13 +33,12 @@ typedef struct {
 	char category[MM_TOK];    /* "unknown" if no rule assigned one */
 
 	/* Winning DN entry, for channel-variable injection. entry_id is 0 when
-	 * nothing matched. attrs points into the index and is valid only while
-	 * the index that produced it is live -- consume it before returning. */
+	 * nothing matched. */
 	int64_t             entry_id;
 	int                 entry_priority;
 	int                 entry_match_type;
 	char                tags[256];
-	const mm_na_attr_t *attrs;
+	mm_na_attr_kv_t     attrs[MM_NA_ATTR_MAX];
 	uint32_t            attr_count;
 } mm_analysis_result_t;
 
@@ -39,5 +52,12 @@ switch_status_t mm_analysis_run(mm_analysis_t *an, const char *input, int is_cal
                                 mm_analysis_result_t *res);
 void mm_analysis_status(mm_analysis_t *an, switch_stream_handle_t *stream);
 void mm_analysis_destroy(mm_analysis_t *an);
+
+/* Rebuild the whole index from dsn and swap it in. Pass NULL for dsn to reuse
+ * the one mm_analysis_build() was given. Fail-closed: on error the previous
+ * index stays live and errbuf explains why. */
+switch_status_t mm_analysis_reload(mm_analysis_t *an, const char *dsn,
+                                   char *errbuf, size_t errlen);
+int64_t mm_analysis_revision(mm_analysis_t *an);
 
 #endif

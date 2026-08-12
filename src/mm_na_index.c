@@ -3,6 +3,7 @@
 struct mm_na_index {
 	switch_memory_pool_t *pool;
 	int64_t               revision;
+	int                    refs;
 
 	mm_na_pani_t         *panis;      uint32_t pani_count;
 	mm_na_locrule_t      *locrules;   uint32_t locrule_count;
@@ -526,13 +527,17 @@ static switch_status_t build_location_rules(mm_na_index_t *ix, mm_na_rows_t *row
 
 /* --- entry point --- */
 
-switch_status_t mm_na_index_build(mm_na_rows_t *rows, switch_memory_pool_t *pool,
-                                  mm_na_index_t **out, char *errbuf, size_t errlen)
+switch_status_t mm_na_index_build(mm_na_rows_t *rows, mm_na_index_t **out,
+                                  char *errbuf, size_t errlen)
 {
-	mm_na_index_t *ix = switch_core_alloc(pool, sizeof(*ix));
+	switch_memory_pool_t *pool = NULL;
+	mm_na_index_t *ix;
 
+	switch_core_new_memory_pool(&pool);
+	ix = switch_core_alloc(pool, sizeof(*ix));
 	memset(ix, 0, sizeof(*ix));
 	ix->pool = pool;
+	ix->refs = 1;                 /* the "current snapshot" reference */
 	ix->revision = rows->revision;
 
 	if (build_plans(ix, rows, errbuf, errlen) != SWITCH_STATUS_SUCCESS)          goto fail;
@@ -552,6 +557,17 @@ switch_status_t mm_na_index_build(mm_na_rows_t *rows, switch_memory_pool_t *pool
 fail:
 	mm_na_index_destroy(ix);
 	return SWITCH_STATUS_FALSE;
+}
+
+void mm_na_index_ref(mm_na_index_t *ix)
+{
+	if (ix) ix->refs++;
+}
+
+int mm_na_index_unref(mm_na_index_t *ix)
+{
+	if (!ix) return 0;
+	return --ix->refs;
 }
 
 /* --- lookup helpers --- */
@@ -711,5 +727,11 @@ void mm_na_index_destroy(mm_na_index_t *ix)
 	}
 	if (ix->dnsets) switch_core_hash_destroy(&ix->dnsets);
 	if (ix->locmap) switch_core_hash_destroy(&ix->locmap);
-	/* Everything else was pool-allocated and dies with the pool. */
+
+	/* Everything else was allocated from this pool, including ix itself, so
+	 * read nothing from ix after this line. */
+	{
+		switch_memory_pool_t *pool = ix->pool;
+		switch_core_destroy_memory_pool(&pool);
+	}
 }

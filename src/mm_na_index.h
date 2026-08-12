@@ -74,15 +74,27 @@ struct mm_na_dnset_idx {
 
 typedef struct mm_na_index mm_na_index_t;
 
-/* Build an immutable index from loaded rows. Fail-closed: on any error the
- * partially built index is destroyed, *out is untouched, and errbuf explains
- * why, so the caller keeps its previous index. */
-switch_status_t mm_na_index_build(mm_na_rows_t *rows, switch_memory_pool_t *pool,
-                                  mm_na_index_t **out, char *errbuf, size_t errlen);
+/* Build an immutable index from loaded rows. The index allocates and owns its
+ * own memory pool, so retiring a snapshot is one mm_na_index_destroy() call and
+ * repeated rebuilds cannot grow the config generation's pool. Fail-closed: on
+ * any error the partially built index is destroyed, *out is untouched, and
+ * errbuf explains why, so the caller keeps its previous index. */
+switch_status_t mm_na_index_build(mm_na_rows_t *rows, mm_na_index_t **out,
+                                  char *errbuf, size_t errlen);
 
-/* Frees what the pool does not own: tries, flattened ranges, compiled PCREs
- * and the switch hashes. */
+/* Frees the compiled PCREs, tries, flattened ranges and switch hashes, then
+ * destroys the index's pool. Safe to call from any thread; must be called only
+ * once the reference count has reached zero. */
 void mm_na_index_destroy(mm_na_index_t *ix);
+
+/* Reference counting. Both must be called with the caller's own lock held --
+ * mm_analysis.c serialises them on its swap mutex, exactly the way mm_config.c
+ * serialises mm_cfg_gen_t.refs on C.mutex. mm_na_index_unref() returns the
+ * number of references remaining; at 0 the caller drops its lock and calls
+ * mm_na_index_destroy(). Freeing outside the lock matters: a 2M-row pool
+ * teardown must never run with the swap mutex held. */
+void mm_na_index_ref(mm_na_index_t *ix);
+int  mm_na_index_unref(mm_na_index_t *ix);
 
 mm_na_dnset_idx_t *mm_na_index_dnset(const mm_na_index_t *ix, const char *name);
 mm_na_dnset_idx_t *mm_na_index_location(const mm_na_index_t *ix, const char *loc);

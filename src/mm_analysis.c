@@ -4,9 +4,47 @@
 
 
 struct mm_analysis {
-	switch_memory_pool_t *pool;
-	mm_na_index_t        *ix;
+	switch_memory_pool_t *pool;   /* config-generation pool: holds this struct only */
+	switch_mutex_t       *mutex;  /* serialises cur + every refcount change */
+	mm_na_index_t        *cur;
+	char                  dsn[256];
 };
+
+/* Same shape as mm_config_acquire/mm_config_release: take the reference under
+ * the lock, do the work outside it, and free outside it too. */
+static mm_na_index_t *na_acquire(mm_analysis_t *an)
+{
+	mm_na_index_t *ix;
+	switch_mutex_lock(an->mutex);
+	ix = an->cur;
+	if (ix) mm_na_index_ref(ix);
+	switch_mutex_unlock(an->mutex);
+	return ix;
+}
+
+static void na_release(mm_analysis_t *an, mm_na_index_t *ix)
+{
+	int dead = 0;
+	if (!ix) return;
+	switch_mutex_lock(an->mutex);
+	dead = (mm_na_index_unref(ix) == 0);
+	switch_mutex_unlock(an->mutex);
+	if (dead) mm_na_index_destroy(ix);
+}
+
+/* Publish a freshly built snapshot and retire the old one. The old snapshot
+ * stays alive until its last in-flight reader releases it. */
+static void na_publish(mm_analysis_t *an, mm_na_index_t *ix)
+{
+	mm_na_index_t *old;
+	int dead;
+	switch_mutex_lock(an->mutex);
+	old = an->cur;
+	an->cur = ix;
+	dead = old ? (mm_na_index_unref(old) == 0) : 0;
+	switch_mutex_unlock(an->mutex);
+	if (dead) mm_na_index_destroy(old);
+}
 
 /* --- unchanged from the XML implementation --- */
 
@@ -223,23 +261,69 @@ static int apply_plan(mm_na_plan_t *plan, int is_called, const char *subject,
 
 /* --- build / run --- */
 
+/* Load rows into a scratch pool, build the index (which owns its own pool),
+ * then throw the rows away. Rows are only an intermediate representation, and
+ * before this they were allocated from the caller's long-lived pool -- which
+ * leaked a full row set on every rebuild. */
+static switch_status_t na_load_build(const char *dsn, mm_na_index_t **out,
+                                     char *errbuf, size_t errlen)
+{
+	switch_memory_pool_t *rows_pool = NULL;
+	mm_na_rows_t *rows = NULL;
+	switch_status_t st;
+
+	switch_core_new_memory_pool(&rows_pool);
+	st = mm_na_db_load(dsn, rows_pool, &rows, errbuf, errlen);
+	if (st == SWITCH_STATUS_SUCCESS)
+		st = mm_na_index_build(rows, out, errbuf, errlen);
+	switch_core_destroy_memory_pool(&rows_pool);
+	return st;
+}
+
 switch_status_t mm_analysis_build(const char *dsn, switch_memory_pool_t *pool,
                                   mm_analysis_t **out, char *errbuf, size_t errlen)
 {
 	mm_analysis_t *an;
-	mm_na_rows_t *rows = NULL;
 	mm_na_index_t *ix = NULL;
 
-	if (mm_na_db_load(dsn, pool, &rows, errbuf, errlen) != SWITCH_STATUS_SUCCESS)
-		return SWITCH_STATUS_FALSE;
-	if (mm_na_index_build(rows, pool, &ix, errbuf, errlen) != SWITCH_STATUS_SUCCESS)
+	if (na_load_build(dsn, &ix, errbuf, errlen) != SWITCH_STATUS_SUCCESS)
 		return SWITCH_STATUS_FALSE;
 
 	an = switch_core_alloc(pool, sizeof(*an));
+	memset(an, 0, sizeof(*an));
 	an->pool = pool;
-	an->ix = ix;
+	switch_mutex_init(&an->mutex, SWITCH_MUTEX_NESTED, pool);
+	switch_copy_string(an->dsn, dsn ? dsn : "", sizeof(an->dsn));
+	an->cur = ix;
 	*out = an;
 	return SWITCH_STATUS_SUCCESS;
+}
+
+switch_status_t mm_analysis_reload(mm_analysis_t *an, const char *dsn,
+                                   char *errbuf, size_t errlen)
+{
+	mm_na_index_t *ix = NULL;
+	if (!an) {
+		switch_snprintf(errbuf, errlen, "no analysis handle");
+		return SWITCH_STATUS_FALSE;
+	}
+	/* Fail-closed: build fully into ix before touching an->cur. */
+	if (na_load_build(zstr(dsn) ? an->dsn : dsn, &ix, errbuf, errlen)
+	    != SWITCH_STATUS_SUCCESS)
+		return SWITCH_STATUS_FALSE;
+	na_publish(an, ix);
+	return SWITCH_STATUS_SUCCESS;
+}
+
+int64_t mm_analysis_revision(mm_analysis_t *an)
+{
+	mm_na_index_t *ix;
+	int64_t rev;
+	if (!an) return 0;
+	ix = na_acquire(an);
+	rev = mm_na_index_revision(ix);
+	na_release(an, ix);
+	return rev;
 }
 
 switch_status_t mm_analysis_run(mm_analysis_t *an, const char *input, int is_called,
@@ -247,6 +331,7 @@ switch_status_t mm_analysis_run(mm_analysis_t *an, const char *input, int is_cal
                                 mm_analysis_result_t *res)
 {
 	const char *subject;
+	mm_na_index_t *ix;
 	mm_na_dnset_idx_t *set;
 	mm_na_entry_t *best;
 	mm_na_plan_t *plan;
@@ -256,16 +341,17 @@ switch_status_t mm_analysis_run(mm_analysis_t *an, const char *input, int is_cal
 	res->rule_index = -1;
 	switch_set_string(res->category, "unknown");
 
-	if (!an || !an->ix) return SWITCH_STATUS_FALSE;
+	if (!an) return SWITCH_STATUS_FALSE;
+	if (!(ix = na_acquire(an))) return SWITCH_STATUS_FALSE;
 
 	preparse(input, res);
 	subject = res->lrn[0] ? res->lrn : res->digits;
 	switch_set_string(res->number, subject);
 
-	resolve_location(an->ix, call_source, pani, res->location, sizeof(res->location));
+	resolve_location(ix, call_source, pani, res->location, sizeof(res->location));
 
-	set = mm_na_index_location(an->ix, res->location);
-	if (!set) set = mm_na_index_default_set(an->ix);
+	set = mm_na_index_location(ix, res->location);
+	if (!set) set = mm_na_index_default_set(ix);
 	if (set) switch_copy_string(res->dn_set, set->name, MM_TOK);
 
 	best = set ? mm_na_dnset_lookup(set, subject) : NULL;
@@ -277,8 +363,24 @@ switch_status_t mm_analysis_run(mm_analysis_t *an, const char *input, int is_cal
 		res->entry_match_type = best->key.match_type;
 		if (best->tags) switch_copy_string(res->tags, best->tags, sizeof(res->tags));
 		if (best->category) switch_set_string(res->category, best->category);
-		res->attrs      = best->attrs;
-		res->attr_count = best->attr_count;
+		/* Copy, do not alias: this result outlives the snapshot's guaranteed
+		 * lifetime the moment na_release() runs below. */
+		res->attr_count = best->attr_count < MM_NA_ATTR_MAX
+		                ? best->attr_count : MM_NA_ATTR_MAX;
+		if (best->attr_count > MM_NA_ATTR_MAX) {
+			switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_WARNING,
+			                  "mmtel: dn entry %lld has %u attributes, injecting the first %d\n",
+			                  (long long)best->key.id, best->attr_count, MM_NA_ATTR_MAX);
+		}
+		{
+			uint32_t a;
+			for (a = 0; a < res->attr_count; a++) {
+				switch_copy_string(res->attrs[a].akey,
+				                   best->attrs[a].akey,   sizeof(res->attrs[a].akey));
+				switch_copy_string(res->attrs[a].avalue,
+				                   best->attrs[a].avalue, sizeof(res->attrs[a].avalue));
+			}
+		}
 
 		if (best->rewrite_mode == 1 && best->rewrite_tpl) {
 			switch_set_string(res->number, best->rewrite_tpl);
@@ -303,7 +405,7 @@ switch_status_t mm_analysis_run(mm_analysis_t *an, const char *input, int is_cal
 	 * Metadata (category, tags, attrs) from the matched DN entry is preserved
 	 * even when falling through to the global plan. */
 	plan = (best && best->set && best->set->plan)
-	     ? best->set->plan : mm_na_index_global_plan(an->ix);
+	     ? best->set->plan : mm_na_index_global_plan(ix);
 
 	while (plan && depth < MM_MAX_PLAN_DEPTH) {
 		switch_copy_string(res->plan, plan->name, MM_TOK);
@@ -312,17 +414,26 @@ switch_status_t mm_analysis_run(mm_analysis_t *an, const char *input, int is_cal
 		depth++;
 	}
 
+	na_release(an, ix);
 	return SWITCH_STATUS_SUCCESS;
 }
 
 void mm_analysis_status(mm_analysis_t *an, switch_stream_handle_t *stream)
 {
-	mm_na_index_status(an ? an->ix : NULL, stream);
+	mm_na_index_t *ix = an ? na_acquire(an) : NULL;
+	mm_na_index_status(ix, stream);
+	if (ix) na_release(an, ix);
 }
 
 void mm_analysis_destroy(mm_analysis_t *an)
 {
+	mm_na_index_t *ix;
+	int dead;
 	if (!an) return;
-	mm_na_index_destroy(an->ix);
-	an->ix = NULL;
+	switch_mutex_lock(an->mutex);
+	ix = an->cur;
+	an->cur = NULL;
+	dead = ix ? (mm_na_index_unref(ix) == 0) : 0;
+	switch_mutex_unlock(an->mutex);
+	if (dead) mm_na_index_destroy(ix);
 }
