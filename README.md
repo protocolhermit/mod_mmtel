@@ -79,10 +79,14 @@ Call-forwarding-on-not-reachable (CFNRc) is a `<communication-diversion>` rule w
     mmtel reg <impu>
     mmtel ha probe
 
-`mmtel na-sync` and `mmtel cfg-sync` both force an immediate, unconditional
-rebuild from the number-analysis and configuration databases respectively
-(the same underlying sync used for the debounced live-update path), ahead of
-the next `poll-interval`/pub-sub-driven cycle.
+`mmtel na-sync` and `mmtel cfg-sync` are aliases: both run the same
+revision-gated sync cycle used by the debounced live-update path, immediately
+rather than waiting for the next `poll-interval`/pub-sub-driven tick. Each
+call checks and rebuilds whichever of the configuration and number-analysis
+databases has a newer revision than the loaded generation — neither command
+is scoped to just one, and a database whose revision hasn't advanced is left
+untouched (not force-rebuilt). Use `mmtel reload` for an unconditional
+rebuild regardless of revision.
 
 `mmtel ha probe` (SP12) forces a primary-cluster re-probe and, if the primary
 answers while the module is serving DR, fails back to primary. See "HA clustering
