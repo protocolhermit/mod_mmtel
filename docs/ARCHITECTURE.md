@@ -26,7 +26,7 @@ services.
 |------|---------------|
 | Control-plane only | Runs with `bypass_media=true`; media stays end-to-end on Kamailio/RTPEngine except when an announcement/conference/anchor is required. |
 | Stateless FS nodes, shared state | All cross-call/cross-node state (registrations, dialog counts, anchors, charging quota, config last-good) lives in **Redis**; any node can serve any call. |
-| Hot-reconfigurable | `mmtel.conf` reloads atomically via build-then-swap with no call impact. |
+| Hot-reconfigurable | Config (database-sourced by default, `mmtel.conf` bootstrap-only) reloads atomically via build-then-swap with no call impact; a background thread keeps nodes converged on the latest database revision. |
 | Diameter isolated | Sh/Ro/Rf talk to the network through **mod_diameter** via a channel-variable contract, not linked code. |
 | Fail-safe defaults | Emergency/MPS bypass barring; config falls back to a Redis last-good copy at boot; HSS/OCS failure behaviour is a policy knob. |
 
@@ -86,7 +86,7 @@ One translation unit per concern under [`src/`](../src). Roles:
 | File | Role |
 |------|------|
 | [`mod_mmtel.c`](../src/mod_mmtel.c) | Module entry: load/shutdown, registers the `mmtel_inbound` app and `mmtel` API, binds events, and runs the **call pipeline** (§4). |
-| [`mm_config.c`](../src/mm_config.c) | XML parse + **build-then-swap** reload; refcounted config generations; Redis last-good cache; HA config parse. |
+| [`mm_config.c`](../src/mm_config.c) | Reads `mmtel.conf`'s bootstrap stub (XML: redis-*, `<ha>`, the two DSNs) and the configuration-database rows (via `mm_cfg_db.c`, flat-snapshot reader; `mm_cfg_blob.c`, the Redis last-good row-snapshot codec); **build-then-swap** reload; refcounted config generations; HA config parse. |
 | [`mm_redis.c`](../src/mm_redis.c) | Redis client: connection pool, single-endpoint + **Cluster** (CRC16 slot routing, MOVED/ASK) and **DR failover**. |
 | [`mm_analysis.c`](../src/mm_analysis.c) | Number analysis: location→DN-set resolution, numbering plans (normalise + categorise). |
 | [`mm_profile.c`](../src/mm_profile.c) | Subscriber profile fetch (Sh/HSS via mod_diameter), Redis profile cache, wildcard-IMPU canonicalisation. |
@@ -178,7 +178,7 @@ housekeeping. Bindings registered at load
 | Anchor owner-pointer | Which node owns an anchored call (`node-id`) | Call lifetime |
 | Charging quota | Ro granted-units tracking | Call lifetime |
 | STIR cert cache | Resolved verification certs | `cert-cache-ttl` |
-| `<prefix>:config:xml` | Last-good config for boot fallback | Until next successful load |
+| `<prefix>:config:rows` | Last-good config row snapshot for boot fallback (line-oriented codec, not XML) | Until next successful load |
 | LI warrants | Active intercept targets | Operator-managed |
 
 Because state is external, FreeSWITCH nodes are interchangeable — a call
@@ -193,8 +193,9 @@ Detail in [CONFIGURATION.md §1](CONFIGURATION.md#1-how-configuration-is-loaded)
 Architecturally significant properties:
 
 - **Refcounted generations.** `mm_config_acquire()` hands the pipeline a pinned `mm_cfg_gen_t`; a reload builds a *new* generation and atomically swaps the current pointer under a mutex. In-flight calls keep their generation until they release it, then it is freed. No lock is held across the call.
-- **Build-then-swap.** A reload parses and validates the *entire* config into a side generation; only a fully valid config is published. A bad edit (missing `scscf-gateway`, bad regex, unopenable DN file) leaves the running config untouched and returns an error.
-- **Redis last-good.** After each successful load the serialized XML is cached in Redis. If `mmtel.conf` is unreadable **at boot**, the last-good copy is loaded so the node still starts.
+- **Build-then-swap.** A reload reads the current rows (database, or the bootstrap-only XML for `mmtel.conf` itself) and validates the *entire* config into a side generation; only a fully valid config is published. A bad edit (missing `scscf-gateway`, bad regex, an array cap exceeded, unopenable DN file) leaves the running config untouched and returns an error.
+- **Redis last-good.** After each successful database load, the row snapshot is encoded by `mm_cfg_blob.c` and cached at `<prefix>:config:rows` — not serialized XML. If the configuration database is unreachable **at boot**, the last-good copy is decoded and loaded so the node still starts (`mmtel status` then reports `source=redis` instead of `source=db`).
+- **Background sync.** A revision-polling thread (`mm_sync.c`, shared with number-analysis) watches `cfg_config.revision` and rebuilds when the database is ahead, sped up by a Redis pub/sub "check now" hint on `mmtel:invalidate` whose payload is never parsed for meaning. `mmtel reload` remains the unconditional rebuild; `mmtel cfg-sync`/`na-sync` force an immediate but still revision-gated cycle.
 - **Redis bootstrap is separate.** The Redis client + `<ha>` block are parsed *before* the main config (the client is needed for the last-good fallback), and the five `redis-*` params accept `MMTEL_REDIS_*` env overrides.
 
 ---
@@ -284,7 +285,8 @@ indexes can be rebuilt and replaced without rebuilding the whole set.
 
 A snapshot (`mm_na_index_t`) owns a memory pool containing every dn-set index,
 plan table, trie, range array, and regex list built from one database query.
-Building a snapshot is off the call path: the sync thread (`mm_na_sync.c`) does
+Building a snapshot is off the call path: the sync thread (`mm_sync.c`, shared
+with the configuration-database sync phase, [§6](#6-configuration-lifecycle)) does
 it, then calls `na_publish()` in `mm_analysis.c`.
 
 `na_publish()` atomically swaps the current pointer under `an->mutex`:
@@ -328,7 +330,7 @@ The sync thread wakes on two signals:
 1. **Periodic poll** — every `poll-interval` seconds it reads `na_config.revision`
    and compares it with the last built revision.
 2. **Redis pub/sub hint** — when a message arrives on `channel`, the thread
-   is kicked immediately (`mm_na_sync_kick()`).
+   is kicked immediately (`mm_sync_kick()`).
 
 Both signals flow through a **debounce timer**: a signal arms a deadline
 `now + debounce-ms`; subsequent signals within the window extend it. The rebuild

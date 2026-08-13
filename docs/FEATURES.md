@@ -234,37 +234,71 @@ existing XML configs with `python3 tools/na_convert.py legacy.xml > na.sql`.
 running against the config generation they started with, and a broken edit
 never takes down the running config.
 
-**Implementation** (`src/mm_config.c`, `mm_config.h`):
+**Implementation** (`src/mm_config.c`, `mm_config.h`; full two-source model:
+[CONFIGURATION.md §1](CONFIGURATION.md#1-how-configuration-is-loaded)):
 - `mm_cfg_gen_t` is a refcounted, **immutable** struct holding every
   sub-feature's parsed config (`mm_settings_t st`, `mm_analysis_t *analysis`,
   `mm_identity_t identity`, `mm_emerg_cfg_t emerg`, `mm_stir_cfg_t stir`,
   `mm_roam_cfg_t roam`, `mm_li_cfg_t li`, `mm_imssf_cfg_t imssf`,
-  `mm_ics_cfg_t ics`) plus its own memory pool.
+  `mm_ics_cfg_t ics`) plus its own memory pool. This part is unchanged by the
+  DB migration below.
+- `mmtel.conf` itself is now only a **bootstrap stub** (`parse_bootstrap()`):
+  Redis connectivity, the `<ha>` block, and two `<db dsn="...">` DSNs — one
+  for `<config>` (module configuration), one for `<number-analysis>`. Every
+  other section (`settings`, `emergency`, `priority`, `roaming`,
+  `lawful-intercept`, `media`, `conference`, `identity`, `stir`, `im-ssf`,
+  `registration`) is read from the configuration database by
+  [`mm_cfg_db.c`](../src/mm_cfg_db.c) into a flat `mm_cfg_rows_t` row
+  snapshot, then converted into the typed structs above by `build_from_rows()`
+  and its per-section `load_*()` functions (`load_settings`, `load_identity`,
+  `load_emergency`, `load_roaming`, `load_lawful`, `load_stir`, `load_imssf`,
+  `load_ics` — the direct successors of the old XML-era `parse_*()`
+  functions).
 - `mm_config_load_and_swap()` builds a **new** generation entirely off to the
   side (its own pool), validates it fully (bad regex, missing
-  `scscf-gateway`, unopenable DN file, etc. all fail the build), and only on
-  success does it atomically swap the module-global "current" pointer under a
-  mutex. A failed build/validate leaves the previously-running generation
-  untouched and returns an error string.
+  `scscf-gateway`, an array cap exceeded (`mm_cfg_list_cap()`), unopenable DN
+  file, etc. all fail the build), and only on success does it atomically swap
+  the module-global "current" pointer under a mutex. A failed build/validate
+  leaves the previously-running generation untouched and returns an error
+  string. `gen->source` records where the rows came from: `"db"` or
+  `"redis"` — it is never `"xml"`.
 - `mm_config_acquire()`/`mm_config_release()` do simple refcounting: the
   pipeline pins a generation for the call's duration, so a reload mid-call
   never yanks config out from under it; the old generation's pool is freed
   once its last reference drops.
-- The resolved XML is sourced via `switch_xml_open_cfg` (works transparently
-  with static XML or `mod_xml_curl`), then cached in Redis
-  (`<prefix>:config:xml`) as a **boot-fallback**: if `mmtel.conf` is
-  unreachable at module load, the last-good Redis copy is loaded so the node
-  still starts.
+- After a successful database load, the row snapshot is cached in Redis at
+  `<prefix>:config:rows` — a custom line-oriented codec
+  ([`mm_cfg_blob.c`](../src/mm_cfg_blob.c)/`.h`, deliberately FreeSWITCH-free
+  so it's unit-testable), **not** serialized XML. This is the **boot-fallback**:
+  if the configuration database is unreachable at module load, the last-good
+  Redis copy is decoded and used instead (`source="redis"`); on a reload
+  (not startup) a database outage just fails the reload and leaves the
+  running generation serving.
 - The Redis client itself (and the `<ha>` block, [§3.23](#323-ha-clustering--geo-redundancydr))
   is bootstrapped *before* the main config load (it's needed for the fallback
   read), from a minimal parse of just the `<settings>` `redis-*` params —
   these accept `MMTEL_REDIS_HOST`/`_PORT`/`_TIMEOUT_MS`/`_POOL_SIZE`/`_KEY_PREFIX`
   environment overrides and require a full module restart to change (the
   connection pool is not rebuilt by `mmtel reload`).
+- **Propagation** to running nodes is handled by the background sync thread
+  ([`mm_sync.c`](../src/mm_sync.c), the same thread that drives number-analysis
+  live updates, §12): it polls `cfg_config.revision` every `poll-interval`
+  seconds and rebuilds (via `mm_config_load_and_swap(0, ...)`) whenever the
+  database revision is ahead of the running generation's `cfg_revision`. A
+  Redis pub/sub hint on the `mmtel:invalidate` channel wakes the thread early
+  (subject to a debounce window) so most changes land in under a second
+  instead of waiting for the poll; the payload is never parsed for meaning —
+  it is purely a "check now" nudge, so a dropped, duplicated, or malformed
+  message only costs latency, never correctness, because the poll always
+  converges.
 
-**API:** `mmtel reload` (build+validate+swap+refresh Redis copy),
-`mmtel status` (dumps every sub-feature's config + counters from the current
-generation).
+**API:** `mmtel reload` (build+validate+swap+refresh Redis copy — the
+genuinely *unconditional* rebuild, ignoring the revision), `mmtel cfg-sync` /
+`mmtel na-sync` (force an immediate sync cycle — still revision-gated, not
+unconditional; both names are aliases for the same combined config +
+number-analysis cycle), `mmtel status` (dumps every sub-feature's config +
+counters from the current generation, including `source=db|redis` and the
+sync thread's cycle/rebuild/failure counters).
 
 ---
 
@@ -1730,6 +1764,17 @@ Full parameter-by-parameter reference: [CONFIGURATION.md](CONFIGURATION.md).
 The table below maps each `mmtel.conf` top-level element to the feature
 section that explains it, and notes whether it is required or opt-in.
 
+Every section's name, parameters, types, and defaults below are unchanged —
+only the storage medium moved. By default all of them (`<settings>`'s
+non-redis params, `<emergency>`, `<priority>`, `<roaming>`,
+`<lawful-intercept>`, `<media>`, `<conference>`, `<identity>`, `<stir>`,
+`<im-ssf>`, `<registration>`) are sourced live from the configuration
+database; `mmtel.conf` itself carries only the bootstrap stub (`redis-*`
+params, the optional `<ha>` block, and the `<config>`/`<number-analysis>`
+DSNs). See [§3.2](#32-config-generations--hot-reload) here and
+[CONFIGURATION.md §1](CONFIGURATION.md#1-how-configuration-is-loaded) for the
+full two-source model.
+
 | Element | Required? | Feature | Section |
 |---|---|---|---|
 | `<settings>` (`scscf-gateway` mandatory) | **Required** | Core routing, charging policy, SRVCC trigger URIs, node identity | [§3.2](#32-config-generations--hot-reload), [§3.13](#313-srvcc-family) |
@@ -1753,9 +1798,12 @@ was enforced as an explicit acceptance criterion for SP6 onward and verified
 by a dedicated `*_inert` test scenario per sub-project (e.g. `roam_inert`,
 see [HANDOFF.md SP9](../HANDOFF.md#post-merge-code-review--systematic-debugging-fix-2026-07-19-commit-b35548f)).
 
-A complete, heavily-commented sample covering every section is at
-[`docs/samples/mmtel.conf.xml`](samples/mmtel.conf.xml); the sandbox test
-config is [`tests/fs_sandbox/conf/freeswitch.xml`](../tests/fs_sandbox/conf/freeswitch.xml).
+A heavily-commented sample of the `mmtel.conf` bootstrap stub is at
+[`docs/samples/mmtel.conf.xml`](samples/mmtel.conf.xml); a populated example
+covering every database-backed section is
+[`sql/cfg_sample.sql`](../sql/cfg_sample.sql). The sandbox test config is
+[`tests/fs_sandbox/conf/freeswitch.xml`](../tests/fs_sandbox/conf/freeswitch.xml)
+plus [`tests/fs_sandbox/cfg_ics_extra.sql`](../tests/fs_sandbox/cfg_ics_extra.sql).
 
 ---
 
