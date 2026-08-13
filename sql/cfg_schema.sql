@@ -52,11 +52,11 @@ CREATE TABLE cfg_priority_namespace (          -- <priority><namespace name=>
 CREATE INDEX cfg_prio_ns_ord ON cfg_priority_namespace (seq);
 
 CREATE TABLE cfg_roaming_visited (             -- <roaming><visited>
-  seq     INT          NOT NULL,
-  match   VARCHAR(64)  NOT NULL,
-  policy  VARCHAR(8)   NOT NULL,               -- 'home' | 'lbo' | 'trf'
-  route   VARCHAR(256) NOT NULL,
-  anchor  SMALLINT     NOT NULL DEFAULT 0
+  seq        INT          NOT NULL,
+  match_expr VARCHAR(64)  NOT NULL,
+  policy     VARCHAR(8)   NOT NULL,               -- 'home' | 'lbo' | 'trf'
+  route      VARCHAR(256) NOT NULL,
+  anchor     SMALLINT     NOT NULL DEFAULT 0
 );
 CREATE INDEX cfg_roam_ord ON cfg_roaming_visited (seq);
 
@@ -76,9 +76,9 @@ CREATE TABLE cfg_announcement (                -- <media><announcements><announc
 CREATE INDEX cfg_announce_ord ON cfg_announcement (seq);
 
 CREATE TABLE cfg_wildcard (                    -- <identity><wildcards><wildcard>
-  seq    INT          NOT NULL,
-  match  VARCHAR(128) NOT NULL,
-  impu   VARCHAR(256) NOT NULL
+  seq        INT          NOT NULL,
+  match_expr VARCHAR(128) NOT NULL,
+  impu       VARCHAR(256) NOT NULL
 );
 CREATE INDEX cfg_wildcard_ord ON cfg_wildcard (seq);
 

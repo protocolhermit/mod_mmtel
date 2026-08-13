@@ -76,7 +76,7 @@ INSERT INTO cfg_emergency_number (seq, number) VALUES (1, '112'), (2, '911'), (3
 
 INSERT INTO cfg_priority_namespace (seq, name) VALUES (1, 'wps'), (2, 'ets'), (3, 'q735');
 
-INSERT INTO cfg_roaming_visited (seq, match, policy, route, anchor) VALUES
+INSERT INTO cfg_roaming_visited (seq, match_expr, policy, route, anchor) VALUES
   (1, 'visitedplmn-a.example', 'lbo', 'sofia/gateway/vplmn-a-brk/', 0),
   (2, 'visitedplmn-b.example', 'trf', 'sofia/gateway/vplmn-b-trf/', 1);
 
@@ -90,7 +90,7 @@ INSERT INTO cfg_announcement (seq, id, file) VALUES
   (4, 'unavailable', 'tone_stream://%(600,0,440);loops=2'),
   (5, 'spam',        '/opt/mmtel/prompts/spam_warning.wav');
 
-INSERT INTO cfg_wildcard (seq, match, impu) VALUES
+INSERT INTO cfg_wildcard (seq, match_expr, impu) VALUES
   (1, '^sip:\+91119\d{4}@', 'sip:enterprise-acme@ims.test');
 
 INSERT INTO cfg_lnp_map (seq, e164, rn) VALUES
