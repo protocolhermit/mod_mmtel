@@ -45,6 +45,9 @@ sqlite3 "$CFG_DB" < "$REPO/sql/cfg_schema.sql"
 sqlite3 "$CFG_DB" < "$REPO/sql/cfg_sample.sql"
 sqlite3 "$CFG_DB" \
 	"UPDATE cfg_param SET value='scscf' WHERE section='settings' AND name='scscf-gateway';"
+# Sandbox-only: cfg_sample.sql ships ICS disabled (it mirrors the ICS-less legacy
+# XML fixture). The ics_i2* integration scenarios need it on with a trunk name.
+sqlite3 "$CFG_DB" < "$REPO/tests/fs_sandbox/cfg_ics_extra.sql"
 
 exec /usr/local/freeswitch/bin/freeswitch -nc -nonat \
   -conf "$CONF" -log $BASE/log -db $BASE/db -run $BASE/run
