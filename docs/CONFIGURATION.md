@@ -14,25 +14,75 @@ have a working FreeSWITCH + freeDiameter environment.
 
 ## 1. How configuration is loaded
 
-mod_mmtel reads **`mmtel.conf`** from the FreeSWITCH `autoload_configs`
-directory (i.e. a `<configuration name="mmtel.conf">` block, usually pulled in
-by `X-PRE-PROCESS` include). mod_diameter reads **`diameter.conf`** the same
-way.
+mod_mmtel is configured from **two sources**:
+
+- **`mmtel.conf`** (FreeSWITCH `autoload_configs`, a `<configuration
+  name="mmtel.conf">` block) — a **bootstrap stub** carrying only what has to
+  exist before a database connection is possible: Redis connectivity
+  (`<settings>` redis-* params), the optional `<ha>` block, and **two DSNs** —
+  `<config><db dsn=.../>` (module configuration) and `<number-analysis><db
+  dsn=.../>` (digit analysis, unchanged from before this document's Task 12).
+- **The configuration database** (schema: [`sql/cfg_schema.sql`](../sql/cfg_schema.sql),
+  sample data: [`sql/cfg_sample.sql`](../sql/cfg_sample.sql)) — every other
+  parameter: `<settings>` core params, `<media>`, `<conference>`,
+  `<registration>`, `<identity>`, `<emergency>`, `<priority>`, `<roaming>`,
+  `<lawful-intercept>`, `<stir>`, `<im-ssf>`.
+
+mod_diameter reads **`diameter.conf`** the same (XML-only) way it always has —
+§3 below is unaffected by this split.
+
+`<config>` attributes (all on the `<db>` child, same shape as
+`<number-analysis><db>` in §2.3):
+
+| Attribute | Type | Default | Purpose |
+|-----------|------|---------|---------|
+| `dsn` | string | *(required)* | `switch_cache_db` DSN for the configuration database: `sqlite:///absolute/path` or `odbc://dsn:user:pass`. |
+| `poll-interval` | int (s) | `30` | How often the sync thread polls `cfg_config.revision` for changes. |
+| `debounce-ms` | int (ms) | `1000` | Collapse a burst of invalidation signals into one rebuild. |
+| `channel` | string | `mmtel:invalidate` | Redis pub/sub channel the sync thread subscribes to; a publish here cuts rebuild latency from `poll-interval` seconds to `debounce-ms` milliseconds. |
+
+```xml
+<config>
+  <db dsn="sqlite:///var/lib/freeswitch/db/mmtel_cfg.db"
+      poll-interval="30" debounce-ms="1000" channel="mmtel:invalidate"/>
+</config>
+```
+
+See [`samples/mmtel.conf.xml`](samples/mmtel.conf.xml) for the full bootstrap
+stub (redis-*, optional `<ha>`, `<config>`, `<number-analysis>`).
 
 Key behaviours implemented in [`mm_config.c`](../src/mm_config.c):
 
 | Behaviour | Detail |
 |-----------|--------|
-| **Build-then-swap reload** | On load the whole config is parsed into a new "generation" and only swapped in atomically once it validates. A bad reload leaves the running config untouched. |
-| **Redis last-good cache** | After a successful load the serialized XML is cached in Redis (`<prefix>:config:xml`). If `mmtel.conf` is missing **at startup**, the last-good copy is loaded from Redis and a warning is logged. |
-| **Required parameter** | `scscf-gateway` is mandatory. If it is empty the load **fails** (module refuses to start / reload is rejected). |
-| **Reload command** | `reload mod_mmtel` (or the FreeSWITCH `reloadxml` + module reload flow) re-runs the parse-and-swap. |
+| **Build-then-swap reload** | Unchanged. A bad generation leaves the running config untouched. |
+| **Redis last-good cache** | After a successful DB load the row-set is cached at `<prefix>:config:rows`. Used at startup when the config database is unreachable. |
+| **Required parameter** | `scscf-gateway` is mandatory. |
+| **Live update** | `cfg_config.revision` is polled every `poll-interval`; a publish to `channel` cuts the latency. `mmtel reload` still forces an unconditional rebuild. |
+| **Restart required** | Only the `redis-*` params and the `<ha>` block. Everything else is hot. |
+
+If the configuration database cannot be opened at all (bad DSN, permissions),
+the error is `cannot open config dsn '<dsn>'`; if `<config>` itself is missing
+from `mmtel.conf`, it is `<config> needs a <db dsn="..."/> element` — either
+way the module refuses to start unless a `<prefix>:config:rows` Redis cache
+from a prior successful load exists.
 
 ### Redis connection is bootstrapped separately
 
-The Redis client is initialised **before** the main config parse (see
+The Redis client is initialised **before** the main config load (see
 [`mod_mmtel.c`](../src/mod_mmtel.c)), reading only the Redis params and the
-`<ha>` block. These five Redis params can also be overridden by environment
+`<ha>` block — both still plain `<settings>` params in `mmtel.conf`, since
+the database itself is one of the things Redis coordinates access to.
+
+| Param | Type | Default | Purpose |
+|-------|------|---------|---------|
+| `redis-host` | string | `127.0.0.1` | Redis host (state, profile cache, config cache). |
+| `redis-port` | int | `6379` | Redis port. |
+| `redis-timeout-ms` | int | `100` | Per-operation Redis timeout in ms. |
+| `redis-pool-size` | int | `8` | Redis connection-pool size. |
+| `redis-key-prefix` | string | `mmtel` | Prefix for all Redis keys this node writes. Use distinct prefixes to share one Redis across environments. |
+
+These five Redis params can also be overridden by environment
 variables (env wins over `mmtel.conf` at bootstrap):
 
 | Env var | Overrides param |
@@ -52,15 +102,74 @@ cached in Redis. This document covers only the module-level `mmtel.conf` /
 
 ---
 
-## 2. `mmtel.conf` reference
+## 2. `mmtel.conf` / configuration-database reference
 
-The root element is `<configuration name="mmtel.conf">`. Its children are the
-sections below. Only `<settings>` (with `scscf-gateway`) is required; every
-other section is optional and inert when absent.
+`<ha>` (2.2) and `<number-analysis>` (2.3) are unchanged — they were already
+database-driven (`<number-analysis>`) or stay as bootstrap XML (`<ha>`) before
+this document's Task 12. Everything from 2.4 onward, plus the core params in
+2.1, now lives in the configuration database instead of `mmtel.conf`.
 
-### 2.1 `<settings>` — core parameters
+**Shape.** [`sql/cfg_schema.sql`](../sql/cfg_schema.sql) mirrors the old XML
+tree with two table shapes: `cfg_param` holds every scalar (what used to be a
+`<param name= value=/>` or an element attribute), and a dedicated table per
+repeating child element (`cfg_emergency_number`, `cfg_wildcard`, etc. — see
+§2.14 for the full table-to-XML-element map). [`sql/cfg_sample.sql`](../sql/cfg_sample.sql)
+is a populated example covering every section below; every SQL snippet in
+this document is a fragment of it and is verified to load standalone.
 
-Each is a `<param name="..." value="..."/>`.
+**Section presence.** A section (`settings`, `media`, `conference`,
+`registration`, `identity`, `emergency`, `priority`, `roaming`,
+`lawful-intercept`, `stir`, `im-ssf`) is "present" — the equivalent of the XML
+element existing — only if `cfg_section.enabled = 1` for that section name.
+`enabled = 0` **or a missing row** are both equivalent to omitting the XML
+element entirely: the section is inert, exactly as it was when absent from
+`mmtel.conf`.
+
+**Dotted-name flattening.** A parameter that used to be a nested XML
+attribute (rather than a top-level `<param>`) is flattened into `cfg_param`
+with a dotted name, the nesting becoming the prefix:
+
+| Section | Nested XML | Flattened `cfg_param` name |
+|---------|-----------|------------------------------|
+| `stir` | `<as enabled=.../>` | `as.enabled`, `as.attest`, `as.signing-key`, `as.x5u` |
+| `stir` | `<vs enabled=.../>` | `vs.enabled`, `vs.iat-freshness`, `vs.trust-store` |
+| `stir` | `<spam threshold=.../>` | `spam.threshold`, `spam.action`, `spam.target`, `spam.announce-id` |
+| `identity` | `<resolve mode=.../>` | `resolve.mode`, `resolve.external-gateway` |
+| `identity` | `<resolve><lnp enabled=.../>` | `lnp.enabled`, `lnp.trigger-categories`, `lnp.trigger-prefix` |
+| `identity` | `<resolve><enum enabled=.../>` | `enum.enabled`, `enum.trigger-categories`, `enum.trigger-prefix` |
+| `media` | `<ringback tone=.../>` | `ringback.tone` |
+
+**Array caps are hard errors.** The XML loader used to truncate a repeating
+element silently past its array bound. The database loader (`mm_cfg_list_cap()`
+in [`mm_cfg_db.c`](../src/mm_cfg_db.c)) instead **fails the whole generation**
+— reload is rejected, the previous generation keeps serving — when a list
+table has more rows than the fixed C array it fills. The caps (verified
+against [`mm_config.h`](../src/mm_config.h) / [`mm_redis.h`](../src/mm_redis.h)):
+
+| Table | Cap | Constant |
+|-------|-----|----------|
+| `cfg_emergency_number` | 16 | `MM_EMERG_NUM_MAX` |
+| `cfg_priority_namespace` | 8 | `MM_MPS_NS_MAX` |
+| `cfg_roaming_visited` | 32 | `MM_ROAM_MAX` |
+| `cfg_li_endpoint` | 8 | `MM_LI_EP_MAX` |
+| `cfg_announcement` | 8 | (fixed array size, no named constant) |
+| `cfg_wildcard` | 32 | `MM_WILDCARD_MAX` |
+| `cfg_lnp_map` | 64 | `MM_RESOLVE_MAP_MAX` |
+| `cfg_enum_map` | 64 | `MM_RESOLVE_MAP_MAX` |
+| `cfg_stir_cert` | 8 | `MM_STIR_CERT_MAX` |
+| `cfg_imssf_trigger` | 4 | bounded by its `dp` primary key, not a cap check |
+| `<ha><primary>` / `<dr>` node lists (still XML) | 16 each | `MM_REDIS_SEED_MAX` |
+
+`cfg_imssf_trigger` is the one exception worth calling out: an unrecognised
+`dp` value is **not** rejected by the loader (unlike `tools/cfg_convert.py`,
+which aborts the migration on one) — it is silently ignored, since only the
+four known detection points arm anything.
+
+### 2.1 `settings` — core parameters
+
+Each row is `('settings', '<name>', '<value>')` in `cfg_param`. The five
+`redis-*` params stay in `mmtel.conf`'s `<settings>` XML block (§1) — they are
+not part of the `settings` database section.
 
 | Param | Type | Default | Purpose |
 |-------|------|---------|---------|
@@ -71,11 +180,6 @@ Each is a `<param name="..." value="..."/>`.
 | `on-hss-failure` | `continue` \| `reject` | `continue` | What to do when the subscriber profile cannot be fetched. `continue` = proceed with an empty profile; `reject` = fail the session. Overridable per-call via channel var `mmtel_on_hss_failure`. |
 | `on-ocs-failure` | `terminate` \| `continue` | `terminate` | What to do when Ro online charging (OCS) is unreachable/denied. `terminate` = drop the call; `continue` = allow it through. Overridable per-call via `mmtel_on_ocs_failure`. |
 | `default-domain` | string | `ims.test` | Home domain appended when a bare user needs a full SIP URI. |
-| `redis-host` | string | `127.0.0.1` | Redis host (state, profile cache, config cache). |
-| `redis-port` | int | `6379` | Redis port. |
-| `redis-timeout-ms` | int | `100` | Per-operation Redis timeout in ms. |
-| `redis-pool-size` | int | `8` | Redis connection-pool size. |
-| `redis-key-prefix` | string | `mmtel` | Prefix for all Redis keys this node writes. Use distinct prefixes to share one Redis across environments. |
 | `stn-sr` | string | `""` | SRVCC: the Request-URI the MSC targets for Session Transfer (STN-SR). Empty disables SRVCC anchoring. |
 | `reverse-stn` | string | `""` | Reverse SRVCC: the Request-URI that triggers a CS->PS handover back to VoLTE. Empty disables reverse-SRVCC anchoring. |
 | `e-stn-sr` | string | `""` | Emergency SRVCC (EATF): the Request-URI that triggers a PS->CS handover for an emergency call. Only honoured when `eatf=true`; otherwise inert. |
@@ -86,29 +190,33 @@ Each is a `<param name="..." value="..."/>`.
 **Examples**
 
 Minimal viable settings:
-```xml
-<settings>
-  <param name="scscf-gateway" value="scscf"/>
-</settings>
+```sql
+INSERT INTO cfg_config (id, revision) VALUES (1, 1);
+INSERT INTO cfg_section (section, enabled) VALUES ('settings', 1);
+INSERT INTO cfg_param (section, name, value) VALUES
+  ('settings', 'scscf-gateway', 'scscf');
 ```
 
-Production, sharing a Redis cluster front-end across two POPs with distinct keys:
-```xml
-<settings>
-  <param name="scscf-gateway" value="scscf-pop1"/>
-  <param name="node-id"       value="fs-pop1-node-3"/>
-  <param name="redis-host"    value="10.20.0.10"/>
-  <param name="redis-port"    value="6379"/>
-  <param name="redis-key-prefix" value="mmtel-pop1"/>
-  <param name="on-hss-failure"   value="reject"/>   <!-- strict: no profile, no call -->
-  <param name="on-ocs-failure"   value="terminate"/>
-  <param name="default-domain"   value="ims.operator.net"/>
-</settings>
+Production, distinguishing HSS/OCS failure policy from the defaults:
+```sql
+INSERT INTO cfg_section (section, enabled) VALUES ('settings', 1);
+INSERT INTO cfg_param (section, name, value) VALUES
+  ('settings', 'scscf-gateway',  'scscf-pop1'),
+  ('settings', 'node-id',        'fs-pop1-node-3'),
+  ('settings', 'on-hss-failure', 'reject'),      -- strict: no profile, no call
+  ('settings', 'on-ocs-failure', 'terminate'),
+  ('settings', 'default-domain', 'ims.operator.net');
 ```
+(`redis-host` / `redis-key-prefix` that differ per POP still live in each
+node's own `mmtel.conf`, not in the shared configuration database — see §1.
+`node-id`, `scscf-gateway` and the rest of `section='settings'` are shared by
+every node pointed at the same configuration database; point distinct nodes
+at distinct DSNs if they need different values.)
 
 #### 2.1.1 SRVCC variants — `stn-sr` / `reverse-stn` / `e-stn-sr` / `eatf`
 
-All four live in `<settings>` alongside the other core params (2.1).
+All four are `cfg_param` rows under `section='settings'`, alongside the other
+core params (2.1).
 
 - `stn-sr` — PS->CS forward SRVCC trigger R-URI. Empty disables forward SRVCC anchoring.
 - `reverse-stn` — CS->PS reverse SRVCC trigger R-URI. Empty disables reverse-SRVCC anchoring.
@@ -264,226 +372,274 @@ After updating the database the live-update sync thread (§2.3 `poll-interval` /
 A failed build (bad regex, missing tables, cycle in fallback chain) leaves the
 current in-memory index untouched and returns an error string.
 
-### 2.4 `<emergency>` — emergency sessions (SP7)
+### 2.4 `emergency` — emergency sessions (SP7)
 
-Attributes on `<emergency>`, plus `<number>` children.
+`cfg_param` rows under `section='emergency'`, plus the `cfg_emergency_number` list table.
 
-| Attribute / element | Type | Default | Purpose |
-|---------------------|------|---------|---------|
+| Param / table | Type | Default | Purpose |
+|---------------|------|---------|---------|
 | `service-urn-prefix` | string | `urn:service:sos` | URN prefix recognised as an emergency request. |
 | `upstream-marker-var` | string | `""` | Channel variable set upstream to force emergency treatment (e.g. `sip_h_P-Emergency`). Empty = disabled. |
 | `charge` | `true`\|`false` | `false` | Whether to run Ro charging for emergency sessions. Default is **un-charged**. |
-| `<number>digits</number>` | list | — | Dialled emergency numbers (max 16), e.g. `112`, `911`, `999`. |
+| `cfg_emergency_number (seq, number)` | list | — | Dialled emergency numbers (max 16 — hard error past that), e.g. `112`, `911`, `999`. |
 
-```xml
-<emergency service-urn-prefix="urn:service:sos"
-           upstream-marker-var="sip_h_P-Emergency" charge="false">
-  <number>112</number>
-  <number>911</number>
-  <number>999</number>
-</emergency>
+```sql
+INSERT INTO cfg_section (section, enabled) VALUES ('emergency', 1);
+INSERT INTO cfg_param (section, name, value) VALUES
+  ('emergency', 'service-urn-prefix',  'urn:service:sos'),
+  ('emergency', 'upstream-marker-var', 'sip_h_P-Emergency'),
+  ('emergency', 'charge',              'false');
+INSERT INTO cfg_emergency_number (seq, number) VALUES (1, '112'), (2, '911'), (3, '999');
 ```
 
-### 2.5 `<priority>` — MPS / priority service (SP7)
+### 2.5 `priority` — MPS / priority service (SP7)
 
-| Attribute / element | Type | Default | Purpose |
-|---------------------|------|---------|---------|
+`cfg_param` rows under `section='priority'`, plus the `cfg_priority_namespace` list table.
+
+| Param / table | Type | Default | Purpose |
+|---------------|------|---------|---------|
 | `bypass-barring` | `true`\|`false` | `true` | Whether MPS (Multimedia Priority Service) calls bypass call-barring. |
 | `bypass-charging-deny` | `true`\|`false` | `false` | Whether an MPS call is exempted from a charging-driven hangup when the OCS is unreachable or a CCR fails (3GPP Rel-18 TS 24.173 CR 0150). Never bypasses an explicit `4012` (real credit-limit-reached) from a reachable OCS. |
-| `<namespace name=.../>` | list | — | Whitelist of accepted `Resource-Priority` namespaces (max 8), e.g. `wps`, `ets`, `q735`. |
+| `cfg_priority_namespace (seq, name)` | list | — | Whitelist of accepted `Resource-Priority` namespaces (max 8 — hard error past that), e.g. `wps`, `ets`, `q735`. |
 
-```xml
-<priority bypass-barring="true" bypass-charging-deny="true">
-  <namespace name="wps"/>
-  <namespace name="ets"/>
-</priority>
+```sql
+INSERT INTO cfg_section (section, enabled) VALUES ('priority', 1);
+INSERT INTO cfg_param (section, name, value) VALUES
+  ('priority', 'bypass-barring',       'true'),
+  ('priority', 'bypass-charging-deny', 'true');
+INSERT INTO cfg_priority_namespace (seq, name) VALUES (1, 'wps'), (2, 'ets');
 ```
 
-### 2.6 `<roaming>` — roaming / LBO / TRF (SP9)
+### 2.6 `roaming` — roaming / LBO / TRF (SP9)
 
-| Attribute / element | Type | Default | Purpose |
-|---------------------|------|---------|---------|
+`cfg_param` rows under `section='roaming'`, plus the `cfg_roaming_visited` list table.
+
+| Param / table | Type | Default | Purpose |
+|---------------|------|---------|---------|
 | `mode` | `local`\|`external` | `local` | `external` is a seam stub in this build; use `local`. |
 | `home-network-id` | string | `""` | Home PLMN identifier (reported in SP9 flows). |
-| `default-policy` | `home`\|`lbo`\|`trf` | `home` | Policy when no `<visited>` entry matches. |
-| `<visited>` | `match`, `policy`, `route`, `anchor` | — | Per-visited-network rule (max 32). `match` (required) matches the visited network; `policy` = `home`/`lbo`/`trf`; `route` = sofia route for break-out; `anchor="true"` keeps media anchored (TRF). |
+| `default-policy` | `home`\|`lbo`\|`trf` | `home` | Policy when no `cfg_roaming_visited` row matches. |
+| `cfg_roaming_visited (seq, match_expr, policy, route, anchor)` | list | — | Per-visited-network rule (max 32 — hard error past that). `match_expr` (required) matches the visited network; `policy` = `home`/`lbo`/`trf`; `route` = sofia route for break-out; `anchor=1` keeps media anchored (TRF). Rows are read `ORDER BY seq`; first match wins, so `seq` **is** the routing policy. |
 
 - **LBO** (Local Break-Out): route media/signalling locally in the visited network.
 - **TRF** (Transit & Roaming Function): anchor the call back for supplementary services.
 
-```xml
-<roaming mode="local" home-network-id="ims.homeplmn.example" default-policy="home">
-  <visited match="visitedplmn-a.example" policy="lbo"
-           route="sofia/gateway/vplmn-a-brk/"/>
-  <visited match="visitedplmn-b.example" policy="trf"
-           route="sofia/gateway/vplmn-b-trf/" anchor="true"/>
-</roaming>
+```sql
+INSERT INTO cfg_section (section, enabled) VALUES ('roaming', 1);
+INSERT INTO cfg_param (section, name, value) VALUES
+  ('roaming', 'mode',            'local'),
+  ('roaming', 'home-network-id', 'ims.homeplmn.example'),
+  ('roaming', 'default-policy',  'home');
+INSERT INTO cfg_roaming_visited (seq, match_expr, policy, route, anchor) VALUES
+  (1, 'visitedplmn-a.example', 'lbo', 'sofia/gateway/vplmn-a-brk/', 0),
+  (2, 'visitedplmn-b.example', 'trf', 'sofia/gateway/vplmn-b-trf/', 1);
 ```
 
-### 2.7 `<lawful-intercept>` — LI X1/X2/X3 (SP10)
+### 2.7 `lawful-intercept` — LI X1/X2/X3 (SP10)
 
-| Attribute / element | Type | Default | Purpose |
-|---------------------|------|---------|---------|
+`cfg_param` rows under `section='lawful-intercept'`, plus the `cfg_li_endpoint` list table.
+
+| Param / table | Type | Default | Purpose |
+|---------------|------|---------|---------|
 | `mode` | `local`\|`external` | `local` | `local` writes IRI/CC to sink dirs (proof/testing); `external` targets a real LIG (stub in this build). |
-| `<param name="iri-sink">` | dir | `""` | X2 (IRI) sink directory (local mode). |
-| `<param name="cc-sink">` | dir | `""` | X3 (content-of-communication) sink directory (local mode). |
-| `<endpoint>` | `name`, `x2`, `x3` | — | Named delivery endpoint topology (max 8); config-only descriptor of X2/X3 targets. |
+| `iri-sink` | dir | `""` | X2 (IRI) sink directory (local mode). |
+| `cc-sink` | dir | `""` | X3 (content-of-communication) sink directory (local mode). |
+| `cfg_li_endpoint (seq, name, x2, x3)` | list | — | Named delivery endpoint topology (max 8 — hard error past that); config-only descriptor of X2/X3 targets. |
 
-```xml
-<lawful-intercept mode="local">
-  <param name="iri-sink" value="/var/lib/mmtel/li/iri"/>
-  <param name="cc-sink"  value="/var/lib/mmtel/li/cc"/>
-  <endpoint name="lig-1" x2="sip:x2@lig.secure.example"
-                         x3="sip:x3@lig.secure.example"/>
-</lawful-intercept>
+```sql
+INSERT INTO cfg_section (section, enabled) VALUES ('lawful-intercept', 1);
+INSERT INTO cfg_param (section, name, value) VALUES
+  ('lawful-intercept', 'mode',     'local'),
+  ('lawful-intercept', 'iri-sink', '/var/lib/mmtel/li/iri'),
+  ('lawful-intercept', 'cc-sink',  '/var/lib/mmtel/li/cc');
+INSERT INTO cfg_li_endpoint (seq, name, x2, x3) VALUES
+  (1, 'lig-1', 'sip:x2@lig.secure.example', 'sip:x3@lig.secure.example');
 ```
-> Omit this section entirely to leave LI inert.
+> Set `cfg_section.enabled = 0` (or omit the row) to leave LI inert — equivalent to omitting `<lawful-intercept>` entirely.
 
-### 2.8 `<media>` — MRFP media, PRBT, announcements, ringback
+### 2.8 `media` — MRFP media, PRBT, announcements, ringback
 
-| Attribute / element | Type | Default | Purpose |
-|---------------------|------|---------|---------|
-| `mode` (attr) | `local`\|`mrfp` | `local` | `local` uses FreeSWITCH media; `mrfp` routes media through an external MRFP gateway. |
-| `<param name="mrfp-gateway">` | string | `""` | Sofia gateway for `mode="mrfp"`; unused in `local`. |
-| `<param name="prbt-media-dir">` | dir | `/opt/mmtel/prbt` | Base dir for personalised ringback `<media-code>.wav` files. |
-| `<announcements><announce id= file=/>` | list | — | Named announcements (max 8). `file` is a `tone_stream://` spec or a media file path. Referenced by `id` (e.g. from barring, ACR, STIR spam). |
-| `<ringback tone=.../>` | string | `""` | Network ringback/local-ringback tone (`tone_stream://` spec or file). |
+`cfg_param` rows under `section='media'`, plus the `cfg_announcement` list table.
 
-```xml
-<media mode="local">
-  <param name="prbt-media-dir" value="/opt/mmtel/prbt"/>
-  <announcements>
-    <announce id="barred"      file="tone_stream://%(600,0,480,620);loops=2"/>
-    <announce id="acr"         file="tone_stream://%(600,0,440,480);loops=2"/>
-    <announce id="busy"        file="tone_stream://%(500,500,480,620);loops=2"/>
-    <announce id="unavailable" file="tone_stream://%(600,0,440);loops=2"/>
-  </announcements>
-  <ringback tone="tone_stream://%(2000,4000,440,480)"/>
-</media>
+| Param / table | Type | Default | Purpose |
+|---------------|------|---------|---------|
+| `mode` | `local`\|`mrfp` | `local` | `local` uses FreeSWITCH media; `mrfp` routes media through an external MRFP gateway. |
+| `mrfp-gateway` | string | `""` | Sofia gateway for `mode="mrfp"`; unused in `local`. |
+| `prbt-media-dir` | dir | `/opt/mmtel/prbt` | Base dir for personalised ringback `<media-code>.wav` files. |
+| `ringback.tone` | string | `""` | Network ringback/local-ringback tone (`tone_stream://` spec or file). Dotted name — see §2's flattening table. |
+| `cfg_announcement (seq, id, file)` | list | — | Named announcements (max 8 — hard error past that). `file` is a `tone_stream://` spec or a media file path. Referenced by `id` (e.g. from barring, ACR, STIR spam). |
+
+```sql
+INSERT INTO cfg_section (section, enabled) VALUES ('media', 1);
+INSERT INTO cfg_param (section, name, value) VALUES
+  ('media', 'mode',           'local'),
+  ('media', 'prbt-media-dir', '/opt/mmtel/prbt'),
+  ('media', 'ringback.tone',  'tone_stream://%(2000,4000,440,480)');
+INSERT INTO cfg_announcement (seq, id, file) VALUES
+  (1, 'barred',      'tone_stream://%(600,0,480,620);loops=2'),
+  (2, 'acr',         'tone_stream://%(600,0,440,480);loops=2'),
+  (3, 'busy',        'tone_stream://%(500,500,480,620);loops=2'),
+  (4, 'unavailable', 'tone_stream://%(600,0,440);loops=2');
 ```
 > Announcement IDs `barred`, `acr`, `busy`, `unavailable` are the ones referenced by
 > the supplementary-service logic; `spam` (below) is referenced by STIR.
 
-### 2.9 `<conference>` — ad-hoc conferencing (CONF)
+### 2.9 `conference` — ad-hoc conferencing (CONF)
 
-| Attribute / element | Type | Default | Purpose |
-|---------------------|------|---------|---------|
-| `factory-uri-match` (attr) | PCRE | `""` | Pattern matched against the Request-URI to detect a conference-factory invite. |
-| `<param name="room-prefix">` | string | `mmtel-adhoc-` | Prefix for auto-created ad-hoc conference room names. |
+`cfg_param` rows under `section='conference'`.
 
-```xml
-<conference factory-uri-match="^(sip:)?conf-factory@">
-  <param name="room-prefix" value="mmtel-adhoc-"/>
-</conference>
+| Param | Type | Default | Purpose |
+|-------|------|---------|---------|
+| `factory-uri-match` | PCRE | `""` | Pattern matched against the Request-URI to detect a conference-factory invite. |
+| `room-prefix` | string | `mmtel-adhoc-` | Prefix for auto-created ad-hoc conference room names. |
+
+```sql
+INSERT INTO cfg_section (section, enabled) VALUES ('conference', 1);
+INSERT INTO cfg_param (section, name, value) VALUES
+  ('conference', 'factory-uri-match', '^(sip:)?conf-factory@'),
+  ('conference', 'room-prefix',       'mmtel-adhoc-');
 ```
 
-### 2.10 `<identity>` — wildcard IMPU + LNP/ENUM resolution (SP6)
+### 2.10 `identity` — wildcard IMPU + LNP/ENUM resolution (SP6)
 
-Three parts: wildcard-IMPU canonicalisation, and `<lnp>`/`<enum>` resolution.
+`cfg_param` rows under `section='identity'` (dotted `resolve.*` / `lnp.*` /
+`enum.*` names — see §2's flattening table), plus three list tables:
+`cfg_wildcard`, `cfg_lnp_map`, `cfg_enum_map`.
 
-**`<wildcards>`** — collapse a range of public IDs onto one canonical profile
-IMPU (e.g. enterprise ranges). Max 32.
+**`cfg_wildcard`** — collapse a range of public IDs onto one canonical profile
+IMPU (e.g. enterprise ranges). Max 32 — hard error past that.
 
-| `<wildcard>` attr | Purpose |
-|-------------------|---------|
-| `match` | PCRE (validated) matched against the IMPU. |
+| `cfg_wildcard` column | Purpose |
+|------------------------|---------|
+| `match_expr` | PCRE (validated) matched against the IMPU. |
 | `impu` | Canonical profile IMPU to fetch the shared profile under. |
 
-**`<resolve mode="local">`** — number resolution.
+**`resolve.*`** — number resolution.
 
-| Element / attr | Purpose |
-|----------------|---------|
-| `mode` | `local` (default) or `external` (seam stub). |
-| `<param name="external-gateway">` | Gateway for external resolution (parsed, unused by the local renderer). |
-| `<lnp enabled= trigger-categories= trigger-prefix=>` | Local Number Portability. `enabled` toggles it; a lookup is **triggered** when the number's category is in the comma-list `trigger-categories` **or** the number starts with `trigger-prefix` (if both empty, always triggers). |
-| `<lnp><map e164= rn=/>` | Static E.164 → routing-number map (max 64). |
-| `<enum enabled= trigger-categories= trigger-prefix=>` | ENUM resolution, same trigger semantics as LNP. |
-| `<enum><map e164= uri=/>` | Static E.164 → SIP URI map (max 64). |
+| Param | Purpose |
+|-------|---------|
+| `resolve.mode` | `local` (default) or `external` (seam stub). |
+| `resolve.external-gateway` | Gateway for external resolution (parsed, unused by the local renderer). |
+| `lnp.enabled`, `lnp.trigger-categories`, `lnp.trigger-prefix` | Local Number Portability. `lnp.enabled` toggles it; a lookup is **triggered** when the number's category is in the comma-list `trigger-categories` **or** the number starts with `trigger-prefix` (if both empty, always triggers). |
+| `cfg_lnp_map (seq, e164, rn)` | Static E.164 → routing-number map (max 64 — hard error past that). |
+| `enum.enabled`, `enum.trigger-categories`, `enum.trigger-prefix` | ENUM resolution, same trigger semantics as LNP. |
+| `cfg_enum_map (seq, e164, uri)` | Static E.164 → SIP URI map (max 64 — hard error past that). |
 
-```xml
-<identity>
-  <wildcards>
-    <wildcard match="^sip:\+91119\d{4}@" impu="sip:enterprise-acme@ims.test"/>
-  </wildcards>
-  <resolve mode="local">
-    <lnp enabled="true" trigger-categories="national">
-      <map e164="+919876543210" rn="+911150042042"/>
-    </lnp>
-    <enum enabled="true" trigger-categories="international">
-      <map e164="+16502530000" uri="sip:+16502530000@carrier.example;user=phone"/>
-    </enum>
-  </resolve>
-</identity>
+```sql
+INSERT INTO cfg_section (section, enabled) VALUES ('identity', 1);
+INSERT INTO cfg_param (section, name, value) VALUES
+  ('identity', 'resolve.mode',            'local'),
+  ('identity', 'lnp.enabled',             'true'),
+  ('identity', 'lnp.trigger-categories',  'national'),
+  ('identity', 'enum.enabled',            'true'),
+  ('identity', 'enum.trigger-categories', 'international');
+INSERT INTO cfg_wildcard (seq, match_expr, impu) VALUES
+  (1, '^sip:\+91119\d{4}@', 'sip:enterprise-acme@ims.test');
+INSERT INTO cfg_lnp_map (seq, e164, rn) VALUES
+  (1, '+919876543210', '+911150042042');
+INSERT INTO cfg_enum_map (seq, e164, uri) VALUES
+  (1, '+16502530000', 'sip:+16502530000@carrier.example;user=phone');
 ```
 
-### 2.11 `<stir>` — STIR/SHAKEN (SP8)
+### 2.11 `stir` — STIR/SHAKEN (SP8)
 
-Attributes on `<stir>`, plus `<as>` (signing), `<vs>` (verification), `<spam>`.
+`cfg_param` rows under `section='stir'` (dotted `as.*` / `vs.*` / `spam.*`
+names — see §2's flattening table), plus the `cfg_stir_cert` list table.
 
-| Element / attr | Type | Default | Purpose |
-|----------------|------|---------|---------|
-| `<stir mode=>` | `local`\|`external` | `local` | `external` is a seam stub. |
-| `<param name="cert-cache-ttl">` | int (s) | `3600` | Redis TTL for resolved verification certs. |
-| **`<as>`** — STI-AS (signing) | | | |
-| `enabled` | bool | `false` | Enable outbound Identity-header signing. |
-| `attest` | `A`\|`B`\|`C` | `A` | Attestation level placed in the PASSporT. |
-| `signing-key` | path | — | PEM EC P-256 private key. If it can't be loaded, signing is disabled (warning logged) even when `enabled`. |
-| `x5u` | URL | — | Cert URL advertised in the Identity header. |
-| **`<vs>`** — STI-VS (verification) | | | |
-| `enabled` | bool | `false` | Enable inbound Identity verification. |
-| `iat-freshness` | int (s) | `60` | Max accepted PASSporT age. |
-| `trust-store` | dir | — | Directory of trusted STI-CA root PEMs. If enabled with **no** trust-store, only operator-pinned `<cert>` entries are trusted (no chain validation; cert cache disabled — warning logged). |
-| `<cert x5u= file=/>` | list | — | Operator-pinned cert by URL (max 8). |
-| **`<spam>`** — reputation action | | | |
-| `threshold` | int 0–100 | `0` | Spam-score threshold to act on. |
-| `action` | `voicemail`\|`announce` | `voicemail` | Action when score ≥ threshold. |
-| `target` | URI | — | Voicemail URI (`action="voicemail"`). |
-| `announce-id` | string | — | Announcement ID (`action="announce"`), references `<media><announce>`. |
+| Param / table | Type | Default | Purpose |
+|---------------|------|---------|---------|
+| `mode` | `local`\|`external` | `local` | `external` is a seam stub. |
+| `cert-cache-ttl` | int (s) | `3600` | Redis TTL for resolved verification certs. |
+| **`as.*`** — STI-AS (signing) | | | |
+| `as.enabled` | bool | `false` | Enable outbound Identity-header signing. |
+| `as.attest` | `A`\|`B`\|`C` | `A` | Attestation level placed in the PASSporT. |
+| `as.signing-key` | path | — | PEM EC P-256 private key. If it can't be loaded, signing is disabled (warning logged) even when `as.enabled`. |
+| `as.x5u` | URL | — | Cert URL advertised in the Identity header. |
+| **`vs.*`** — STI-VS (verification) | | | |
+| `vs.enabled` | bool | `false` | Enable inbound Identity verification. |
+| `vs.iat-freshness` | int (s) | `60` | Max accepted PASSporT age. |
+| `vs.trust-store` | dir | — | Directory of trusted STI-CA root PEMs. If enabled with **no** trust-store, only operator-pinned `cfg_stir_cert` entries are trusted (no chain validation; cert cache disabled — warning logged). |
+| `cfg_stir_cert (seq, x5u, file)` | list | — | Operator-pinned cert by URL (max 8 — hard error past that). |
+| **`spam.*`** — reputation action | | | |
+| `spam.threshold` | int 0–100 | `0` | Spam-score threshold to act on. |
+| `spam.action` | `voicemail`\|`announce` | *(none)* | Action when score ≥ threshold. **No default** — unlike the rest of this table, an absent `spam.action` row is the switch: it is what the loader tests to decide whether the spam gate is configured at all, so a missing row disables the spam gate outright even if `spam.threshold` is set. |
+| `spam.target` | URI | — | Voicemail URI (`spam.action="voicemail"`). |
+| `spam.announce-id` | string | — | Announcement ID (`spam.action="announce"`), references `cfg_announcement.id`. |
 
-```xml
-<stir mode="local">
-  <param name="cert-cache-ttl" value="3600"/>
-  <as enabled="true" attest="A"
-      signing-key="/etc/mmtel/stir/leaf.key"
-      x5u="https://cert.operator.net/leaf.pem"/>
-  <vs enabled="true" trust-store="/etc/mmtel/stir/ca_dir" iat-freshness="60">
-    <cert x5u="https://cert.operator.net/leaf.pem" file="/etc/mmtel/stir/leaf.pem"/>
-  </vs>
-  <spam threshold="75" action="voicemail" target="sip:vm@ims.test" announce-id="spam"/>
-</stir>
+```sql
+INSERT INTO cfg_section (section, enabled) VALUES ('stir', 1);
+INSERT INTO cfg_param (section, name, value) VALUES
+  ('stir', 'mode',              'local'),
+  ('stir', 'cert-cache-ttl',    '3600'),
+  ('stir', 'as.enabled',        'true'),
+  ('stir', 'as.attest',         'A'),
+  ('stir', 'as.signing-key',    '/etc/mmtel/stir/leaf.key'),
+  ('stir', 'as.x5u',            'https://cert.operator.net/leaf.pem'),
+  ('stir', 'vs.enabled',        'true'),
+  ('stir', 'vs.trust-store',    '/etc/mmtel/stir/ca_dir'),
+  ('stir', 'vs.iat-freshness',  '60'),
+  ('stir', 'spam.threshold',    '75'),
+  ('stir', 'spam.action',       'voicemail'),
+  ('stir', 'spam.target',       'sip:vm@ims.test'),
+  ('stir', 'spam.announce-id',  'spam');
+INSERT INTO cfg_stir_cert (seq, x5u, file) VALUES
+  (1, 'https://cert.operator.net/leaf.pem', '/etc/mmtel/stir/leaf.pem');
 ```
 
-### 2.12 `<im-ssf>` — IM-SSF CAMEL trigger hook (SP11)
+### 2.12 `im-ssf` — IM-SSF CAMEL trigger hook (SP11)
 
-| Element / attr | Type | Default | Purpose |
-|----------------|------|---------|---------|
-| `<im-ssf enabled=>` | bool | `false` | Master switch for IM-SSF detection-point emission. |
-| `<trigger dp=>` | `setup`\|`answer`\|`disconnect`\|`ss` | — | Arm a detection point. Include one `<trigger>` per DP to arm. |
-| `<param name="require-subscription">` | bool | `false` | If `true`, only emit when the subscriber profile carries `camel-subscription-info`. |
+`cfg_param` rows under `section='im-ssf'`, plus the `cfg_imssf_trigger` list table.
 
-```xml
-<im-ssf enabled="true">
-  <trigger dp="setup"/>
-  <trigger dp="answer"/>
-  <trigger dp="disconnect"/>
-  <trigger dp="ss"/>
-  <param name="require-subscription" value="false"/>
-</im-ssf>
+| Param / table | Type | Default | Purpose |
+|---------------|------|---------|---------|
+| `enabled` | bool | `false` | Master switch for IM-SSF detection-point emission. |
+| `require-subscription` | bool | `false` | If `true`, only emit when the subscriber profile carries `camel-subscription-info`. |
+| `cfg_imssf_trigger (dp)` | list | — | Arm a detection point: `setup`\|`answer`\|`disconnect`\|`ss`. One row per DP to arm; `dp` is the table's primary key, so it naturally bounds to the 4 known values — a `dp` outside that set is not rejected, just silently ignored (see §2's caps table). |
+
+```sql
+INSERT INTO cfg_section (section, enabled) VALUES ('im-ssf', 1);
+INSERT INTO cfg_param (section, name, value) VALUES
+  ('im-ssf', 'enabled',              'true'),
+  ('im-ssf', 'require-subscription', 'false');
+INSERT INTO cfg_imssf_trigger (dp) VALUES ('setup'), ('answer'), ('disconnect'), ('ss');
 ```
 
-### 2.13 `<registration>` — multi-device registration (SP-reg)
+### 2.13 `registration` — multi-device registration (SP-reg)
 
-| `<param>` | Type | Default | Purpose |
-|-----------|------|---------|---------|
+`cfg_param` rows under `section='registration'`.
+
+| Param | Type | Default | Purpose |
+|-------|------|---------|---------|
 | `reg-default-expires` | int (s) | `3600` | Fallback expiry when a REGISTER omits the expires value. |
 | `dialog-count-ttl` | int (s) | `14400` | Self-heal ceiling for the per-subscriber active-dialog counter in Redis (guards against a missed decrement leaking count). |
 
-```xml
-<registration>
-  <param name="reg-default-expires" value="3600"/>
-  <param name="dialog-count-ttl"    value="14400"/>
-</registration>
+```sql
+INSERT INTO cfg_section (section, enabled) VALUES ('registration', 1);
+INSERT INTO cfg_param (section, name, value) VALUES
+  ('registration', 'reg-default-expires', '3600'),
+  ('registration', 'dialog-count-ttl',    '14400');
 ```
+
+### 2.14 Migrating from XML
+
+Use [`tools/cfg_convert.py`](../tools/cfg_convert.py) to convert a legacy,
+fully-XML `mmtel.conf` (all sections in `mmtel.conf`, the pre-Task-1 shape) in
+one pass: SQL to stdout, a reduced bootstrap-stub `mmtel.conf` to stderr.
+
+```sh
+python3 tools/cfg_convert.py docs/samples/mmtel-legacy-full.xml > cfg.sql 2> mmtel.conf.new
+sqlite3 /var/lib/freeswitch/db/mmtel_cfg.db < sql/cfg_schema.sql
+sqlite3 /var/lib/freeswitch/db/mmtel_cfg.db < cfg.sql
+```
+
+An unrecognised top-level element aborts the run with no output — matching
+`tools/na_convert.py`'s "refuse rather than silently drop a section" policy
+(§2.3.2). Document order becomes `seq`: sections whose lookup is first-match
+(`roaming`, `identity` wildcards) preserve the XML's element order as the
+migrated `seq` values, since that order **is** the routing/matching policy.
+
+See [`docs/samples/mmtel-legacy-full.xml`](samples/mmtel-legacy-full.xml) for
+an example of the full legacy XML format this tool consumes.
 
 ---
 
@@ -609,9 +765,13 @@ Runtime results land in channel variables: `${diameter_result}`,
 
 ## 5. Full sample files
 
-- [`samples/mmtel.conf.xml`](samples/mmtel.conf.xml) — every section, commented.
+- [`samples/mmtel.conf.xml`](samples/mmtel.conf.xml) — the bootstrap stub (redis-*, `<ha>`, `<config>`, `<number-analysis>`), commented.
 - [`samples/diameter.conf.xml`](samples/diameter.conf.xml) — Sh + Ro, commented.
+- [`samples/mmtel-legacy-full.xml`](samples/mmtel-legacy-full.xml) — legacy, fully-XML `mmtel.conf`, for migration reference only.
 - [`samples/mmtel-number-analysis-legacy.xml`](samples/mmtel-number-analysis-legacy.xml) — legacy `<number-analysis>` XML, for migration reference only.
+- [`../sql/cfg_schema.sql`](../sql/cfg_schema.sql) — module-configuration DB schema.
+- [`../sql/cfg_sample.sql`](../sql/cfg_sample.sql) — populated sample DB, equivalent to `mmtel-legacy-full.xml` minus the bootstrap block.
+- [`../tools/cfg_convert.py`](../tools/cfg_convert.py) — XML-to-DB migration tool (module configuration).
 - [`../sql/na_schema.sql`](../sql/na_schema.sql) — number-analysis DB schema.
 - [`../sql/na_sample.sql`](../sql/na_sample.sql) — populated sample DB matching the legacy XML fixture.
-- [`../tools/na_convert.py`](../tools/na_convert.py) — XML-to-DB migration tool.
+- [`../tools/na_convert.py`](../tools/na_convert.py) — XML-to-DB migration tool (number analysis).

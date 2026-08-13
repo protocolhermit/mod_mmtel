@@ -23,16 +23,25 @@ Load in `modules.conf.xml`: `<load module="mod_diameter"/>` then `<load module="
 
 ## Configuration
 
-`mmtel.conf` section — served from static XML or mod_xml_curl (identical code
-path via `switch_xml_open_cfg`); the resolved XML is cached in Redis
-(`mmtel:config:xml`) and used as boot fallback when the source is down.
-See `tests/fs_sandbox/conf/freeswitch.xml` for a complete working example of
-settings, `<number-analysis>` (location-resolution, local-dn-sets, plans).
+Two sources. `mmtel.conf` is a bootstrap stub: Redis connectivity, the
+optional `<ha>` block, and two DSNs (`<config>` for module configuration,
+`<number-analysis>` for digit analysis) — served from static XML or
+mod_xml_curl (identical code path via `switch_xml_open_cfg`). Everything else
+(core settings, media/announcements, identity, emergency/MPS, roaming, LI,
+STIR, IM-SSF, registration) lives in the configuration database (schema:
+`sql/cfg_schema.sql`, sample: `sql/cfg_sample.sql`); the resolved row-set is
+cached in Redis (`<prefix>:config:rows`) and used as boot fallback when the
+database is down. See `docs/CONFIGURATION.md` for the full parameter
+reference and `tests/fs_sandbox/conf/freeswitch.xml` for a complete working
+example.
 
-`mmtel reload` = build + validate a whole new config generation, atomic swap,
-refresh the Redis copy. In-flight calls finish on the generation they started
-with. Broken config (bad regex, missing scscf-gateway) is rejected; the running
-config keeps serving. Changing redis-* params requires a FreeSWITCH restart.
+`mmtel reload` = build + validate a whole new config generation from both
+`mmtel.conf` and the database, atomic swap, refresh the Redis copy. In-flight
+calls finish on the generation they started with. Broken config (bad regex,
+missing scscf-gateway) is rejected; the running config keeps serving. Redis
+connectivity is bound once at module load — changing `redis-*` params or
+`<ha>` requires a FreeSWITCH restart even though `mmtel reload` re-reads
+`mmtel.conf` itself.
 
 A `<registration>` block tunes the registration-state store:
 
@@ -61,12 +70,19 @@ Call-forwarding-on-not-reachable (CFNRc) is a `<communication-diversion>` rule w
 
     mmtel status
     mmtel reload
+    mmtel na-sync
+    mmtel cfg-sync
     mmtel flush_cache [impu]
     mmtel analyze <number> [calling|called] [call-source=<cs>] [pani=<hdr>]
     mmtel register <impu> contact=<uri> [expires=N gruu=<uri> q=<0..1> call-id=<id> associated=<impu,impu>]
     mmtel unregister <impu> [contact=<uri>]
     mmtel reg <impu>
     mmtel ha probe
+
+`mmtel na-sync` and `mmtel cfg-sync` both force an immediate, unconditional
+rebuild from the number-analysis and configuration databases respectively
+(the same underlying sync used for the debounced live-update path), ahead of
+the next `poll-interval`/pub-sub-driven cycle.
 
 `mmtel ha probe` (SP12) forces a primary-cluster re-probe and, if the primary
 answers while the module is serving DR, fails back to primary. See "HA clustering

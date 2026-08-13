@@ -136,11 +136,31 @@ Then set the essentials (full reference: [CONFIGURATION.md](CONFIGURATION.md)):
 
 | Must set | Why |
 |----------|-----|
-| `scscf-gateway` | **Required** — sofia gateway back to the S-CSCF; module refuses to start without it. |
+| `scscf-gateway` | **Required** — sofia gateway back to the S-CSCF; set as a `cfg_param` row, not in `mmtel.conf`. Module refuses to start without it. |
 | `node-id` | Unique per node (anchor owner-pointer / HA). |
 | `redis-host` / `redis-port` (or `<ha>`) | State store. |
 | `default-domain` | Home domain for bare users. |
-| `<number-analysis>` | Pipeline requires it; `mmtel_inbound` hangs up the call if absent. |
+| `<config><db dsn=.../>` | **Required** — module configuration DSN; module refuses to start without it. |
+| `<number-analysis><db dsn=.../>` | Pipeline requires it; `mmtel_inbound` hangs up the call if absent. |
+
+### Database bootstrap
+
+`mmtel.conf`'s `<config>` and `<number-analysis>` DSNs point at databases
+this tool does not create for you. Create and seed them before first start
+(paths match the sample `mmtel.conf.xml` above; adjust if you edited the DSN):
+
+```sh
+sqlite3 /var/lib/freeswitch/db/mmtel_na.db  < sql/na_schema.sql
+sqlite3 /var/lib/freeswitch/db/mmtel_na.db  < sql/na_sample.sql
+sqlite3 /var/lib/freeswitch/db/mmtel_cfg.db < sql/cfg_schema.sql
+sqlite3 /var/lib/freeswitch/db/mmtel_cfg.db < sql/cfg_sample.sql
+```
+
+`cfg_sample.sql`/`na_sample.sql` are worked examples, not production data —
+replace them with your own provisioning (or migrate a legacy `mmtel.conf` via
+[`tools/cfg_convert.py`](../tools/cfg_convert.py), [CONFIGURATION.md §2.14](CONFIGURATION.md#214-migrating-from-xml))
+before going live. Without a database at the configured DSN, the module falls
+back to the Redis last-good cache if one exists, or refuses to start.
 
 Environment override at boot (systemd unit / start script), if you don't want
 Redis coordinates in the XML:
@@ -209,10 +229,11 @@ Log should show `mmtel: module loaded` and `diameter: loaded N application(s)`.
 ```
 freeswitch@node> mmtel status
 ```
-Expect: `mod_mmtel: up`, `redis: connected (...)`, a `config: source=xml
+Expect: `mod_mmtel: up`, `redis: connected (...)`, a `config: source=db
 scscf-gateway=... ` line, and (if HA) `ha: cluster=on active-dc=primary
-slot-coverage=16384/16384 ...`. `source=redis` means it booted from the
-last-good cache — investigate why `mmtel.conf` wasn't readable.
+slot-coverage=16384/16384 ...`. `source=redis` means the configuration
+database was unreachable at boot and the node booted from the last-good
+Redis cache — investigate why the `<config><db dsn=>` DSN wasn't reachable.
 
 ### 7.3 Diameter reachability
 
@@ -290,7 +311,7 @@ after an HSS-side change: `mmtel flush_cache [impu]`.
 
 | Situation | Action |
 |-----------|--------|
-| Bad config edit | `mmtel reload` already rejected it; correct the file and reload again. If a *restart* picked up a bad file, the node may have booted from the Redis last-good copy (`config: source=redis`) — fix the XML and reload. |
+| Bad config edit | `mmtel reload` already rejected it; correct the database row (or `mmtel.conf`, for `redis-*`/`<ha>`) and reload again. If a *restart* loaded a bad configuration database, the node may have booted from the Redis last-good copy (`config: source=redis`) — fix the database and reload. |
 | Bad module build | Reinstall the previous `.so` (keep the prior build), then `reload mod_mmtel` / `reload mod_diameter`, or restart FreeSWITCH. |
 | Redis/HA incident | `mmtel status` + `mmtel ha probe` to see active-dc; DR failover is automatic per `failover-threshold`. If Redis is fully down, calls fail per `on-hss-failure`/`on-ocs-failure` policy — consider temporarily setting both to `continue`. |
 | Emergency stop | Unload with `unload mod_mmtel` (S-CSCF should stop routing to the AS first). |
@@ -301,15 +322,17 @@ after an HSS-side change: `mmtel flush_cache [impu]`.
 
 | Symptom | Likely cause | Check / fix |
 |---------|--------------|-------------|
-| Module won't load, log `config load failed: missing required param scscf-gateway` | `scscf-gateway` unset | Set it in `mmtel.conf` `<settings>`. |
-| `mmtel_inbound` hangs up every call (`no config/number-analysis available`) | `<number-analysis>` missing | Add at least one `<plan>` + `<local-dn-sets>`. |
-| `config load failed: bad regex ...` / `cannot open dn file ...` | Invalid `<rule>`/`<pani-rule>`/`<wildcard>` regex, or unreadable `<dn file=>` | Fix the pattern / file path; reload. |
+| Module won't load, log `config load failed: missing required param scscf-gateway` | `scscf-gateway` unset | Set it as a `cfg_param` row (`section='settings'`). |
+| `mmtel_inbound` hangs up every call (`no config/number-analysis available`) | `<number-analysis>` DSN missing or its database has no `<plan>` + `<local-dn-sets>` equivalent rows | Add at least one plan and DN-set to the number-analysis database. |
+| `config load failed: bad regex ...` / `cannot open dn file ...` | Invalid regex in a `na_plan_rule`/`na_pani_rule`/`cfg_wildcard` row, or an unreadable `<dn file=>` | Fix the pattern / file path; reload. |
 | `redis: down` in `mmtel status` | Wrong host/port, firewall, or Redis not running | Verify `redis-cli -h <host> -p <port> ping`; check `MMTEL_REDIS_*` env vs XML. |
-| `config: source=redis` after boot | `mmtel.conf` unreadable at startup; loaded last-good | Fix the file path/permissions; reload. |
+| `config: source=redis` after boot | The configuration database was unreachable at startup; the node booted from the Redis last-good cache | Fix DB connectivity/permissions; reload. |
 | Diameter `AVP '<x>' not found in dictionary` | AVP not defined | Add a `<define>` in `diameter.conf` or load the right freeDiameter extension. |
 | Sh/Ro requests time out | Peer down / realm mismatch / `default-timeout-ms` too low | Check `diameter status`, `dest-realm`, and the freeDiameter `ConnectPeer`. |
 | STIR signing silently off | Key not loadable | Log shows `as signing-key not loadable`; check PEM path/format (EC P-256). |
 | `ha: cluster=... no primary` warning | `redis-cluster="true"` with empty `<primary>` | Add `<primary><node .../></primary>` or set cluster false. |
+| Module refuses to start, `cannot open config dsn` | The `<config><db dsn=>` path is wrong or unreadable by the FreeSWITCH user, and no `<prefix>:config:rows` cache exists yet. | Verify the DSN path/permissions; run the [database bootstrap](#database-bootstrap) if the file was never created. |
+| `mmtel status` reports `source=redis` | The config database was unreachable at boot and the node is serving the last-good cache. Changes will not propagate until it returns. | Fix DB connectivity, then `mmtel reload`. |
 
 ---
 
