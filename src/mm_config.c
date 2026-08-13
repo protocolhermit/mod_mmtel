@@ -192,69 +192,70 @@ static int cfg_validate_regex(const char *pattern, char *errbuf, size_t errlen)
 	return 0;
 }
 
-static switch_status_t parse_identity(switch_xml_t cfg, mm_identity_t *id, char *errbuf, size_t errlen)
+static switch_status_t load_identity(const mm_cfg_rows_t *r, mm_identity_t *id,
+                                     char *errbuf, size_t errlen)
 {
-	switch_xml_t idn, wcs, w, res, lnp, en, m;
-
+	uint32_t i;
 	memset(id, 0, sizeof(*id));
-	switch_set_string(id->resolve_mode, "local");
-	if (!(idn = switch_xml_child(cfg, "identity"))) return SWITCH_STATUS_SUCCESS;
 
-	if ((wcs = switch_xml_child(idn, "wildcards"))) {
-		for (w = switch_xml_child(wcs, "wildcard"); w; w = w->next) {
-			const char *match = switch_xml_attr_soft(w, "match");
-			const char *impu  = switch_xml_attr_soft(w, "impu");
-			if (zstr(match) || zstr(impu)) continue;
-			if (cfg_validate_regex(match, errbuf, errlen) != 0) return SWITCH_STATUS_FALSE;
-			if (id->wildcard_count >= MM_WILDCARD_MAX) {
-				switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_WARNING,
-								  "mmtel: more than %d <wildcard> entries; extras ignored\n", MM_WILDCARD_MAX);
-				break;
-			}
-			switch_set_string(id->wildcards[id->wildcard_count].match, match);
-			switch_set_string(id->wildcards[id->wildcard_count].impu, impu);
-			id->wildcard_count++;
-		}
+	switch_copy_string(id->resolve_mode,
+	                   mm_cfg_str(r, "identity", "resolve.mode", "local"),
+	                   sizeof(id->resolve_mode));
+	switch_copy_string(id->external_gateway,
+	                   mm_cfg_str(r, "identity", "resolve.external-gateway", ""),
+	                   sizeof(id->external_gateway));
+
+	if (mm_cfg_list_cap(r, MM_CFG_LIST_WILDCARD, MM_WILDCARD_MAX, errbuf, errlen)
+	    != SWITCH_STATUS_SUCCESS)
+		return SWITCH_STATUS_FALSE;
+	/* Rows arrive ORDER BY seq; mm_identity.c takes the first matching
+	 * wildcard, so this array order is the collapse policy. */
+	for (i = 0; i < r->list_count[MM_CFG_LIST_WILDCARD]; i++) {
+		const mm_cfg_row_list_t *row = &r->lists[MM_CFG_LIST_WILDCARD][i];
+		if (zstr(row->col[0]) || zstr(row->col[1])) continue;
+		if (cfg_validate_regex(row->col[0], errbuf, errlen) != 0)
+			return SWITCH_STATUS_FALSE;
+		switch_copy_string(id->wildcards[id->wildcard_count].match, row->col[0],
+		                   sizeof(id->wildcards[id->wildcard_count].match));
+		switch_copy_string(id->wildcards[id->wildcard_count].impu, row->col[1],
+		                   sizeof(id->wildcards[id->wildcard_count].impu));
+		id->wildcard_count++;
 	}
 
-	if ((res = switch_xml_child(idn, "resolve"))) {
-		switch_xml_t p;
-		const char *mode = switch_xml_attr_soft(res, "mode");
-		if (!zstr(mode)) switch_set_string(id->resolve_mode, mode);
-		for (p = switch_xml_child(res, "param"); p; p = p->next) {
-			if (!strcasecmp(switch_xml_attr_soft(p, "name"), "external-gateway"))
-				switch_set_string(id->external_gateway, switch_xml_attr_soft(p, "value"));
-		}
-		if ((lnp = switch_xml_child(res, "lnp"))) {
-			id->lnp_enabled = switch_true(switch_xml_attr_soft(lnp, "enabled"));
-			switch_set_string(id->lnp_trig_cat, switch_xml_attr_soft(lnp, "trigger-categories"));
-			switch_set_string(id->lnp_trig_prefix, switch_xml_attr_soft(lnp, "trigger-prefix"));
-			for (m = switch_xml_child(lnp, "map"); m; m = m->next) {
-				if (id->lnp_count >= MM_RESOLVE_MAP_MAX) {
-					switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_WARNING,
-									  "mmtel: more than %d <lnp><map> entries; extras ignored\n", MM_RESOLVE_MAP_MAX);
-					break;
-				}
-				switch_set_string(id->lnp_map[id->lnp_count].e164, switch_xml_attr_soft(m, "e164"));
-				switch_set_string(id->lnp_map[id->lnp_count].rn,   switch_xml_attr_soft(m, "rn"));
-				id->lnp_count++;
-			}
-		}
-		if ((en = switch_xml_child(res, "enum"))) {
-			id->enum_enabled = switch_true(switch_xml_attr_soft(en, "enabled"));
-			switch_set_string(id->enum_trig_cat, switch_xml_attr_soft(en, "trigger-categories"));
-			switch_set_string(id->enum_trig_prefix, switch_xml_attr_soft(en, "trigger-prefix"));
-			for (m = switch_xml_child(en, "map"); m; m = m->next) {
-				if (id->enum_count >= MM_RESOLVE_MAP_MAX) {
-					switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_WARNING,
-									  "mmtel: more than %d <enum><map> entries; extras ignored\n", MM_RESOLVE_MAP_MAX);
-					break;
-				}
-				switch_set_string(id->enum_map[id->enum_count].e164, switch_xml_attr_soft(m, "e164"));
-				switch_set_string(id->enum_map[id->enum_count].uri,  switch_xml_attr_soft(m, "uri"));
-				id->enum_count++;
-			}
-		}
+	id->lnp_enabled = mm_cfg_bool(r, "identity", "lnp.enabled", 0);
+	switch_copy_string(id->lnp_trig_cat,
+	                   mm_cfg_str(r, "identity", "lnp.trigger-categories", ""),
+	                   sizeof(id->lnp_trig_cat));
+	switch_copy_string(id->lnp_trig_prefix,
+	                   mm_cfg_str(r, "identity", "lnp.trigger-prefix", ""),
+	                   sizeof(id->lnp_trig_prefix));
+
+	if (mm_cfg_list_cap(r, MM_CFG_LIST_LNP_MAP, MM_RESOLVE_MAP_MAX, errbuf, errlen)
+	    != SWITCH_STATUS_SUCCESS)
+		return SWITCH_STATUS_FALSE;
+	for (i = 0; i < r->list_count[MM_CFG_LIST_LNP_MAP]; i++) {
+		const mm_cfg_row_list_t *row = &r->lists[MM_CFG_LIST_LNP_MAP][i];
+		switch_copy_string(id->lnp_map[i].e164, row->col[0], sizeof(id->lnp_map[i].e164));
+		switch_copy_string(id->lnp_map[i].rn,   row->col[1], sizeof(id->lnp_map[i].rn));
+		id->lnp_count++;
+	}
+
+	id->enum_enabled = mm_cfg_bool(r, "identity", "enum.enabled", 0);
+	switch_copy_string(id->enum_trig_cat,
+	                   mm_cfg_str(r, "identity", "enum.trigger-categories", ""),
+	                   sizeof(id->enum_trig_cat));
+	switch_copy_string(id->enum_trig_prefix,
+	                   mm_cfg_str(r, "identity", "enum.trigger-prefix", ""),
+	                   sizeof(id->enum_trig_prefix));
+
+	if (mm_cfg_list_cap(r, MM_CFG_LIST_ENUM_MAP, MM_RESOLVE_MAP_MAX, errbuf, errlen)
+	    != SWITCH_STATUS_SUCCESS)
+		return SWITCH_STATUS_FALSE;
+	for (i = 0; i < r->list_count[MM_CFG_LIST_ENUM_MAP]; i++) {
+		const mm_cfg_row_list_t *row = &r->lists[MM_CFG_LIST_ENUM_MAP][i];
+		switch_copy_string(id->enum_map[i].e164, row->col[0], sizeof(id->enum_map[i].e164));
+		switch_copy_string(id->enum_map[i].uri,  row->col[1], sizeof(id->enum_map[i].uri));
+		id->enum_count++;
 	}
 	return SWITCH_STATUS_SUCCESS;
 }
@@ -292,56 +293,66 @@ static X509 *load_cert_file(const char *path)
 	return c;
 }
 
-static void parse_stir(switch_xml_t cfg, mm_stir_cfg_t *s, switch_memory_pool_t *pool)
+/* <stir><spam> had no enabled attribute -- its presence was the switch. There
+ * is no sub-section presence row, so the equivalent is "an action was
+ * provisioned"; spam.action is the one field with no useful default. */
+static void load_stir(const mm_cfg_rows_t *r, mm_stir_cfg_t *s,
+                      switch_memory_pool_t *pool)
 {
-	switch_xml_t st, as, vs, sp, c, p;
+	const char *spam_action = mm_cfg_str(r, "stir", "spam.action", NULL);
+	uint32_t i;
+
 	memset(s, 0, sizeof(*s));
-	switch_set_string(s->mode, "local");
-	s->cert_cache_ttl = 3600;
-	s->vs_iat_freshness = 60;
-	switch_set_string(s->as_attest, "A");
-	if (!(st = switch_xml_child(cfg, "stir"))) return;
-	s->configured = 1;
-	if (*switch_xml_attr_soft(st, "mode")) switch_set_string(s->mode, switch_xml_attr_soft(st, "mode"));
-	for (p = switch_xml_child(st, "param"); p; p = p->next) {
-		if (!strcasecmp(switch_xml_attr_soft(p, "name"), "cert-cache-ttl"))
-			s->cert_cache_ttl = atoi(switch_xml_attr_soft(p, "value"));
-	}
-	if ((as = switch_xml_child(st, "as"))) {
-		s->as_enabled = switch_true(switch_xml_attr_soft(as, "enabled"));
-		if (*switch_xml_attr_soft(as, "attest")) switch_set_string(s->as_attest, switch_xml_attr_soft(as, "attest"));
-		switch_set_string(s->as_x5u, switch_xml_attr_soft(as, "x5u"));
-		if (s->as_enabled) {
-			s->as_key = load_ec_key(switch_xml_attr_soft(as, "signing-key"));
-			if (!s->as_key)
-				switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_WARNING,
-					"MM_STIR as signing-key not loadable (%s) — signing disabled\n",
-					switch_xml_attr_soft(as, "signing-key"));
-		}
-	}
-	if ((vs = switch_xml_child(st, "vs"))) {
-		s->vs_enabled = switch_true(switch_xml_attr_soft(vs, "enabled"));
-		if (*switch_xml_attr_soft(vs, "iat-freshness")) s->vs_iat_freshness = atoi(switch_xml_attr_soft(vs, "iat-freshness"));
-		load_trust_dir(s, switch_xml_attr_soft(vs, "trust-store"), pool);
-		for (c = switch_xml_child(vs, "cert"); c && s->vs_cert_count < MM_STIR_CERT_MAX; c = c->next) {
-			X509 *cert = load_cert_file(switch_xml_attr_soft(c, "file"));
-			if (cert) {
-				switch_set_string(s->vs_certs[s->vs_cert_count].x5u, switch_xml_attr_soft(c, "x5u"));
-				s->vs_certs[s->vs_cert_count].cert = cert;
-				s->vs_cert_count++;
-			}
-		}
-		if (s->vs_enabled && !s->vs_store)
+	s->configured = mm_cfg_section_on(r, "stir");
+	switch_copy_string(s->mode, mm_cfg_str(r, "stir", "mode", "local"), sizeof(s->mode));
+	s->cert_cache_ttl = mm_cfg_int(r, "stir", "cert-cache-ttl", 3600);
+	if (!s->configured) return;
+
+	/* STI-AS */
+	s->as_enabled = mm_cfg_bool(r, "stir", "as.enabled", 0);
+	switch_copy_string(s->as_attest, mm_cfg_str(r, "stir", "as.attest", "A"),
+	                   sizeof(s->as_attest));
+	switch_copy_string(s->as_x5u, mm_cfg_str(r, "stir", "as.x5u", ""),
+	                   sizeof(s->as_x5u));
+	if (s->as_enabled) {
+		const char *key = mm_cfg_str(r, "stir", "as.signing-key", "");
+		s->as_key = load_ec_key(key);
+		if (!s->as_key)
 			switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_WARNING,
-				"MM_STIR vs enabled with no trust-store: incoming certs trusted from operator-pinned "
-				"<cert> only (no chain validation), Redis cert cache disabled\n");
+				"MM_STIR as signing-key not loadable (%s) — signing disabled\n", key);
 	}
-	if ((sp = switch_xml_child(st, "spam"))) {
+
+	/* STI-VS */
+	s->vs_enabled = mm_cfg_bool(r, "stir", "vs.enabled", 0);
+	s->vs_iat_freshness = mm_cfg_int(r, "stir", "vs.iat-freshness", 60);
+	load_trust_dir(s, mm_cfg_str(r, "stir", "vs.trust-store", ""), pool);
+	for (i = 0; i < r->list_count[MM_CFG_LIST_STIR_CERT] &&
+	            s->vs_cert_count < MM_STIR_CERT_MAX; i++) {
+		const mm_cfg_row_list_t *row = &r->lists[MM_CFG_LIST_STIR_CERT][i];
+		X509 *cert = load_cert_file(row->col[1]);
+		if (cert) {
+			switch_copy_string(s->vs_certs[s->vs_cert_count].x5u, row->col[0],
+			                   sizeof(s->vs_certs[s->vs_cert_count].x5u));
+			s->vs_certs[s->vs_cert_count].cert = cert;
+			s->vs_cert_count++;
+		}
+	}
+	if (s->vs_enabled && !s->vs_store)
+		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_WARNING,
+			"MM_STIR vs enabled with no trust-store: incoming certs trusted from operator-pinned "
+			"<cert> only (no chain validation), Redis cert cache disabled\n");
+
+	/* spam analytics */
+	if (spam_action) {
 		s->spam_configured = 1;
-		s->spam_threshold = atoi(switch_xml_attr_soft(sp, "threshold"));
-		switch_set_string(s->spam_action, *switch_xml_attr_soft(sp, "action") ? switch_xml_attr_soft(sp, "action") : "voicemail");
-		switch_set_string(s->spam_target, switch_xml_attr_soft(sp, "target"));
-		switch_set_string(s->spam_announce_id, switch_xml_attr_soft(sp, "announce-id"));
+		s->spam_threshold = mm_cfg_int(r, "stir", "spam.threshold", 0);
+		switch_copy_string(s->spam_action, spam_action, sizeof(s->spam_action));
+		switch_copy_string(s->spam_target,
+		                   mm_cfg_str(r, "stir", "spam.target", ""),
+		                   sizeof(s->spam_target));
+		switch_copy_string(s->spam_announce_id,
+		                   mm_cfg_str(r, "stir", "spam.announce-id", ""),
+		                   sizeof(s->spam_announce_id));
 	}
 }
 
@@ -559,9 +570,9 @@ switch_status_t mm_config_load_and_swap(int startup, char *errbuf, size_t errlen
 		                   sizeof(gen->na_channel));
 	}
 	if (build_analysis(cfg, gen, errbuf, errlen) != SWITCH_STATUS_SUCCESS) goto fail;
-	if (parse_identity(cfg, &gen->identity, errbuf, errlen) != SWITCH_STATUS_SUCCESS) goto fail;
+	/* parse_identity(cfg, &gen->identity, errbuf, errlen); */ /* Task 7 */
 	/* parse_emergency(cfg, &gen->emerg); */ /* Task 7 */
-	parse_stir(cfg, &gen->stir, gen->pool);
+	/* parse_stir(cfg, &gen->stir, gen->pool); */ /* Task 7 */
 	/* parse_roaming(cfg, &gen->roam); */ /* Task 7 */
 	/* parse_lawful(cfg, &gen->li); */ /* Task 7 */
 	/* parse_imssf(cfg, &gen->imssf); */ /* Task 7 */
