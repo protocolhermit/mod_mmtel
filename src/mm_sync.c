@@ -173,7 +173,7 @@ done:
 		switch_log_printf(SWITCH_CHANNEL_LOG,
 		                  S.fail_run >= MM_SYNC_FAIL_WARN
 		                      ? SWITCH_LOG_WARNING : SWITCH_LOG_DEBUG,
-		                  "mmtel: number-analysis sync failed (%d in a row): %s\n",
+		                  "mmtel: sync failed (%d in a row): %s\n",
 		                  S.fail_run, errbuf);
 	}
 	return st;
@@ -257,7 +257,7 @@ switch_status_t mm_sync_start(switch_memory_pool_t *pool)
 	    != SWITCH_STATUS_SUCCESS) {
 		S.running = 0;
 		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_ERROR,
-		                  "mmtel: cannot start the number-analysis sync thread\n");
+		                  "mmtel: cannot start the sync thread\n");
 		return SWITCH_STATUS_FALSE;
 	}
 	{
