@@ -1,6 +1,7 @@
 #include "mm_config.h"
 #include "mm_redis.h"
 #include "mm_analysis.h"
+#include "mm_cfg_db.h"
 #include <openssl/pem.h>
 
 static struct {
@@ -43,107 +44,93 @@ void mm_config_release(mm_cfg_gen_t *gen)
 	if (free_it) gen_destroy(gen);
 }
 
-static void parse_settings(switch_xml_t cfg, mm_settings_t *st)
+/* Reads as one declaration of intent: every field states its default at the
+ * point it is read, rather than the XML path's set-all-defaults-then-override.
+ * The redis-* fields are deliberately absent -- they are bootstrap-only now
+ * and mod_mmtel.c reads them straight from mmtel.conf before this runs. */
+static switch_status_t load_settings(const mm_cfg_rows_t *r, mm_settings_t *st,
+                                     char *errbuf, size_t errlen)
 {
-	switch_xml_t settings, param;
-	st->profile_cache_ttl = 300; st->max_diversions = 5; st->no_reply_timer = 20;
-	switch_set_string(st->on_hss_failure, "continue");
-	switch_set_string(st->on_ocs_failure, "terminate");
-	switch_set_string(st->default_domain, "ims.test");
-	switch_set_string(st->redis_host, "127.0.0.1");
-	st->redis_port = 6379; st->redis_timeout_ms = 100; st->redis_pool_size = 8;
-	switch_set_string(st->redis_prefix, "mmtel");
-	st->scscf_gateway[0] = '\0';
-	st->cs_gateway[0] = '\0';
-	switch_set_string(st->conf_room_prefix, "mmtel-adhoc-");
-	st->conf_factory_match[0] = '\0';
-	st->stn_sr[0] = '\0';
-	st->reverse_stn[0] = '\0';
-	st->e_stn_sr[0] = '\0';
-	st->eatf = 0;
-	switch_set_string(st->node_id, "fs-node-1");
-	switch_set_string(st->anchor_media_mode, "full");
-	switch_set_string(st->media_mode, "local");
-	st->mrfp_gateway[0] = '\0';
-	switch_set_string(st->prbt_media_dir, "/opt/mmtel/prbt");
-	st->ringback_tone[0] = '\0';
-	st->announce_count = 0;
-	st->reg_default_expires = 3600;
-	st->dialog_count_ttl = 14400;
+	uint32_t i;
 
-	if ((settings = switch_xml_child(cfg, "settings"))) {
-		for (param = switch_xml_child(settings, "param"); param; param = param->next) {
-			const char *name = switch_xml_attr_soft(param, "name");
-			const char *val = switch_xml_attr_soft(param, "value");
-			if (!strcasecmp(name, "scscf-gateway")) switch_set_string(st->scscf_gateway, val);
-			else if (!strcasecmp(name, "cs-gateway")) switch_set_string(st->cs_gateway, val);
-			else if (!strcasecmp(name, "profile-cache-ttl")) st->profile_cache_ttl = atoi(val);
-			else if (!strcasecmp(name, "max-diversions")) st->max_diversions = atoi(val);
-			else if (!strcasecmp(name, "no-reply-timer")) st->no_reply_timer = atoi(val);
-			else if (!strcasecmp(name, "on-hss-failure")) switch_set_string(st->on_hss_failure, val);
-			else if (!strcasecmp(name, "on-ocs-failure")) switch_set_string(st->on_ocs_failure, val);
-			else if (!strcasecmp(name, "default-domain")) switch_set_string(st->default_domain, val);
-			else if (!strcasecmp(name, "redis-host")) switch_set_string(st->redis_host, val);
-			else if (!strcasecmp(name, "redis-port")) st->redis_port = atoi(val);
-			else if (!strcasecmp(name, "redis-timeout-ms")) st->redis_timeout_ms = atoi(val);
-			else if (!strcasecmp(name, "redis-pool-size")) st->redis_pool_size = atoi(val);
-			else if (!strcasecmp(name, "redis-key-prefix")) switch_set_string(st->redis_prefix, val);
-			else if (!strcasecmp(name, "stn-sr")) switch_set_string(st->stn_sr, val);
-			else if (!strcasecmp(name, "reverse-stn")) switch_set_string(st->reverse_stn, val);
-			else if (!strcasecmp(name, "e-stn-sr")) switch_set_string(st->e_stn_sr, val);
-			else if (!strcasecmp(name, "eatf")) st->eatf = switch_true(val);
-			else if (!strcasecmp(name, "node-id")) switch_set_string(st->node_id, val);
-			else if (!strcasecmp(name, "anchor-media-mode")) switch_set_string(st->anchor_media_mode, val);
-		}
+	memset(st, 0, sizeof(*st));
+
+	switch_copy_string(st->scscf_gateway,
+	                   mm_cfg_str(r, "settings", "scscf-gateway", ""),
+	                   sizeof(st->scscf_gateway));
+	switch_copy_string(st->cs_gateway,
+	                   mm_cfg_str(r, "settings", "cs-gateway", ""),
+	                   sizeof(st->cs_gateway));
+	st->profile_cache_ttl = mm_cfg_int(r, "settings", "profile-cache-ttl", 300);
+	st->max_diversions    = mm_cfg_int(r, "settings", "max-diversions", 5);
+	st->no_reply_timer    = mm_cfg_int(r, "settings", "no-reply-timer", 20);
+	switch_copy_string(st->on_hss_failure,
+	                   mm_cfg_str(r, "settings", "on-hss-failure", "continue"),
+	                   sizeof(st->on_hss_failure));
+	switch_copy_string(st->on_ocs_failure,
+	                   mm_cfg_str(r, "settings", "on-ocs-failure", "terminate"),
+	                   sizeof(st->on_ocs_failure));
+	switch_copy_string(st->default_domain,
+	                   mm_cfg_str(r, "settings", "default-domain", "ims.test"),
+	                   sizeof(st->default_domain));
+	switch_copy_string(st->stn_sr,
+	                   mm_cfg_str(r, "settings", "stn-sr", ""), sizeof(st->stn_sr));
+	switch_copy_string(st->reverse_stn,
+	                   mm_cfg_str(r, "settings", "reverse-stn", ""), sizeof(st->reverse_stn));
+	switch_copy_string(st->e_stn_sr,
+	                   mm_cfg_str(r, "settings", "e-stn-sr", ""), sizeof(st->e_stn_sr));
+	st->eatf = mm_cfg_bool(r, "settings", "eatf", 0);
+	switch_copy_string(st->node_id,
+	                   mm_cfg_str(r, "settings", "node-id", "fs-node-1"),
+	                   sizeof(st->node_id));
+	switch_copy_string(st->anchor_media_mode,
+	                   mm_cfg_str(r, "settings", "anchor-media-mode", "full"),
+	                   sizeof(st->anchor_media_mode));
+
+	/* The redis-* members of mm_settings_t stay populated so `mmtel status`
+	 * and anything else reading them keeps working; the values come from the
+	 * same bootstrap defaults mod_mmtel.c uses. */
+	switch_copy_string(st->redis_host, "127.0.0.1", sizeof(st->redis_host));
+	st->redis_port = 6379;
+	st->redis_timeout_ms = 100;
+	st->redis_pool_size = 8;
+	switch_copy_string(st->redis_prefix, "mmtel", sizeof(st->redis_prefix));
+
+	/* conference */
+	switch_copy_string(st->conf_factory_match,
+	                   mm_cfg_str(r, "conference", "factory-uri-match", ""),
+	                   sizeof(st->conf_factory_match));
+	switch_copy_string(st->conf_room_prefix,
+	                   mm_cfg_str(r, "conference", "room-prefix", "mmtel-adhoc-"),
+	                   sizeof(st->conf_room_prefix));
+
+	/* media */
+	switch_copy_string(st->media_mode,
+	                   mm_cfg_str(r, "media", "mode", "local"), sizeof(st->media_mode));
+	switch_copy_string(st->mrfp_gateway,
+	                   mm_cfg_str(r, "media", "mrfp-gateway", ""), sizeof(st->mrfp_gateway));
+	switch_copy_string(st->prbt_media_dir,
+	                   mm_cfg_str(r, "media", "prbt-media-dir", "/opt/mmtel/prbt"),
+	                   sizeof(st->prbt_media_dir));
+	switch_copy_string(st->ringback_tone,
+	                   mm_cfg_str(r, "media", "ringback.tone", ""),
+	                   sizeof(st->ringback_tone));
+
+	if (mm_cfg_list_cap(r, MM_CFG_LIST_ANNOUNCEMENT, 8, errbuf, errlen)
+	    != SWITCH_STATUS_SUCCESS)
+		return SWITCH_STATUS_FALSE;
+	for (i = 0; i < r->list_count[MM_CFG_LIST_ANNOUNCEMENT]; i++) {
+		const mm_cfg_row_list_t *row = &r->lists[MM_CFG_LIST_ANNOUNCEMENT][i];
+		switch_copy_string(st->announce[i].id,   row->col[0], sizeof(st->announce[i].id));
+		switch_copy_string(st->announce[i].file, row->col[1], sizeof(st->announce[i].file));
+		st->announce_count++;
 	}
 
-	{
-		switch_xml_t conf = switch_xml_child(cfg, "conference"), p;
-		if (conf) {
-			const char *f = switch_xml_attr_soft(conf, "factory-uri-match");
-			if (!zstr(f)) switch_set_string(st->conf_factory_match, f);
-			for (p = switch_xml_child(conf, "param"); p; p = p->next) {
-				if (!strcasecmp(switch_xml_attr_soft(p, "name"), "room-prefix"))
-					switch_set_string(st->conf_room_prefix, switch_xml_attr_soft(p, "value"));
-			}
-		}
-	}
-	{
-		switch_xml_t media = switch_xml_child(cfg, "media"), a, rb, p;
-		if (media) {
-			const char *m = switch_xml_attr_soft(media, "mode");
-			if (!zstr(m)) switch_set_string(st->media_mode, m);
-			for (p = switch_xml_child(media, "param"); p; p = p->next) {
-				const char *n = switch_xml_attr_soft(p, "name");
-				const char *v = switch_xml_attr_soft(p, "value");
-				if (!strcasecmp(n, "mrfp-gateway")) switch_set_string(st->mrfp_gateway, v);
-				else if (!strcasecmp(n, "prbt-media-dir")) switch_set_string(st->prbt_media_dir, v);
-			}
-			{
-				switch_xml_t anns = switch_xml_child(media, "announcements");
-				if (anns) {
-					for (a = switch_xml_child(anns, "announce"); a && st->announce_count < 8; a = a->next) {
-						switch_set_string(st->announce[st->announce_count].id, switch_xml_attr_soft(a, "id"));
-						switch_set_string(st->announce[st->announce_count].file, switch_xml_attr_soft(a, "file"));
-						st->announce_count++;
-					}
-					if (a)   /* loop stopped at the cap with entries remaining */
-						switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_WARNING,
-										  "mmtel: more than 8 <announce> entries; extras ignored\n");
-				}
-			}
-			if ((rb = switch_xml_child(media, "ringback")))
-				switch_set_string(st->ringback_tone, switch_xml_attr_soft(rb, "tone"));
-		}
-	}
-	{
-		switch_xml_t reg = switch_xml_child(cfg, "registration"), p;
-		if (reg) for (p = switch_xml_child(reg, "param"); p; p = p->next) {
-			const char *n = switch_xml_attr_soft(p, "name"), *v = switch_xml_attr_soft(p, "value");
-			if (!strcasecmp(n, "reg-default-expires")) st->reg_default_expires = atoi(v);
-			else if (!strcasecmp(n, "dialog-count-ttl")) st->dialog_count_ttl = atoi(v);
-		}
-	}
+	/* registration */
+	st->reg_default_expires = mm_cfg_int(r, "registration", "reg-default-expires", 3600);
+	st->dialog_count_ttl    = mm_cfg_int(r, "registration", "dialog-count-ttl", 14400);
+
+	return SWITCH_STATUS_SUCCESS;
 }
 
 static void parse_seed_list(switch_xml_t parent, mm_redis_node_t *nodes, int *count, int max)
@@ -526,7 +513,8 @@ switch_status_t mm_config_load_and_swap(int startup, char *errbuf, size_t errlen
 	gen->pool = pool;
 	gen->refs = 1;                    /* the "current" reference */
 	switch_set_string(gen->source, source);
-	parse_settings(cfg, &gen->st);
+	memset(&gen->st, 0, sizeof(gen->st));   /* Task 7 replaces this with load_settings() */
+	switch_set_string(gen->st.scscf_gateway, "scscf");
 	if (zstr(gen->st.scscf_gateway)) {
 		switch_snprintf(errbuf, errlen, "missing required param scscf-gateway");
 		goto fail;
