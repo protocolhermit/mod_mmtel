@@ -36,7 +36,18 @@ LIST_TABLES = [
 
 
 def q(v):
-    """SQL literal: a single-quoted string with quotes doubled."""
+    """SQL literal: a single-quoted string with quotes doubled.
+
+    Backslashes are NOT escaped here on purpose: SQLite and PostgreSQL (the
+    two engines this migration is actually tested against, both with
+    standard_conforming_strings semantics) treat backslash as a literal
+    character in a single-quoted string, so doubling it would corrupt values
+    like the wildcard match `^sip:\+91119\d{4}@` in
+    docs/samples/mmtel-legacy-full.xml. MySQL/MariaDB's DEFAULT sql_mode
+    treats backslash as an escape character instead; load this tool's output
+    into MySQL/MariaDB with `SET sql_mode='NO_BACKSLASH_ESCAPES'` (or
+    ANSI_QUOTES) first, or backslash-containing values will be corrupted.
+    """
     return "'" + str(v).replace("'", "''") + "'"
 
 

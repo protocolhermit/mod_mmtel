@@ -49,6 +49,14 @@ check "two visited networks"      "SELECT COUNT(*) FROM cfg_roaming_visited;" "2
 check "one LI endpoint"           "SELECT COUNT(*) FROM cfg_li_endpoint;" "1"
 check "five announcements"        "SELECT COUNT(*) FROM cfg_announcement;" "5"
 check "one wildcard"              "SELECT COUNT(*) FROM cfg_wildcard;" "1"
+
+# q() must not mangle backslashes for the engine this suite actually loads
+# into (sqlite3, which -- like PostgreSQL's default standard_conforming_strings
+# -- treats backslash as a literal character in a single-quoted string). This
+# wildcard's match_expr carries two backslashes in the source XML; they must
+# survive the convert+load round trip byte-for-byte.
+check "backslash-bearing wildcard survives sqlite round trip" \
+	"SELECT match_expr FROM cfg_wildcard;" '^sip:\+91119\d{4}@'
 check "two LNP maps"              "SELECT COUNT(*) FROM cfg_lnp_map;" "2"
 check "one ENUM map"              "SELECT COUNT(*) FROM cfg_enum_map;" "1"
 check "one pinned STIR cert"      "SELECT COUNT(*) FROM cfg_stir_cert;" "1"
