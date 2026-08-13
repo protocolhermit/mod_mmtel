@@ -17,7 +17,13 @@
  * A tab or newline inside a value would shift every field after it, so the
  * writers refuse such values rather than emit an ambiguous line. */
 
-#define MM_CFG_BLOB_MAXF 6
+/* kind + list_id + seq + up to 4 list columns = 7 tab-separated fields for
+ * the widest record ('L'). mm_cfg_db.h defines the authoritative column
+ * count as MM_CFG_LIST_COLS (currently 4), but that header pulls in
+ * switch.h and this codec is deliberately FreeSWITCH-free, so the field cap
+ * is mirrored here as a plain constant instead of an #include. Keep this in
+ * sync with MM_CFG_LIST_COLS if that ever changes. */
+#define MM_CFG_BLOB_MAXF 7
 
 /* kind is one of 'R', 'S', 'P', 'L'; f holds nf parsed fields. */
 typedef void (*mm_cfg_blob_sink_t)(char kind, int nf, char f[][256], void *user);

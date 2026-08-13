@@ -8,7 +8,10 @@
 #include <string.h>
 
 #define MAXREC 32
-static struct { char kind; char f[5][256]; int nf; } REC[MAXREC];
+/* 6 holds a full 'L' payload: list_id, seq, col0..col3 (MM_CFG_LIST_COLS=4
+ * in mm_cfg_db.h). Sized independently here since this test file stays
+ * FreeSWITCH-free too. */
+static struct { char kind; char f[6][256]; int nf; } REC[MAXREC];
 static int NREC;
 
 static void sink(char kind, int nf, char f[][256], void *user)
@@ -18,7 +21,7 @@ static void sink(char kind, int nf, char f[][256], void *user)
 	if (NREC >= MAXREC) return;
 	REC[NREC].kind = kind;
 	REC[NREC].nf = nf;
-	for (i = 0; i < nf && i < 5; i++) {
+	for (i = 0; i < nf && i < 6; i++) {
 		strncpy(REC[NREC].f[i], f[i], 255);
 		REC[NREC].f[i][255] = '\0';
 	}
@@ -70,6 +73,32 @@ static void test_roundtrip_list_preserves_seq(void)
 	printf("  roundtrip_list_preserves_seq ok\n");
 }
 
+static void test_roundtrip_list_full_row(void)
+{
+	char buf[4096];
+	int n = 0;
+	/* cfg_roaming_visited uses all MM_CFG_LIST_COLS=4 columns (match_expr,
+	 * policy, route, anchor -- see mm_cfg_db.c). MM_CFG_BLOB_MAXF must be
+	 * wide enough for kind+list_id+seq+4 cols or the last column (anchor)
+	 * silently vanishes on every redis-fallback boot. */
+	const char *cols[4] = { "visitedplmn-a.example", "lbo", "gw-a", "anchor-a" };
+	reset();
+	n += mm_cfg_blob_put_list(buf + n, sizeof(buf) - n, 2, 30, cols, 4);
+	assert(n > 0);
+
+	assert(mm_cfg_blob_read(buf, sink, NULL) == 0);
+	assert(NREC == 1);
+	assert(REC[0].kind == 'L');
+	assert(REC[0].nf == 6);   /* list_id, seq, col0..col3 */
+	assert(strcmp(REC[0].f[0], "2") == 0);
+	assert(strcmp(REC[0].f[1], "30") == 0);
+	assert(strcmp(REC[0].f[2], "visitedplmn-a.example") == 0);
+	assert(strcmp(REC[0].f[3], "lbo") == 0);
+	assert(strcmp(REC[0].f[4], "gw-a") == 0);
+	assert(strcmp(REC[0].f[5], "anchor-a") == 0);   /* the column that was dropped */
+	printf("  roundtrip_list_full_row ok\n");
+}
+
 static void test_value_containing_separator_is_rejected(void)
 {
 	char buf[512];
@@ -110,6 +139,7 @@ int main(void)
 	printf("test_cfg_blob:\n");
 	test_roundtrip_param();
 	test_roundtrip_list_preserves_seq();
+	test_roundtrip_list_full_row();
 	test_value_containing_separator_is_rejected();
 	test_truncation_is_reported();
 	test_malformed_input_rejected();
