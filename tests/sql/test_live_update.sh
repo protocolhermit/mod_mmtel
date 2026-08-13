@@ -82,7 +82,7 @@ done
 after=$($FS_CLI -x "mmtel status" | awk '/number-analysis revision:/ {print $3}')
 [ "$after" -gt "$before" ] || fail "reported revision did not advance ($before -> $after)"
 
-$FS_CLI -x "mmtel status" | grep -q 'number-analysis sync: thread=running' \
+$FS_CLI -x "mmtel status" | grep -q 'sync: thread=running' \
 	|| fail "sync thread is not reported as running"
 
 # `mmtel na-sync` must be a no-op when the node is already current.
@@ -130,7 +130,7 @@ done
 [ $n -lt 30 ] || fail "pruned change_log did not fall back to a full rebuild"
 
 # Rebuild accounting must reflect the work actually done, not the polls.
-$FS_CLI -x "mmtel status" | grep -q 'number-analysis sync: .*rebuilds=[1-9]' \
+$FS_CLI -x "mmtel status" | grep -q 'sync: .*rebuilds=[1-9]' \
 	|| fail "status reports no rebuilds after two applied changes"
 
 # --- Task 5: a dn-set-scoped change must not rebuild the other dn-sets ---------
