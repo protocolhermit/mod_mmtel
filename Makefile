@@ -56,6 +56,7 @@ test-sql:
 	./tests/sql/test_schema.sh
 	./tests/sql/test_convert.sh
 	./tests/sql/test_cfg_schema.sh
+	./tests/sql/test_cfg_convert.sh
 
 test-integration:
 	./tests/sql/test_equivalence.sh
