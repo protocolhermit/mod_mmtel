@@ -151,6 +151,11 @@ typedef struct mm_cfg_gen {
 	int  na_poll_secs;              /* na_config.revision poll cadence; 0 disables polling */
 	int  na_debounce_ms;            /* collapse a burst of invalidations into one rebuild */
 	char na_channel[64];            /* redis pub/sub channel carrying invalidation hints */
+	char    cfg_dsn[256];       /* DB connection string for module configuration */
+	int     cfg_poll_secs;      /* cfg_config.revision poll cadence; 0 disables polling */
+	int     cfg_debounce_ms;    /* collapse a burst of invalidations into one reload */
+	char    cfg_channel[64];    /* redis pub/sub channel carrying invalidation hints */
+	int64_t cfg_revision;       /* cfg_config.revision this generation was built from */
 } mm_cfg_gen_t;
 
 switch_status_t mm_config_init(switch_memory_pool_t *pool);

@@ -161,28 +161,12 @@
       </ha>
       -->
       <settings>
-        <param name="scscf-gateway" value="scscf"/>
-        <param name="profile-cache-ttl" value="300"/>
-        <param name="max-diversions" value="5"/>
-        <param name="no-reply-timer" value="20"/>
-        <param name="on-hss-failure" value="continue"/>
-        <param name="on-ocs-failure" value="terminate"/>
-        <param name="default-domain" value="ims.test"/>
         <param name="redis-host" value="127.0.0.1"/>
         <param name="redis-port" value="6390"/>
         <param name="redis-timeout-ms" value="100"/>
         <param name="redis-pool-size" value="8"/>
         <param name="redis-key-prefix" value="mmtel"/>
-        <param name="stn-sr" value="sip:+99SRVCC@ims.test"/>
-        <param name="reverse-stn" value="sip:+99RSRVCC@ims.test"/>
-        <param name="e-stn-sr" value="sip:+99ESRVCC@ims.test"/>
-        <param name="eatf" value="true"/>
-        <param name="node-id" value="fs-node-1"/>
-        <param name="anchor-media-mode" value="full"/>
       </settings>
-      <ics>
-        <param name="msc-server-trunk" value="i2-msc"/>
-      </ics>
       <!-- Seeded by start_fs.sh from tests/fs_sandbox/na_legacy.xml, which is
            the sandbox's own legacy fixture (its data differs from
            docs/samples). Rebuilt on every sandbox start. -->
@@ -192,68 +176,10 @@
             debounce-ms="200"
             channel="mmtel:na:invalidate"/>
       </number-analysis>
-      <emergency service-urn-prefix="urn:service:sos" upstream-marker-var="sip_h_P-Emergency" charge="false">
-        <number>112</number>
-        <number>911</number>
-        <number>999</number>
-      </emergency>
-      <priority bypass-barring="true">
-        <namespace name="wps"/>
-        <namespace name="ets"/>
-        <namespace name="q735"/>
-      </priority>
-      <roaming mode="local" home-network-id="ims.homeplmn.example" default-policy="home">
-        <visited match="visitedplmn-a.example" policy="lbo" route="sofia/gateway/vplmn-a-brk/"/>
-        <visited match="visitedplmn-b.example" policy="trf" route="sofia/gateway/vplmn-b-trf/" anchor="true"/>
-      </roaming>
-      <lawful-intercept mode="local">
-        <param name="iri-sink" value="/tmp/mm_fs/li/iri"/>
-        <param name="cc-sink"  value="/tmp/mm_fs/li/cc"/>
-        <endpoint name="lig-1" x2="sip:x2@lig.secure.example" x3="sip:x3@lig.secure.example"/>
-      </lawful-intercept>
-      <media mode="local">
-        <param name="prbt-media-dir" value="/tmp/mm_fs/prbt"/>
-        <announcements>
-          <announce id="barred"      file="tone_stream://%(600,0,480,620);loops=2"/>
-          <announce id="acr"         file="tone_stream://%(600,0,440,480);loops=2"/>
-          <announce id="busy"        file="tone_stream://%(500,500,480,620);loops=2"/>
-          <announce id="unavailable" file="tone_stream://%(600,0,440);loops=2"/>
-        </announcements>
-        <ringback tone="tone_stream://%(2000,4000,440,480)"/>
-      </media>
-      <conference factory-uri-match="^(sip:)?conf-factory@">
-        <param name="room-prefix" value="mmtel-adhoc-"/>
-      </conference>
-      <identity>
-        <wildcards>
-          <wildcard match="^sip:\+91119\d{4}@" impu="sip:enterprise-acme@ims.test"/>
-        </wildcards>
-        <resolve mode="local">
-          <lnp enabled="true" trigger-categories="national">
-            <map e164="+919876543210" rn="+911150042042"/>
-            <map e164="+911140445051" rn="+911150042099"/>
-          </lnp>
-          <enum enabled="true" trigger-categories="international">
-            <map e164="+16502530000" uri="sip:+16502530000@carrier.example;user=phone"/>
-          </enum>
-        </resolve>
-      </identity>
-      <stir mode="local">
-        <param name="cert-cache-ttl" value="3600"/>
-        <as enabled="true" attest="A" signing-key="/tmp/mm_fs/stir/leaf.key"
-            x5u="https://cert.test/leaf.pem"/>
-        <vs enabled="true" trust-store="/tmp/mm_fs/stir/ca_dir" iat-freshness="60" on-failure="mark">
-          <cert x5u="https://cert.test/leaf.pem" file="/tmp/mm_fs/stir/leaf.pem"/>
-        </vs>
-        <spam threshold="75" action="voicemail" target="sip:vm@ims.test" announce-id="spam"/>
-      </stir>
-      <im-ssf enabled="true">
-        <trigger dp="setup"/>
-        <trigger dp="answer"/>
-        <trigger dp="disconnect"/>
-        <trigger dp="ss"/>
-        <param name="require-subscription" value="false"/>
-      </im-ssf>
+      <config>
+        <db dsn="sqlite:///tmp/mm_fs/db/mmtel_cfg.db"
+            poll-interval="2" debounce-ms="200" channel="mmtel:invalidate"/>
+      </config>
     </configuration>
     <configuration name="conference.conf" description="Conference">
       <profiles>

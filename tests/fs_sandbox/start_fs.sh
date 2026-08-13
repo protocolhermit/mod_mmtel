@@ -38,5 +38,11 @@ sqlite3 "$NA_DB" "INSERT INTO na_dn_entry_attr (entry_id, akey, avalue)
 
 echo "start_fs: seeded $NA_DB ($(sqlite3 "$NA_DB" 'SELECT COUNT(*) FROM na_dn_entry;') dn entries)"
 
+# --- Seed the module configuration database -----------------------------------
+sqlite3 /tmp/mm_fs/db/mmtel_cfg.db < "$REPO/sql/cfg_schema.sql"
+sqlite3 /tmp/mm_fs/db/mmtel_cfg.db < "$REPO/sql/cfg_sample.sql"
+sqlite3 /tmp/mm_fs/db/mmtel_cfg.db \
+	"UPDATE cfg_param SET value='scscf' WHERE section='settings' AND name='scscf-gateway';"
+
 exec /usr/local/freeswitch/bin/freeswitch -nc -nonat \
   -conf "$CONF" -log $BASE/log -db $BASE/db -run $BASE/run

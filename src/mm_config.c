@@ -4,6 +4,16 @@
 #include "mm_cfg_db.h"
 #include <openssl/pem.h>
 
+/* Task 9 replaces both with the real codec in mm_cfg_blob.c / mm_cfg_redis.c. */
+static switch_status_t mm_cfg_blob_load(switch_memory_pool_t *pool, mm_cfg_rows_t *rows,
+                                        char *errbuf, size_t errlen)
+{
+	(void)pool; (void)rows;
+	switch_snprintf(errbuf, errlen, "no redis config cache");
+	return SWITCH_STATUS_FALSE;
+}
+static void mm_cfg_blob_store(const mm_cfg_rows_t *rows) { (void)rows; }
+
 static struct {
 	switch_mutex_t *mutex;
 	mm_cfg_gen_t *cur;
@@ -499,84 +509,140 @@ static void load_ics(const mm_cfg_rows_t *r, mm_ics_cfg_t *i)
 	                   sizeof(i->msc_server_trunk));
 }
 
+/* Parse the bootstrap stub: the DSNs and propagation knobs. Redis params are
+ * read separately and earlier, in mod_mmtel.c, because the Redis client must
+ * be up before this function can reach its own last-good fallback. */
+static switch_status_t parse_bootstrap(switch_xml_t cfg, mm_cfg_gen_t *gen,
+                                       char *errbuf, size_t errlen)
+{
+	switch_xml_t cx  = switch_xml_child(cfg, "config");
+	switch_xml_t cdb = cx ? switch_xml_child(cx, "db") : NULL;
+	switch_xml_t na  = switch_xml_child(cfg, "number-analysis");
+	switch_xml_t ndb = na ? switch_xml_child(na, "db") : NULL;
+	const char *dsn, *poll, *deb, *chan;
+
+	if (!cdb || zstr(switch_xml_attr(cdb, "dsn"))) {
+		switch_snprintf(errbuf, errlen,
+		                "<config> needs a <db dsn=\"...\"/> element");
+		return SWITCH_STATUS_FALSE;
+	}
+	switch_copy_string(gen->cfg_dsn, switch_xml_attr(cdb, "dsn"), sizeof(gen->cfg_dsn));
+
+	poll = switch_xml_attr(cdb, "poll-interval");
+	deb  = switch_xml_attr(cdb, "debounce-ms");
+	chan = switch_xml_attr(cdb, "channel");
+	/* A 30s safety-net poll and a 1s debounce. poll-interval="0" turns polling
+	 * off, which is only ever right in a test rig -- it removes the mechanism
+	 * that bounds staleness when a publish is lost. */
+	gen->cfg_poll_secs   = zstr(poll) ? 30   : atoi(poll);
+	gen->cfg_debounce_ms = zstr(deb)  ? 1000 : atoi(deb);
+	if (gen->cfg_poll_secs   < 0) gen->cfg_poll_secs   = 30;
+	if (gen->cfg_debounce_ms < 0) gen->cfg_debounce_ms = 1000;
+	switch_copy_string(gen->cfg_channel, zstr(chan) ? "mmtel:invalidate" : chan,
+	                   sizeof(gen->cfg_channel));
+
+	/* number-analysis keeps its own DSN: it is a database connection, and
+	 * pointing it at the same database as <config> or a different one is a
+	 * deployment choice with no code consequence. */
+	dsn = ndb ? switch_xml_attr(ndb, "dsn") : NULL;
+	if (na && zstr(dsn)) {
+		switch_snprintf(errbuf, errlen,
+		                "<number-analysis> needs a <db dsn=\"...\"/> element");
+		return SWITCH_STATUS_FALSE;
+	}
+	if (!zstr(dsn)) switch_copy_string(gen->na_dsn, dsn, sizeof(gen->na_dsn));
+
+	poll = ndb ? switch_xml_attr(ndb, "poll-interval") : NULL;
+	deb  = ndb ? switch_xml_attr(ndb, "debounce-ms")   : NULL;
+	chan = ndb ? switch_xml_attr(ndb, "channel")       : NULL;
+	gen->na_poll_secs   = zstr(poll) ? 30   : atoi(poll);
+	gen->na_debounce_ms = zstr(deb)  ? 1000 : atoi(deb);
+	if (gen->na_poll_secs   < 0) gen->na_poll_secs   = 30;
+	if (gen->na_debounce_ms < 0) gen->na_debounce_ms = 1000;
+	switch_copy_string(gen->na_channel, zstr(chan) ? "mmtel:na:invalidate" : chan,
+	                   sizeof(gen->na_channel));
+	return SWITCH_STATUS_SUCCESS;
+}
+
+/* Interpret one row snapshot into a generation. Split from the swap so the
+ * database path and the Redis last-good path share it exactly. */
+static switch_status_t build_from_rows(const mm_cfg_rows_t *rows, mm_cfg_gen_t *gen,
+                                       char *errbuf, size_t errlen)
+{
+	if (load_settings(rows, &gen->st, errbuf, errlen) != SWITCH_STATUS_SUCCESS)
+		return SWITCH_STATUS_FALSE;
+	if (zstr(gen->st.scscf_gateway)) {
+		switch_snprintf(errbuf, errlen, "missing required param scscf-gateway");
+		return SWITCH_STATUS_FALSE;
+	}
+	if (load_identity(rows, &gen->identity, errbuf, errlen) != SWITCH_STATUS_SUCCESS)
+		return SWITCH_STATUS_FALSE;
+	if (load_emergency(rows, &gen->emerg, errbuf, errlen) != SWITCH_STATUS_SUCCESS)
+		return SWITCH_STATUS_FALSE;
+	if (load_roaming(rows, &gen->roam, errbuf, errlen) != SWITCH_STATUS_SUCCESS)
+		return SWITCH_STATUS_FALSE;
+	if (load_lawful(rows, &gen->li, errbuf, errlen) != SWITCH_STATUS_SUCCESS)
+		return SWITCH_STATUS_FALSE;
+	if (mm_cfg_list_cap(rows, MM_CFG_LIST_STIR_CERT, MM_STIR_CERT_MAX, errbuf, errlen)
+	    != SWITCH_STATUS_SUCCESS)
+		return SWITCH_STATUS_FALSE;
+	load_stir(rows, &gen->stir, gen->pool);
+	load_imssf(rows, &gen->imssf);
+	load_ics(rows, &gen->ics);
+	gen->cfg_revision = rows->revision;
+	return SWITCH_STATUS_SUCCESS;
+}
+
 switch_status_t mm_config_load_and_swap(int startup, char *errbuf, size_t errlen)
 {
 	switch_xml_t xml = NULL, cfg = NULL;
-	char *ser = NULL;
-	char *redis_copy = NULL;
-	const char *source = "xml";
+	const char *source = "db";
 	switch_memory_pool_t *pool = NULL;
-	mm_cfg_gen_t *gen, *old;
+	mm_cfg_gen_t *gen = NULL, *old;
+	mm_cfg_rows_t rows;
+	char dberr[256] = "";
 
 	errbuf[0] = '\0';
-	if ((xml = switch_xml_open_cfg("mmtel.conf", &cfg, NULL))) {
-		ser = switch_xml_toxml(cfg, SWITCH_FALSE);
-	} else if (startup) {
-		char key[128];
-		switch_snprintf(key, sizeof(key), "%s:config:xml", mm_redis_prefix());
-		if (mm_redis_get(key, &redis_copy) == SWITCH_STATUS_SUCCESS) {
-			cfg = switch_xml_parse_str_dynamic(redis_copy, SWITCH_TRUE);
-			switch_safe_free(redis_copy);
-			source = "redis";
-			switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_WARNING,
-							  "mmtel: config source unavailable, loaded last good config from redis cache\n");
-		} else {
-			switch_safe_free(redis_copy);
-		}
-	}
-	if (!cfg) {
-		switch_snprintf(errbuf, errlen, "cannot open mmtel.conf%s",
-						startup ? " and no redis cache" : "");
+
+	/* The bootstrap stub is the only thing still read from mmtel.conf, and it
+	 * cannot come from Redis: without a DSN there is nothing to fall back to. */
+	if (!(xml = switch_xml_open_cfg("mmtel.conf", &cfg, NULL))) {
+		switch_snprintf(errbuf, errlen, "cannot open mmtel.conf");
 		return SWITCH_STATUS_FALSE;
 	}
 
-	/* build fully, then swap: everything below validates into a side generation */
 	switch_core_new_memory_pool(&pool);
 	gen = switch_core_alloc(pool, sizeof(*gen));
 	gen->pool = pool;
 	gen->refs = 1;                    /* the "current" reference */
-	switch_set_string(gen->source, source);
-	memset(&gen->st, 0, sizeof(gen->st));   /* Task 7 replaces this with load_settings() */
-	switch_set_string(gen->st.scscf_gateway, "scscf");
-	if (zstr(gen->st.scscf_gateway)) {
-		switch_snprintf(errbuf, errlen, "missing required param scscf-gateway");
-		goto fail;
-	}
-	{
-		switch_xml_t na = switch_xml_child(cfg, "number-analysis");
-		switch_xml_t db = na ? switch_xml_child(na, "db") : NULL;
-		const char *dsn = db ? switch_xml_attr(db, "dsn") : NULL;
-		const char *poll = db ? switch_xml_attr(db, "poll-interval") : NULL;
-		const char *deb  = db ? switch_xml_attr(db, "debounce-ms") : NULL;
-		const char *chan = db ? switch_xml_attr(db, "channel") : NULL;
 
-		if (na && zstr(dsn)) {
-			switch_snprintf(errbuf, errlen,
-			                "<number-analysis> needs a <db dsn=\"...\"/> element");
+	if (parse_bootstrap(cfg, gen, errbuf, errlen) != SWITCH_STATUS_SUCCESS)
+		goto fail;
+
+	if (mm_cfg_db_load(gen->cfg_dsn, pool, &rows, dberr, sizeof(dberr))
+	    != SWITCH_STATUS_SUCCESS) {
+		/* The database is the durable store, so losing it at boot is the
+		 * failure the Redis copy exists for. On a reload the running
+		 * generation is still serving, so there is nothing to rescue. */
+		if (!startup) {
+			switch_snprintf(errbuf, errlen, "%s", dberr);
 			goto fail;
 		}
-		if (!zstr(dsn))
-			switch_copy_string(gen->na_dsn, dsn, sizeof(gen->na_dsn));
-
-		/* Defaults are the spec's: a 30s safety-net poll and a 1s debounce.
-		 * poll-interval="0" turns polling off, which is only ever right in a
-		 * test rig -- it removes the mechanism that bounds staleness. */
-		gen->na_poll_secs  = zstr(poll) ? 30   : atoi(poll);
-		gen->na_debounce_ms = zstr(deb) ? 1000 : atoi(deb);
-		if (gen->na_poll_secs   < 0) gen->na_poll_secs = 30;
-		if (gen->na_debounce_ms < 0) gen->na_debounce_ms = 1000;
-		switch_copy_string(gen->na_channel,
-		                   zstr(chan) ? "mmtel:na:invalidate" : chan,
-		                   sizeof(gen->na_channel));
+		if (mm_cfg_blob_load(pool, &rows, errbuf, errlen) != SWITCH_STATUS_SUCCESS) {
+			switch_snprintf(errbuf, errlen, "%s and no redis cache", dberr);
+			goto fail;
+		}
+		source = "redis";
+		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_WARNING,
+		                  "mmtel: config database unavailable (%s), loaded last "
+		                  "good config from the redis cache\n", dberr);
 	}
-	if (build_analysis(cfg, gen, errbuf, errlen) != SWITCH_STATUS_SUCCESS) goto fail;
-	/* parse_identity(cfg, &gen->identity, errbuf, errlen); */ /* Task 7 */
-	/* parse_emergency(cfg, &gen->emerg); */ /* Task 7 */
-	/* parse_stir(cfg, &gen->stir, gen->pool); */ /* Task 7 */
-	/* parse_roaming(cfg, &gen->roam); */ /* Task 7 */
-	/* parse_lawful(cfg, &gen->li); */ /* Task 7 */
-	/* parse_imssf(cfg, &gen->imssf); */ /* Task 7 */
-	/* parse_ics(cfg, &gen->ics); */ /* Task 7 */
+	switch_set_string(gen->source, source);
+
+	if (build_from_rows(&rows, gen, errbuf, errlen) != SWITCH_STATUS_SUCCESS)
+		goto fail;
+	if (build_analysis(cfg, gen, errbuf, errlen) != SWITCH_STATUS_SUCCESS)
+		goto fail;
 
 	/* atomic cutover: single pointer store under the mutex */
 	switch_mutex_lock(C.mutex);
@@ -585,23 +651,18 @@ switch_status_t mm_config_load_and_swap(int startup, char *errbuf, size_t errlen
 	switch_mutex_unlock(C.mutex);
 	if (old) mm_config_release(old);
 
-	/* only after the new generation is live: refresh the redis config cache */
-	if (ser) {
-		char key[128];
-		switch_snprintf(key, sizeof(key), "%s:config:xml", mm_redis_prefix());
-		mm_redis_del(key);
-		mm_redis_setex(key, 0, ser);
-	}
-	switch_safe_free(ser);
-	if (xml) switch_xml_free(xml); else switch_xml_free(cfg);
+	/* Only after the new generation is live: refresh the last-good copy. A
+	 * generation that never went live is not one worth restoring at boot. */
+	if (!strcmp(source, "db")) mm_cfg_blob_store(&rows);
+
+	switch_xml_free(xml);
 	return SWITCH_STATUS_SUCCESS;
 
 fail:
 	if (gen && gen->analysis) mm_analysis_destroy(gen->analysis);
 	if (gen) mm_stir_cfg_free(&gen->stir);
 	switch_core_destroy_memory_pool(&pool);
-	switch_safe_free(ser);
-	if (xml) switch_xml_free(xml); else switch_xml_free(cfg);
+	switch_xml_free(xml);
 	return SWITCH_STATUS_FALSE;
 }
 
