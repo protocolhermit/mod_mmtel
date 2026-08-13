@@ -421,8 +421,8 @@ SWITCH_STANDARD_API(mmtel_api_function)
 			stream->write_function(stream, "conference: mode=%s factory-match=%s room-prefix=%s\n",
 				mm_media_mode(gen), gen->st.conf_factory_match, gen->st.conf_room_prefix);
 			if (gen->analysis) mm_analysis_status(gen->analysis, stream);
-			stream->write_function(stream, "config: source=%s revision=%lld dsn=%s\n",
-			                       gen->source, (long long)gen->cfg_revision,
+			stream->write_function(stream, "config: revision=%lld dsn=%s\n",
+			                       (long long)gen->cfg_revision,
 			                       zstr(gen->cfg_dsn) ? "(none)" : gen->cfg_dsn);
 			mm_sync_status(stream);
 			mm_resolve_status(gen, stream);

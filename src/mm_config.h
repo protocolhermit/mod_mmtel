@@ -146,7 +146,7 @@ typedef struct mm_cfg_gen {
 	mm_li_cfg_t li;                 /* SP10: lawful interception (X1/X2/X3) */
 	mm_imssf_cfg_t imssf;           /* SP11: IM-SSF DP event hook */
 	mm_ics_cfg_t ics;                /* ICS: I2 ingress trust config */
-	char source[16];                /* "xml" | "redis" */
+	char source[16];                /* "db" | "redis" */
 	char na_dsn[256];               /* DB connection string for number-analysis; Task 10 populates */
 	int  na_poll_secs;              /* na_config.revision poll cadence; 0 disables polling */
 	int  na_debounce_ms;            /* collapse a burst of invalidations into one rebuild */
