@@ -61,5 +61,6 @@ test-sql:
 test-integration:
 	./tests/sql/test_equivalence.sh
 	./tests/sql/test_live_update.sh
+	./tests/sql/test_cfg_live.sh
 
 .PHONY: install clean test-unit test-sql test-integration

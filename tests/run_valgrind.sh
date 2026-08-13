@@ -269,6 +269,15 @@ sipp 127.0.0.1:5080 -sf "$DIR/sipp/uac_call.xml" -inf /tmp/mm_fs/uac_li_cc.csv \
 $FS_CLI -x "mmtel li remove sip:+911140445001@ims.test" >/dev/null 2>&1
 sleep 2
 
+# ── 12. Configuration reloads allocate a whole generation each. Twenty of them
+#         under valgrind is what catches a generation pool that is no longer
+#         being reclaimed. ────────────────────────────────────────────────────
+i=0
+while [ $i -lt 20 ]; do
+	$FS_CLI -x "mmtel reload" | grep -q '+OK' || { echo "FAIL: reload $i" >&2; exit 1; }
+	i=$((i + 1))
+done
+
 # Unload mod_mmtel cleanly first so mod_mmtel_shutdown -> mm_redis_shutdown (redisFree) frees
 # the pooled hiredis connection buffers; otherwise a plain "shutdown now" force-kills FS before
 # module shutdown and those fixed connection sds buffers show as leaked under our own frames.

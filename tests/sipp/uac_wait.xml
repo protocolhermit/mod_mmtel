@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="ISO-8859-1" ?>
+<!DOCTYPE scenario SYSTEM "sipp.dtd">
+<scenario name="mmtel uac wait (long-held call)">
+  <!-- Used by test_cfg_live.sh's in-flight-reload assertion: it needs a call
+       that answers and then just sits there so a config reload can happen
+       underneath it. No -inf field file is passed for this scenario (it is
+       invoked with -s only), so the callee/caller identities are fixed here
+       rather than pulled from csv fields like uac_call.xml does. -->
+  <send retrans="500">
+    <![CDATA[
+      INVITE sip:+911140445001@ims.test SIP/2.0
+      Via: SIP/2.0/UDP [local_ip]:[local_port];branch=[branch]
+      From: <sip:+911140445007@ims.test>;tag=[pid]SIPpTag00[call_number]
+      To: <sip:+911140445001@ims.test>
+      Call-ID: [call_id]
+      CSeq: 1 INVITE
+      Contact: <sip:+911140445007@[local_ip]:[local_port]>
+      P-Asserted-Identity: <sip:+911140445007@ims.test>
+      P-Access-Network-Info: 3GPP-E-UTRAN-FDD;utran-cell-id-3gpp=4058740abc
+      Max-Forwards: 70
+      Content-Type: application/sdp
+      Content-Length: [len]
+
+      v=0
+      o=user1 53655765 2353687637 IN IP4 [local_ip]
+      s=-
+      c=IN IP4 [local_ip]
+      t=0 0
+      m=audio 6000 RTP/AVP 0
+      a=rtpmap:0 PCMU/8000
+    ]]>
+  </send>
+  <recv response="100" optional="true"/>
+  <recv response="180" optional="true"/>
+  <recv response="183" optional="true"/>
+  <recv response="200" rtd="true"/>
+  <send>
+    <![CDATA[
+      ACK [next_url] SIP/2.0
+      Via: SIP/2.0/UDP [local_ip]:[local_port];branch=[branch]
+      From: <sip:+911140445007@ims.test>;tag=[pid]SIPpTag00[call_number]
+      To: [last_To:]
+      Call-ID: [call_id]
+      CSeq: 1 ACK
+      Max-Forwards: 70
+      Content-Length: 0
+    ]]>
+  </send>
+  <!-- Hold the call open by waiting on the far end's BYE instead of racing a
+       fixed pause: the caller (test_cfg_live.sh) tears the call down itself
+       via "fs_cli hupall" once its reload assertions are done, so this
+       naturally stays up at least as long as that takes -- comfortably over
+       the 30s floor the assertion needs, and closes the instant it is torn
+       down. -->
+  <recv request="BYE"/>
+  <send>
+    <![CDATA[
+      SIP/2.0 200 OK
+      [last_Via:]
+      [last_From:]
+      [last_To:]
+      [last_Call-ID:]
+      [last_CSeq:]
+      Content-Length: 0
+    ]]>
+  </send>
+</scenario>
