@@ -268,7 +268,16 @@ child `<db>` with the following attributes:
 | `dsn` | string | *(required)* | `switch_cache_db` DSN: `sqlite:///absolute/path` or `odbc://dsn:user:pass`. |
 | `poll-interval` | int (s) | `30` | How often the sync thread polls `na_config.revision` for changes. Set to `0` to disable polling (subscriber-only mode); the subscriber still wakes the thread when a message arrives. |
 | `debounce-ms` | int (ms) | `1000` | Collapse a burst of invalidation signals into one rebuild. A signal (poll or pub/sub) arms a timer; subsequent signals within the window extend it. The rebuild fires once the window expires. |
-| `channel` | string | `mmtel:na:invalidate` | Redis pub/sub channel the sync thread subscribes to. Provisioning publishes to this channel after a DB commit to cut rebuild latency from `poll-interval` seconds to `debounce-ms` milliseconds. |
+| `channel` | string | `mmtel:na:invalidate` | Parsed for backward compatibility but **vestigial**: the sync thread only subscribes to the merged `<config>` channel (see §1, default `mmtel:invalidate`). Publishing here no longer speeds anything up — see the note below. |
+
+> The sync thread's Redis subscription was consolidated onto the single
+> `<config><db channel="...">` channel; `<number-analysis><db channel="...">`
+> is still parsed and stored but nothing subscribes to it anymore. This is
+> correctness-safe — the `poll-interval` sweep always catches the change,
+> just up to `poll-interval` seconds later — but provisioning tooling that
+> wants the fast pub/sub path for number-analysis changes should publish to
+> the `<config>` channel (default `mmtel:invalidate`), not to
+> `mmtel:na:invalidate`.
 
 Minimal configuration (polling only, no pub/sub):
 
@@ -293,11 +302,12 @@ The DSN uses FreeSWITCH `switch_cache_db` syntax: `sqlite:///absolute/path` for
 SQLite, `odbc://dsn:user:pass` for an ODBC source.
 
 **Live-update flow.** After committing a change to the database, increment
-`na_config.revision` and optionally publish a message to the configured
-channel (payload is ignored — it is treated as a hint only):
+`na_config.revision` and optionally publish a hint (payload is ignored) to
+the `<config>` channel (default `mmtel:invalidate`) — *not* the
+`<number-analysis>` `channel` attribute; see the note above:
 
 ```sh
-redis-cli publish mmtel:na:invalidate <new-revision>
+redis-cli publish mmtel:invalidate <new-revision>
 ```
 
 The node applies the change within `debounce-ms` of the publish (or within
