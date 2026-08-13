@@ -356,124 +356,136 @@ void mm_stir_cfg_free(mm_stir_cfg_t *s)   /* called from gen_destroy */
 	s->vs_cert_count = 0;
 }
 
-static void parse_emergency(switch_xml_t cfg, mm_emerg_cfg_t *e)
+/* Covers both <emergency> and <priority>: they share mm_emerg_cfg_t because
+ * MPS priority is evaluated on the same path as emergency treatment. */
+static switch_status_t load_emergency(const mm_cfg_rows_t *r, mm_emerg_cfg_t *e,
+                                      char *errbuf, size_t errlen)
 {
-	switch_xml_t em, pr, n, ns;
+	uint32_t i;
 	memset(e, 0, sizeof(*e));
-	switch_set_string(e->urn_prefix, "urn:service:sos");
-	e->charge = 0;               /* default: emergency un-charged */
-	e->mps_bypass_barring = 1;
 
-	if ((em = switch_xml_child(cfg, "emergency"))) {
-		const char *up = switch_xml_attr_soft(em, "service-urn-prefix");
-		const char *mv = switch_xml_attr_soft(em, "upstream-marker-var");
-		const char *ch = switch_xml_attr_soft(em, "charge");
-		e->configured = 1;
-		if (!zstr(up)) switch_set_string(e->urn_prefix, up);
-		if (!zstr(mv)) switch_set_string(e->marker_var, mv);
-		e->charge = switch_true(ch);
-		for (n = switch_xml_child(em, "number"); n && e->number_count < MM_EMERG_NUM_MAX; n = n->next) {
-			const char *d = switch_xml_txt(n);
-			if (!zstr(d)) switch_set_string(e->numbers[e->number_count++], d);
-		}
+	e->configured = mm_cfg_section_on(r, "emergency");
+	switch_copy_string(e->urn_prefix,
+	                   mm_cfg_str(r, "emergency", "service-urn-prefix", "urn:service:sos"),
+	                   sizeof(e->urn_prefix));
+	switch_copy_string(e->marker_var,
+	                   mm_cfg_str(r, "emergency", "upstream-marker-var", ""),
+	                   sizeof(e->marker_var));
+	e->charge = mm_cfg_bool(r, "emergency", "charge", 0);
+
+	if (mm_cfg_list_cap(r, MM_CFG_LIST_EMERG_NUMBER, MM_EMERG_NUM_MAX, errbuf, errlen)
+	    != SWITCH_STATUS_SUCCESS)
+		return SWITCH_STATUS_FALSE;
+	for (i = 0; i < r->list_count[MM_CFG_LIST_EMERG_NUMBER]; i++) {
+		switch_copy_string(e->numbers[i],
+		                   r->lists[MM_CFG_LIST_EMERG_NUMBER][i].col[0],
+		                   sizeof(e->numbers[i]));
+		e->number_count++;
 	}
-	if ((pr = switch_xml_child(cfg, "priority"))) {
-		e->mps_configured = 1;
-		e->mps_bypass_barring = switch_true(switch_xml_attr_soft(pr, "bypass-barring"));
-		e->mps_bypass_charging_deny = switch_true(switch_xml_attr_soft(pr, "bypass-charging-deny"));
-		for (ns = switch_xml_child(pr, "namespace"); ns && e->mps_ns_count < MM_MPS_NS_MAX; ns = ns->next) {
-			const char *nm = switch_xml_attr_soft(ns, "name");
-			if (!zstr(nm)) switch_set_string(e->mps_ns[e->mps_ns_count++], nm);
-		}
+
+	e->mps_configured = mm_cfg_section_on(r, "priority");
+	e->mps_bypass_barring       = mm_cfg_bool(r, "priority", "bypass-barring", 1);
+	e->mps_bypass_charging_deny = mm_cfg_bool(r, "priority", "bypass-charging-deny", 0);
+
+	if (mm_cfg_list_cap(r, MM_CFG_LIST_PRIORITY_NS, MM_MPS_NS_MAX, errbuf, errlen)
+	    != SWITCH_STATUS_SUCCESS)
+		return SWITCH_STATUS_FALSE;
+	for (i = 0; i < r->list_count[MM_CFG_LIST_PRIORITY_NS]; i++) {
+		switch_copy_string(e->mps_ns[i],
+		                   r->lists[MM_CFG_LIST_PRIORITY_NS][i].col[0],
+		                   sizeof(e->mps_ns[i]));
+		e->mps_ns_count++;
 	}
+	return SWITCH_STATUS_SUCCESS;
 }
 
-static void parse_roaming(switch_xml_t cfg, mm_roam_cfg_t *r)
+static switch_status_t load_roaming(const mm_cfg_rows_t *r, mm_roam_cfg_t *rc,
+                                    char *errbuf, size_t errlen)
 {
-	switch_xml_t rm, v;
-	memset(r, 0, sizeof(*r));
-	switch_set_string(r->mode, "local");
-	switch_set_string(r->default_policy, "home");
-	if ((rm = switch_xml_child(cfg, "roaming"))) {
-		const char *mode = switch_xml_attr_soft(rm, "mode");
-		const char *home = switch_xml_attr_soft(rm, "home-network-id");
-		const char *def  = switch_xml_attr_soft(rm, "default-policy");
-		r->configured = 1;
-		if (!zstr(mode)) switch_set_string(r->mode, mode);
-		if (!zstr(home)) switch_set_string(r->home_network_id, home);
-		if (!zstr(def))  switch_set_string(r->default_policy, def);
-		for (v = switch_xml_child(rm, "visited"); v && r->entry_count < MM_ROAM_MAX; v = v->next) {
-			const char *m  = switch_xml_attr_soft(v, "match");
-			const char *p  = switch_xml_attr_soft(v, "policy");
-			const char *rt = switch_xml_attr_soft(v, "route");
-			const char *an = switch_xml_attr_soft(v, "anchor");
-			if (zstr(m)) continue;
-			switch_set_string(r->entries[r->entry_count].match, m);
-			switch_set_string(r->entries[r->entry_count].policy, zstr(p) ? "home" : p);
-			if (!zstr(rt)) switch_set_string(r->entries[r->entry_count].route, rt);
-			r->entries[r->entry_count].anchor = switch_true(an);
-			r->entry_count++;
-		}
+	uint32_t i;
+	memset(rc, 0, sizeof(*rc));
+
+	rc->configured = mm_cfg_section_on(r, "roaming");
+	switch_copy_string(rc->mode, mm_cfg_str(r, "roaming", "mode", "local"),
+	                   sizeof(rc->mode));
+	switch_copy_string(rc->home_network_id,
+	                   mm_cfg_str(r, "roaming", "home-network-id", ""),
+	                   sizeof(rc->home_network_id));
+	switch_copy_string(rc->default_policy,
+	                   mm_cfg_str(r, "roaming", "default-policy", "home"),
+	                   sizeof(rc->default_policy));
+
+	if (mm_cfg_list_cap(r, MM_CFG_LIST_ROAMING_VISITED, MM_ROAM_MAX, errbuf, errlen)
+	    != SWITCH_STATUS_SUCCESS)
+		return SWITCH_STATUS_FALSE;
+	/* Rows arrive ORDER BY seq. mm_roam.c walks this array and takes the first
+	 * match, so the array order is the policy. */
+	for (i = 0; i < r->list_count[MM_CFG_LIST_ROAMING_VISITED]; i++) {
+		const mm_cfg_row_list_t *row = &r->lists[MM_CFG_LIST_ROAMING_VISITED][i];
+		switch_copy_string(rc->entries[i].match,  row->col[0], sizeof(rc->entries[i].match));
+		switch_copy_string(rc->entries[i].policy, row->col[1], sizeof(rc->entries[i].policy));
+		switch_copy_string(rc->entries[i].route,  row->col[2], sizeof(rc->entries[i].route));
+		rc->entries[i].anchor = atoi(row->col[3]);
+		rc->entry_count++;
 	}
+	return SWITCH_STATUS_SUCCESS;
 }
 
-static void parse_ics(switch_xml_t cfg, mm_ics_cfg_t *i)
+static switch_status_t load_lawful(const mm_cfg_rows_t *r, mm_li_cfg_t *l,
+                                   char *errbuf, size_t errlen)
 {
-	switch_xml_t ix, p;
-	memset(i, 0, sizeof(*i));
-	if (!(ix = switch_xml_child(cfg, "ics"))) return;   /* absent -> inert */
-	i->configured = 1;
-	for (p = switch_xml_child(ix, "param"); p; p = p->next) {
-		const char *n = switch_xml_attr_soft(p, "name"), *v = switch_xml_attr_soft(p, "value");
-		if (!strcasecmp(n, "msc-server-trunk")) switch_set_string(i->msc_server_trunk, v);
+	uint32_t i;
+	memset(l, 0, sizeof(*l));
+
+	l->configured = mm_cfg_section_on(r, "lawful-intercept");
+	switch_copy_string(l->mode, mm_cfg_str(r, "lawful-intercept", "mode", "local"),
+	                   sizeof(l->mode));
+	switch_copy_string(l->iri_sink, mm_cfg_str(r, "lawful-intercept", "iri-sink", ""),
+	                   sizeof(l->iri_sink));
+	switch_copy_string(l->cc_sink, mm_cfg_str(r, "lawful-intercept", "cc-sink", ""),
+	                   sizeof(l->cc_sink));
+
+	/* A dropped LI endpoint is the kind of thing found during an audit, not
+	 * during operation. The XML path truncated here without a word. */
+	if (mm_cfg_list_cap(r, MM_CFG_LIST_LI_ENDPOINT, MM_LI_EP_MAX, errbuf, errlen)
+	    != SWITCH_STATUS_SUCCESS)
+		return SWITCH_STATUS_FALSE;
+	for (i = 0; i < r->list_count[MM_CFG_LIST_LI_ENDPOINT]; i++) {
+		const mm_cfg_row_list_t *row = &r->lists[MM_CFG_LIST_LI_ENDPOINT][i];
+		switch_copy_string(l->endpoints[i].name, row->col[0], sizeof(l->endpoints[i].name));
+		switch_copy_string(l->endpoints[i].x2,   row->col[1], sizeof(l->endpoints[i].x2));
+		switch_copy_string(l->endpoints[i].x3,   row->col[2], sizeof(l->endpoints[i].x3));
+		l->endpoint_count++;
 	}
+	return SWITCH_STATUS_SUCCESS;
 }
 
-static void parse_lawful(switch_xml_t cfg, mm_li_cfg_t *l)
+static void load_imssf(const mm_cfg_rows_t *r, mm_imssf_cfg_t *m)
 {
-    switch_xml_t li, p, ep;
-    memset(l, 0, sizeof(*l));
-    switch_set_string(l->mode, "local");
-    if (!(li = switch_xml_child(cfg, "lawful-intercept"))) return;   /* absent -> inert */
-    l->configured = 1;
-    {
-        const char *m = switch_xml_attr_soft(li, "mode");
-        if (!zstr(m)) switch_set_string(l->mode, m);
-    }
-    for (p = switch_xml_child(li, "param"); p; p = p->next) {
-        const char *nm = switch_xml_attr_soft(p, "name");
-        const char *v  = switch_xml_attr_soft(p, "value");
-        if (!strcasecmp(nm, "iri-sink"))     switch_set_string(l->iri_sink, v);
-        else if (!strcasecmp(nm, "cc-sink")) switch_set_string(l->cc_sink, v);
-    }
-    for (ep = switch_xml_child(li, "endpoint"); ep && l->endpoint_count < MM_LI_EP_MAX; ep = ep->next) {
-        const char *nm = switch_xml_attr_soft(ep, "name");
-        if (zstr(nm)) continue;
-        switch_set_string(l->endpoints[l->endpoint_count].name, nm);
-        switch_set_string(l->endpoints[l->endpoint_count].x2, switch_xml_attr_soft(ep, "x2"));
-        switch_set_string(l->endpoints[l->endpoint_count].x3, switch_xml_attr_soft(ep, "x3"));
-        l->endpoint_count++;
-    }
-}
-
-static void parse_imssf(switch_xml_t cfg, mm_imssf_cfg_t *m)
-{
-	switch_xml_t im, t, p;
+	uint32_t i;
 	memset(m, 0, sizeof(*m));
-	if (!(im = switch_xml_child(cfg, "im-ssf"))) return;   /* absent -> inert */
-	m->configured = 1;
-	m->enabled = switch_true(switch_xml_attr_soft(im, "enabled"));
-	for (t = switch_xml_child(im, "trigger"); t; t = t->next) {
-		const char *dp = switch_xml_attr_soft(t, "dp");
+
+	m->configured = mm_cfg_section_on(r, "im-ssf");
+	m->enabled    = mm_cfg_bool(r, "im-ssf", "enabled", 0);
+	m->require_subscription = mm_cfg_bool(r, "im-ssf", "require-subscription", 0);
+
+	/* No cap check: cfg_imssf_trigger's primary key bounds it at four rows. */
+	for (i = 0; i < r->list_count[MM_CFG_LIST_IMSSF_TRIGGER]; i++) {
+		const char *dp = r->lists[MM_CFG_LIST_IMSSF_TRIGGER][i].col[0];
 		if      (!strcasecmp(dp, "setup"))      m->arm[0] = 1;
 		else if (!strcasecmp(dp, "answer"))     m->arm[1] = 1;
 		else if (!strcasecmp(dp, "disconnect")) m->arm[2] = 1;
 		else if (!strcasecmp(dp, "ss"))         m->arm[3] = 1;
 	}
-	for (p = switch_xml_child(im, "param"); p; p = p->next) {
-		if (!strcasecmp(switch_xml_attr_soft(p, "name"), "require-subscription"))
-			m->require_subscription = switch_true(switch_xml_attr_soft(p, "value"));
-	}
+}
+
+static void load_ics(const mm_cfg_rows_t *r, mm_ics_cfg_t *i)
+{
+	memset(i, 0, sizeof(*i));
+	i->configured = mm_cfg_section_on(r, "ics");
+	switch_copy_string(i->msc_server_trunk,
+	                   mm_cfg_str(r, "ics", "msc-server-trunk", ""),
+	                   sizeof(i->msc_server_trunk));
 }
 
 switch_status_t mm_config_load_and_swap(int startup, char *errbuf, size_t errlen)
@@ -548,12 +560,12 @@ switch_status_t mm_config_load_and_swap(int startup, char *errbuf, size_t errlen
 	}
 	if (build_analysis(cfg, gen, errbuf, errlen) != SWITCH_STATUS_SUCCESS) goto fail;
 	if (parse_identity(cfg, &gen->identity, errbuf, errlen) != SWITCH_STATUS_SUCCESS) goto fail;
-	parse_emergency(cfg, &gen->emerg);
+	/* parse_emergency(cfg, &gen->emerg); */ /* Task 7 */
 	parse_stir(cfg, &gen->stir, gen->pool);
-	parse_roaming(cfg, &gen->roam);
-	parse_lawful(cfg, &gen->li);
-	parse_imssf(cfg, &gen->imssf);
-	parse_ics(cfg, &gen->ics);
+	/* parse_roaming(cfg, &gen->roam); */ /* Task 7 */
+	/* parse_lawful(cfg, &gen->li); */ /* Task 7 */
+	/* parse_imssf(cfg, &gen->imssf); */ /* Task 7 */
+	/* parse_ics(cfg, &gen->ics); */ /* Task 7 */
 
 	/* atomic cutover: single pointer store under the mutex */
 	switch_mutex_lock(C.mutex);
