@@ -51,6 +51,7 @@ tests/unit/test_na_scope: tests/unit/test_na_scope.c src/mm_na_scope.c src/mm_na
 test-sql:
 	./tests/sql/test_schema.sh
 	./tests/sql/test_convert.sh
+	./tests/sql/test_cfg_schema.sh
 
 test-integration:
 	./tests/sql/test_equivalence.sh
