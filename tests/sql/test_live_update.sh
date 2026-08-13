@@ -223,7 +223,7 @@ sqlite3 "$NA_DB" "UPDATE na_dn_entry SET tags = 'pubsub-proof'
                   INSERT INTO na_change_log (revision, scope, scope_key, changed_at)
                   VALUES ($rev, 'dnset', 'delhi', CURRENT_TIMESTAMP);
                   UPDATE na_config SET revision = $rev WHERE id = 1;"
-redis-cli -p "$REDIS_PORT" publish mmtel:na:invalidate "$rev" >/dev/null
+redis-cli -p "$REDIS_PORT" publish mmtel:invalidate "$rev" >/dev/null
 
 # debounce-ms is 200 in the sandbox, so this must land well inside the 2s poll.
 n=0
@@ -239,7 +239,7 @@ done
 rebuilds_before=$($FS_CLI -x "mmtel status" | sed -n 's/.*rebuilds=\([0-9]*\).*/\1/p')
 i=0
 while [ $i -lt 50 ]; do
-	redis-cli -p "$REDIS_PORT" publish mmtel:na:invalidate "$rev" >/dev/null
+	redis-cli -p "$REDIS_PORT" publish mmtel:invalidate "$rev" >/dev/null
 	i=$((i + 1))
 done
 sleep 2
