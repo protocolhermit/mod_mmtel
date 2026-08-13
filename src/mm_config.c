@@ -2,17 +2,8 @@
 #include "mm_redis.h"
 #include "mm_analysis.h"
 #include "mm_cfg_db.h"
+#include "mm_cfg_blob.h"
 #include <openssl/pem.h>
-
-/* Task 9 replaces both with the real codec in mm_cfg_blob.c / mm_cfg_redis.c. */
-static switch_status_t mm_cfg_blob_load(switch_memory_pool_t *pool, mm_cfg_rows_t *rows,
-                                        char *errbuf, size_t errlen)
-{
-	(void)pool; (void)rows;
-	switch_snprintf(errbuf, errlen, "no redis config cache");
-	return SWITCH_STATUS_FALSE;
-}
-static void mm_cfg_blob_store(const mm_cfg_rows_t *rows) { (void)rows; }
 
 static struct {
 	switch_mutex_t *mutex;
@@ -591,6 +582,161 @@ static switch_status_t build_from_rows(const mm_cfg_rows_t *rows, mm_cfg_gen_t *
 	load_ics(rows, &gen->ics);
 	gen->cfg_revision = rows->revision;
 	return SWITCH_STATUS_SUCCESS;
+}
+
+/* Reading needs two passes -- count records to size the arrays, then fill
+ * them -- so the sink runs twice over the same buffer. */
+typedef struct {
+	mm_cfg_rows_t *rows;
+	switch_memory_pool_t *pool;
+	int counting;
+	uint32_t pidx, sidx;
+	uint32_t lidx[MM_CFG_LIST_MAX];
+} blob_ctx_t;
+
+static void blob_sink(char kind, int nf, char f[][256], void *user)
+{
+	blob_ctx_t *c = user;
+	mm_cfg_rows_t *r = c->rows;
+
+	switch (kind) {
+	case 'R':
+		if (!c->counting) r->revision = strtoll(f[0], NULL, 10);
+		break;
+	case 'S':
+		if (c->counting) { r->section_count++; break; }
+		if (c->sidx >= r->section_count) break;
+		switch_copy_string(r->sections[c->sidx].section, f[0],
+		                   sizeof(r->sections[c->sidx].section));
+		r->sections[c->sidx].enabled = atoi(f[1]);
+		c->sidx++;
+		break;
+	case 'P':
+		if (c->counting) { r->param_count++; break; }
+		if (c->pidx >= r->param_count) break;
+		switch_copy_string(r->params[c->pidx].section, f[0],
+		                   sizeof(r->params[c->pidx].section));
+		switch_copy_string(r->params[c->pidx].name, f[1],
+		                   sizeof(r->params[c->pidx].name));
+		switch_copy_string(r->params[c->pidx].value, f[2],
+		                   sizeof(r->params[c->pidx].value));
+		c->pidx++;
+		break;
+	case 'L': {
+		int id = atoi(f[0]);
+		int col;
+		if (id < 0 || id >= MM_CFG_LIST_MAX) break;
+		if (c->counting) { r->list_count[id]++; break; }
+		if (c->lidx[id] >= r->list_count[id]) break;
+		r->lists[id][c->lidx[id]].seq = atoi(f[1]);
+		for (col = 0; col < MM_CFG_LIST_COLS && col + 2 < nf; col++)
+			switch_copy_string(r->lists[id][c->lidx[id]].col[col], f[col + 2],
+			                   sizeof(r->lists[id][c->lidx[id]].col[col]));
+		c->lidx[id]++;
+		break;
+	}
+	default: break;
+	}
+}
+
+static switch_status_t mm_cfg_blob_load(switch_memory_pool_t *pool, mm_cfg_rows_t *rows,
+                                        char *errbuf, size_t errlen)
+{
+	char key[128];
+	char *val = NULL;
+	blob_ctx_t ctx;
+	int i;
+
+	memset(rows, 0, sizeof(*rows));
+	switch_snprintf(key, sizeof(key), "%s:config:rows", mm_redis_prefix());
+	if (mm_redis_get(key, &val) != SWITCH_STATUS_SUCCESS || !val) {
+		switch_safe_free(val);
+		switch_snprintf(errbuf, errlen, "no redis config cache");
+		return SWITCH_STATUS_FALSE;
+	}
+
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.rows = rows;
+	ctx.pool = pool;
+	ctx.counting = 1;
+	if (mm_cfg_blob_read(val, blob_sink, &ctx) != 0) {
+		switch_safe_free(val);
+		switch_snprintf(errbuf, errlen, "redis config cache is malformed");
+		return SWITCH_STATUS_FALSE;
+	}
+
+	if (rows->param_count)
+		rows->params = switch_core_alloc(pool, sizeof(*rows->params) * rows->param_count);
+	if (rows->section_count)
+		rows->sections = switch_core_alloc(pool, sizeof(*rows->sections) * rows->section_count);
+	for (i = 0; i < MM_CFG_LIST_MAX; i++)
+		if (rows->list_count[i])
+			rows->lists[i] = switch_core_alloc(pool,
+			                                   sizeof(mm_cfg_row_list_t) * rows->list_count[i]);
+
+	ctx.counting = 0;
+	ctx.pidx = ctx.sidx = 0;
+	memset(ctx.lidx, 0, sizeof(ctx.lidx));
+	mm_cfg_blob_read(val, blob_sink, &ctx);
+	switch_safe_free(val);
+	return SWITCH_STATUS_SUCCESS;
+}
+
+/* 256 KiB ceiling. A configuration that does not fit is a configuration
+ * nobody should be running; failing to cache it costs the boot fallback, not
+ * the running node. */
+#define MM_CFG_BLOB_MAX (256 * 1024)
+
+static void mm_cfg_blob_store(const mm_cfg_rows_t *rows)
+{
+	char *buf = malloc(MM_CFG_BLOB_MAX);
+	size_t used = 0;
+	uint32_t i;
+	int n, ok = 1, li;
+	char key[128];
+
+	if (!buf) return;
+	buf[0] = '\0';
+
+#define PUT(expr) do { \
+		n = (expr); \
+		if (n < 0) { ok = 0; goto done; } \
+		used += (size_t)n; \
+	} while (0)
+
+	PUT(mm_cfg_blob_put_revision(buf + used, MM_CFG_BLOB_MAX - used,
+	                             (long long)rows->revision));
+	for (i = 0; i < rows->section_count; i++)
+		PUT(mm_cfg_blob_put_section(buf + used, MM_CFG_BLOB_MAX - used,
+		                            rows->sections[i].section,
+		                            rows->sections[i].enabled));
+	for (i = 0; i < rows->param_count; i++)
+		PUT(mm_cfg_blob_put_param(buf + used, MM_CFG_BLOB_MAX - used,
+		                          rows->params[i].section, rows->params[i].name,
+		                          rows->params[i].value));
+	for (li = 0; li < MM_CFG_LIST_MAX; li++) {
+		for (i = 0; i < rows->list_count[li]; i++) {
+			const mm_cfg_row_list_t *row = &rows->lists[li][i];
+			const char *cols[MM_CFG_LIST_COLS];
+			int c;
+			for (c = 0; c < MM_CFG_LIST_COLS; c++) cols[c] = row->col[c];
+			PUT(mm_cfg_blob_put_list(buf + used, MM_CFG_BLOB_MAX - used,
+			                         li, row->seq, cols, MM_CFG_LIST_COLS));
+		}
+	}
+#undef PUT
+
+done:
+	if (ok) {
+		switch_snprintf(key, sizeof(key), "%s:config:rows", mm_redis_prefix());
+		mm_redis_del(key);
+		mm_redis_setex(key, 0, buf);
+	} else {
+		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_WARNING,
+		                  "mmtel: config too large to cache in redis; the boot "
+		                  "fallback will be stale\n");
+	}
+	free(buf);
 }
 
 switch_status_t mm_config_load_and_swap(int startup, char *errbuf, size_t errlen)
