@@ -89,7 +89,7 @@ int mm_anchor_needs(mmtel_session_profile_t *p, int atcf_anchored)
 	 * only the SRVCC reason, not the whole gate: ECT/TIR/TIP/PRBT/ringback still need this
 	 * B2BUA regardless of who owns access-transfer. */
 	return (p->srvcc_eligible && !atcf_anchored) || p->tir_active || p->tip_subscribed ||
-	       p->ect_allowed || p->prbt_active || p->network_ringback;
+	       p->ect_allowed || p->prbt_active || p->network_ringback || p->cat_active;
 }
 
 static void redis_key(const char *impu, char *buf, size_t len)

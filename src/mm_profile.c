@@ -72,17 +72,22 @@ void mm_profile_canonicalize_impu(const char *in, char *out, size_t outlen)
 	switch_snprintf(out, outlen, "%s", start);
 }
 
+static void parse_one_rule_cond(switch_xml_t rule, mm_bar_rule_t *r)
+{
+	switch_xml_t cond, m;
+	memset(r, 0, sizeof(*r));
+	if ((cond = switch_xml_child(rule, "conditions"))) {
+		if (switch_xml_child(cond, "anonymous")) r->anonymous = 1;
+		if ((m = switch_xml_child(cond, "match")) && !zstr(m->txt)) switch_set_string(r->match, m->txt);
+		if ((m = switch_xml_child(cond, "category")) && !zstr(m->txt)) switch_set_string(r->category, m->txt);
+	}
+}
+
 static void parse_bar_rules(switch_xml_t node, mm_bar_rule_t *rules, int *count, int max)
 {
-	switch_xml_t rule, cond, m;
+	switch_xml_t rule;
 	for (rule = switch_xml_child(node, "rule"); rule && *count < max; rule = rule->next) {
-		mm_bar_rule_t *r = &rules[(*count)++];
-		memset(r, 0, sizeof(*r));
-		if ((cond = switch_xml_child(rule, "conditions"))) {
-			if (switch_xml_child(cond, "anonymous")) r->anonymous = 1;
-			if ((m = switch_xml_child(cond, "match")) && !zstr(m->txt)) switch_set_string(r->match, m->txt);
-			if ((m = switch_xml_child(cond, "category")) && !zstr(m->txt)) switch_set_string(r->category, m->txt);
-		}
+		parse_one_rule_cond(rule, &rules[(*count)++]);
 	}
 }
 
@@ -217,6 +222,17 @@ switch_status_t mm_profile_parse(const char *xml_str, mmtel_session_profile_t *o
 	}
 	if ((node = switch_xml_child(simservs, "malicious-communication-identification")) &&
 		switch_true(switch_xml_attr_soft(node, "active"))) out->mcid_active = 1;
+	if ((node = switch_xml_child(simservs, "customized-alerting-tone")) &&
+		switch_true(switch_xml_attr_soft(node, "active"))) {
+		switch_xml_t crule, tone;
+		out->cat_active = 1;
+		for (crule = switch_xml_child(node, "rule"); crule && out->cat_count < MM_BAR_MAX; crule = crule->next) {
+			parse_one_rule_cond(crule, &out->cat_rules[out->cat_count]);
+			tone = switch_xml_child(crule, "tone");
+			switch_set_string(out->cat_tones[out->cat_count], (tone && !zstr(tone->txt)) ? tone->txt : "");
+			out->cat_count++;
+		}
+	}
 	switch_xml_free(root);
 	return SWITCH_STATUS_SUCCESS;
 }

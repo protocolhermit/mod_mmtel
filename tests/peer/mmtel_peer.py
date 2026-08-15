@@ -159,6 +159,15 @@ PROFILES = {
     "sip:+911140445104@ims.test": simservs(
         "csDelhi",
         '<malicious-communication-identification active="true"/>'),
+    # +911140445105: CAT active — caller +911140445106 matches the rule (tone ct-vip);
+    # any other caller falls back to the personal-ringback tone.
+    "sip:+911140445105@ims.test": simservs(
+        "csDelhi",
+        '<customized-alerting-tone active="true">'
+        '<rule><conditions><match>\\+911140445106</match></conditions><tone>ct-vip</tone></rule>'
+        '</customized-alerting-tone>'
+        '<personal-ringback active="true"><media-code>tone_stream://%(2000,4000,440,480)</media-code>'
+        '</personal-ringback>'),
 }
 
 

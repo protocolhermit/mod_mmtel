@@ -30,8 +30,8 @@ int mm_services_caller_anonymous(switch_channel_t *channel)
 	return 0;
 }
 
-static int bar_rule_hits(mm_bar_rule_t *r, const char *peer_e164, const char *peer_category,
-						 int anonymous)
+int mm_services_bar_rule_hits(mm_bar_rule_t *r, const char *peer_e164, const char *peer_category,
+							  int anonymous)
 {
 	if (r->anonymous) return anonymous;
 	if (r->match[0]) {
@@ -56,7 +56,7 @@ mm_svc_verdict_t mm_services_check_barring(mmtel_session_profile_t *p, int term,
 
 	if (!active) return MM_SVC_ALLOW;
 	for (i = 0; i < count; i++) {
-		if (bar_rule_hits(&rules[i], peer_e164, peer_category, caller_anonymous)) {
+		if (mm_services_bar_rule_hits(&rules[i], peer_e164, peer_category, caller_anonymous)) {
 			return (term && rules[i].anonymous) ? MM_SVC_REJECT_433 : MM_SVC_REJECT_603;
 		}
 	}

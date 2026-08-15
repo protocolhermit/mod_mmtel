@@ -353,10 +353,28 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 			/* Export call_source so the REFER handler can re-analyse the transfer target
 			 * (ponytail: stored on channel, available as event header variable_mmtel_call_source). */
 			switch_channel_set_variable(channel, "mmtel_call_source", profile.call_source);
-			if (profile.prbt_active && !zstr(profile.prbt_code))
-				switch_channel_set_variable(channel, "mmtel_prbt", profile.prbt_code);
-			else if (profile.network_ringback)
-				switch_channel_set_variable(channel, "mmtel_rbt", "1");
+			{
+				const char *cat_tone = NULL;
+				if (profile.cat_active) {
+					int ci;
+					for (ci = 0; ci < profile.cat_count; ci++) {
+						if (mm_services_bar_rule_hits(&profile.cat_rules[ci], caller_res.number,
+													  caller_res.category, mm_services_caller_anonymous(channel))) {
+							cat_tone = profile.cat_tones[ci];
+							break;
+						}
+					}
+				}
+				if (cat_tone && !zstr(cat_tone)) {
+					switch_channel_set_variable(channel, "mmtel_prbt", cat_tone);
+					switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+									  "MM_CAT active=1 tone=%s\n", cat_tone);
+				} else if (profile.prbt_active && !zstr(profile.prbt_code)) {
+					switch_channel_set_variable(channel, "mmtel_prbt", profile.prbt_code);
+				} else if (profile.network_ringback) {
+					switch_channel_set_variable(channel, "mmtel_rbt", "1");
+				}
+			}
 			if (liw.scope == MM_LI_IRI_CC)
 				mm_li_cc_attach(session, gen, &liw);   /* X3: fork media on the anchored leg */
 		}
