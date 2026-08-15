@@ -180,56 +180,31 @@ This is what a `UDR` for `Data-Reference=0` should return today, annotated:
 | `<outgoing-communication-barring active>` + rules (OCB) | TS 24.611 | **Implemented** | `mm_profile.c:134` | Same rule grammar as ICB. |
 | `<anonymous-communication-rejection active>` (ACR) | TS 24.611 | **Partially implemented (wrong placement)** | `mm_profile.c:82` (as `<anonymous/>` condition inside ICB) | 3GPP models ACR as its own top-level simservs element, not an ICB rule condition. Functionally equivalent but not schema-conformant. |
 | `<communication-waiting active>` (CW) | TS 24.615 | **Implemented** | `mm_profile.c:139` | Boolean only. |
-| `<communication-hold>` (HOLD) | TS 24.610 | **Not implemented — missing** | — | No element, no code path anywhere in `mm_profile.c`/`mm_services.c`. |
+| `<communication-hold active>` (HOLD) | TS 24.610 | **Implemented (informational only)** | `mm_profile.c` | Parsed and logged (`MM_HOLD subscribed=%d`); no enforcement — native SIP hold already works unconditionally via `mm_anchor_on_hold`. |
 | `<advice-of-charge active>` + `<type>` (AoC) | TS 24.647 | **Implemented (simplified)** | `mm_profile.c:146` | `type` ∈ `aoc-s`\|`aoc-d`\|`aoc-e`\|`all`; real schema nests this differently but semantics match. |
 | `<message-waiting-indication>` (MWI) | TS 24.606 | **Not sourced from Sh at all** | `mm_supp_mwi()`, `src/mm_supp.c` | MWI state is pushed via the `mmtel mwi` API from an external voicemail platform, never read from the HSS profile — [`FEATURES.md:498`](FEATURES.md). No simservs element consumed. |
 | `<conference>` (CONF) | TS 24.605 | **Not gated by HSS data** | `src/mm_supp.c` | Purely config-driven (`<conference factory-uri-match>` in `mmtel.conf`); no per-subscriber HSS enable/disable flag is read at all. |
 | `<terminating-identity-presentation-restriction active>` (TIR) | TS 24.608 | **Partially implemented** | `mm_profile.c:154` | Boolean only, same `<default-behaviour>` gap as OIR. |
 | `<terminating-identity-presentation active>` (TIP) | TS 24.608 | **Implemented** | `mm_profile.c:156` | Boolean subscription flag. |
 | `<explicit-communication-transfer active>` (ECT) | TS 24.629 | **Partially implemented** | `mm_profile.c:158` | Single permission flag; no blind/attended distinction or transferee-side flags. |
-| `<flexible-alerting>` (FA) | TS 24.604 Annex | **Not implemented — missing** | — | No element, no code. |
-| `<malicious-communication-identification>` (MCID) | TS 24.616 | **Not implemented — missing** | — | No element, no code. |
-| `<customized-alerting-tone>` (CAT) | TS 24.182 | **Not implemented per-spec** | — | Codebase has a *vendor* substitute (`<personal-ringback>`/`<network-ringback>`), structurally different from the TS 24.182 CAT schema. |
-| `<completion-of-communication-on-busy-subscriber/no-reply>` (CCBS/CCNR) | TS 24.6xx | **Not implemented — missing** | — | No element, no code. |
-| `<closed-user-group>` (CUG) | TS 24.654 | **Not implemented — missing** | — | No element, no code. |
+| `<flexible-alerting active>` + `<target>` (FA) | TS 24.604 Annex | **Implemented** | `mm_profile.c`, `mm_services.c` | Group `<target>` list replaces the served user's own registered-contacts fork in the existing multi-device parallel-fork race. |
+| `<malicious-communication-identification active>` (MCID) | TS 24.616 | **Implemented (passive logging only)** | `mm_services.c` | No live invocation mechanism; the subscription flag drives always-on audit logging of the true caller identity via the existing LI/IRI path (`mm_li_iri_ch`). |
+| `<customized-alerting-tone active>` + `<rule>` (CAT) | TS 24.182 | **Implemented** | `mm_profile.c`, `mod_mmtel.c` | Reuses the barring rule/match grammar. A matching rule's `<tone>` takes precedence over the vendor `<personal-ringback>` field; no match falls through to it unchanged. |
+| `<completion-of-communication-on-busy-subscriber>` / `-on-no-reply active` (CCBS/CCNR) | TS 24.6xx | **Implemented (single-shot, no retry)** | `mm_profile.c`, `mm_services.c`, `mm_ccbs.c` | On busy/no-answer, a caller-side subscription writes a TTL-bounded Redis recall record; the callee's next registration triggers a two-leg recall origination (caller rung first, then bridged to the original target). One attempt per event, no re-arming. |
+| `<closed-user-group active outgoing-access>` + `<group-id>` (CUG) | TS 24.654 | **Implemented** | `mm_profile.c`, `mod_mmtel.c` | On the orig leg, one extra Sh lookup of the resolved destination's profile checks group-id equality; mismatch rejects 603. Sh-fetch failure fails open. |
 | `<roaming-allowed active>` | — (none; TS 23.401/24.229 is network-side) | **Vendor addition** | `mm_profile.c:143` | Inverse logic: presence + `active="false"` suppresses LBO/TRF; absent ⇒ allowed. |
 | `<srvcc active>` | — (none; SRVCC eligibility is SCC-AS/IFC subscription, TS 23.237) | **Vendor addition** | `mm_profile.c:152` | Drives the B2BUA anchor gate (`mm_anchor_needs()`). |
 | `<personal-ringback active>` + `<media-code>` | — (vendor PRBT) | **Vendor addition** | `mm_profile.c:160` | See CAT row above for the actual spec gap this stands in for. |
 | `<network-ringback active>` | — (none) | **Vendor addition** | `mm_profile.c:166` | AS-generated ringback / LBT, no subscriber-facing 3GPP counterpart. |
 | `<camel-subscription-info active>` + `<service-key>` | TS 23.078/29.002 CSI (wrong transport plane) | **Vendor addition (misplaced)** | `mm_profile.c:168` | Real CAMEL/IN Subscription Info is CS-domain HSS→S-CSCF data, not Sh RepositoryData; embedded here only to reach the IM-SSF sidecar. |
 
-## 4. Missing per 3GPP — what a compliant HSS response would still need
+## 4. Formerly-missing elements — now implemented (2026-08-15)
 
-None of the items below have any parsing code today. To bring the document
-toward literal TS 24.6xx/24.623 coverage, they would need to be added as new
-top-level children of `<simservs>`, in the same flat style as the existing
-elements (to stay consistent with the "pragmatic subset" the codebase already
-chose over full common-policy XCAP):
-
-```xml
-<simservs>
-  ...
-  <communication-hold active="true"/>                          <!-- TS 24.610, HOLD -->
-  <flexible-alerting active="true">                             <!-- TS 24.604 Annex, FA -->
-    <target>sip:group@ims.example</target>
-  </flexible-alerting>
-  <malicious-communication-identification active="true"/>       <!-- TS 24.616, MCID -->
-  <customized-alerting-tone active="true">                      <!-- TS 24.182, CAT -->
-    <rule><conditions><match>\+1212.*</match></conditions><tone>ct-vip</tone></rule>
-  </customized-alerting-tone>
-  <completion-of-communication-on-busy-subscriber active="true"/> <!-- CCBS -->
-  <completion-of-communication-on-no-reply active="true"/>        <!-- CCNR -->
-  <closed-user-group active="true">                              <!-- TS 24.654, CUG -->
-    <group-id>1001</group-id>
-  </closed-user-group>
-</simservs>
-```
-
-Each would need: (1) a struct field in `mmtel_session_profile_t`
-([`mm_profile.h`](../src/mm_profile.h)), (2) a `switch_xml_child()` read in
-`mm_profile_parse()` ([`mm_profile.c:89`](../src/mm_profile.c)), (3) enforcement
-logic in `mm_services.c`/`mm_supp.c`. None of that exists yet — this is a gap
-list, not a "silently supported" claim.
+The six elements previously listed here as entirely unimplemented — HOLD, FA,
+MCID, CAT, CCBS/CCNR, and CUG — are now implemented; see their rows in §3
+above for status and the design/plan docs for detail:
+`docs/superpowers/specs/2026-08-15-hss-uda-part2-missing-simservs-design.md`,
+`docs/superpowers/plans/2026-08-15-hss-uda-part2-missing-simservs.md`.
 
 ## 5. Additional (non-3GPP) parameters — where they belong in the XML body
 
@@ -282,8 +257,9 @@ in §2 for `mm_profile_parse()` to find them.
 - 11 of ~17 standard MMTEL simservs services have some implementation (OIP,
   OIR, CDIV, ICB, OCB, ACR, CW, AoC, TIR, TIP, ECT); most are boolean/simplified
   subsets of the full schema (§3).
-- HOLD, FA, MCID, CAT (proper TS 24.182 form), CCBS/CCNR, and CUG are entirely
-  unimplemented (§4).
+- HOLD, FA, MCID, CAT (proper TS 24.182 form), CCBS/CCNR, and CUG — previously
+  entirely unimplemented — are now implemented (§4), completing coverage of
+  every standard MMTEL simservs service this document tracks.
 - 6 elements (`call-source`, `roaming-allowed`, `srvcc`, `personal-ringback`,
   `network-ringback`, `camel-subscription-info`) are vendor additions with no
   3GPP simservs counterpart, currently placed unnamespaced among the standard
