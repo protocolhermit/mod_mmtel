@@ -363,6 +363,24 @@
           <action application="mmtel_inbound" data="direction=term"/>
         </condition>
       </extension>
+      <extension name="dry_term_bob_envelope">
+        <condition field="destination_number" expression="^9107$">
+          <action application="set" data="mmtel_dry_run=true"/>
+          <action application="set" data="mmtel_pai=sip:+911140445001@ims.test"/>
+          <action application="set" data="mmtel_pani=3GPP-E-UTRAN-FDD;utran-cell-id-3gpp=4058740abc"/>
+          <action application="set" data="mmtel_req_uri=sip:+911140445080@ims.test"/>
+          <action application="mmtel_inbound" data="direction=term"/>
+        </condition>
+      </extension>
+      <extension name="dry_term_bob_namespaced">
+        <condition field="destination_number" expression="^9108$">
+          <action application="set" data="mmtel_dry_run=true"/>
+          <action application="set" data="mmtel_pai=sip:+911140445001@ims.test"/>
+          <action application="set" data="mmtel_pani=3GPP-E-UTRAN-FDD;utran-cell-id-3gpp=4058740abc"/>
+          <action application="set" data="mmtel_req_uri=sip:+911140445081@ims.test"/>
+          <action application="mmtel_inbound" data="direction=term"/>
+        </condition>
+      </extension>
       <extension name="dry_wildcard_in_range">
         <condition field="destination_number" expression="^9111$">
           <action application="set" data="mmtel_dry_run=true"/>

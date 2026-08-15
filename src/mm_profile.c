@@ -86,23 +86,50 @@ static void parse_bar_rules(switch_xml_t node, mm_bar_rule_t *rules, int *count,
 	}
 }
 
+/* Depth-first search for a node named `name` anywhere under (and including) `node`,
+ * tolerating a namespace prefix ("prefix:name") on any ancestor or on the match itself.
+ * Lets mm_profile_parse() find <simservs> whether it's the bare document root (today's
+ * test HSS) or nested inside a TS 29.328 <Sh-Data><RepositoryData><ServiceData> envelope,
+ * namespaced or not, at any depth -- see docs/HSS_UDA_MMTEL_XML.md sec 1. */
+static switch_xml_t find_elem(switch_xml_t node, const char *name)
+{
+	switch_xml_t child, found;
+	const char *colon, *local;
+
+	if (!node) return NULL;
+	colon = strrchr(node->name, ':');
+	local = colon ? colon + 1 : node->name;
+	if (!strcmp(local, name)) return node;
+	for (child = node->child; child; child = child->ordered) {
+		if ((found = find_elem(child, name))) return found;
+	}
+	return NULL;
+}
+
 switch_status_t mm_profile_parse(const char *xml_str, mmtel_session_profile_t *out)
 {
-	switch_xml_t root, node, rule, tgt, tmr;
+	switch_xml_t root, simservs, node, rule, tgt, tmr;
 
 	memset(out, 0, sizeof(*out));
 	if (zstr(xml_str) || !(root = switch_xml_parse_str_dynamic((char *)xml_str, SWITCH_TRUE))) {
 		return SWITCH_STATUS_FALSE;
 	}
+	simservs = find_elem(root, "simservs");
+	if (!simservs) {
+		simservs = root;   /* unchanged fallback: root already IS (or stands in for) the body */
+	} else if (simservs != root) {
+		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_DEBUG,
+						  "mmtel: unwrapped <simservs> from envelope root <%s>\n", root->name);
+	}
 	out->found = 1;
-	if ((node = switch_xml_child(root, "call-source")) && !zstr(node->txt)) {
+	if ((node = switch_xml_child(simservs, "call-source")) && !zstr(node->txt)) {
 		switch_set_string(out->call_source, node->txt);
 	}
-	if ((node = switch_xml_child(root, "originating-identity-presentation-restriction")) &&
+	if ((node = switch_xml_child(simservs, "originating-identity-presentation-restriction")) &&
 		switch_true(switch_xml_attr_soft(node, "active"))) {
 		out->oir_active = 1;
 	}
-	if ((node = switch_xml_child(root, "communication-diversion")) &&
+	if ((node = switch_xml_child(simservs, "communication-diversion")) &&
 		switch_true(switch_xml_attr_soft(node, "active"))) {
 		for (rule = switch_xml_child(node, "rule"); rule; rule = rule->next) {
 			switch_xml_t cond = switch_xml_child(rule, "conditions");
@@ -126,46 +153,46 @@ switch_status_t mm_profile_parse(const char *xml_str, mmtel_session_profile_t *o
 			}
 		}
 	}
-	if ((node = switch_xml_child(root, "incoming-communication-barring")) &&
+	if ((node = switch_xml_child(simservs, "incoming-communication-barring")) &&
 		switch_true(switch_xml_attr_soft(node, "active"))) {
 		out->in_bar_active = 1;
 		parse_bar_rules(node, out->in_bar, &out->in_bar_count, MM_BAR_MAX);
 	}
-	if ((node = switch_xml_child(root, "outgoing-communication-barring")) &&
+	if ((node = switch_xml_child(simservs, "outgoing-communication-barring")) &&
 		switch_true(switch_xml_attr_soft(node, "active"))) {
 		out->out_bar_active = 1;
 		parse_bar_rules(node, out->out_bar, &out->out_bar_count, MM_BAR_MAX);
 	}
-	if ((node = switch_xml_child(root, "communication-waiting")) &&
+	if ((node = switch_xml_child(simservs, "communication-waiting")) &&
 		switch_true(switch_xml_attr_soft(node, "active"))) {
 		out->cw_active = 1;
 	}
-	if ((node = switch_xml_child(root, "roaming-allowed")) &&
+	if ((node = switch_xml_child(simservs, "roaming-allowed")) &&
 		!switch_true(switch_xml_attr_soft(node, "active")))
 		out->roaming_suppressed = 1;   /* present + inactive suppresses LBO/TRF; absent = allowed */
-	if ((node = switch_xml_child(root, "advice-of-charge")) &&
+	if ((node = switch_xml_child(simservs, "advice-of-charge")) &&
 		switch_true(switch_xml_attr_soft(node, "active"))) {
 		switch_xml_t t = switch_xml_child(node, "type");
 		out->aoc_active = 1;
 		switch_set_string(out->aoc_type, (t && !zstr(t->txt)) ? t->txt : "all");
 	}
-	if ((node = switch_xml_child(root, "srvcc")) &&
+	if ((node = switch_xml_child(simservs, "srvcc")) &&
 		switch_true(switch_xml_attr_soft(node, "active"))) out->srvcc_eligible = 1;
-	if ((node = switch_xml_child(root, "terminating-identity-presentation-restriction")) &&
+	if ((node = switch_xml_child(simservs, "terminating-identity-presentation-restriction")) &&
 		switch_true(switch_xml_attr_soft(node, "active"))) out->tir_active = 1;
-	if ((node = switch_xml_child(root, "terminating-identity-presentation")) &&
+	if ((node = switch_xml_child(simservs, "terminating-identity-presentation")) &&
 		switch_true(switch_xml_attr_soft(node, "active"))) out->tip_subscribed = 1;
-	if ((node = switch_xml_child(root, "explicit-communication-transfer")) &&
+	if ((node = switch_xml_child(simservs, "explicit-communication-transfer")) &&
 		switch_true(switch_xml_attr_soft(node, "active"))) out->ect_allowed = 1;
-	if ((node = switch_xml_child(root, "personal-ringback")) &&
+	if ((node = switch_xml_child(simservs, "personal-ringback")) &&
 		switch_true(switch_xml_attr_soft(node, "active"))) {
 		switch_xml_t code = switch_xml_child(node, "media-code");
 		out->prbt_active = 1;
 		if (code && !zstr(code->txt)) switch_set_string(out->prbt_code, code->txt);
 	}
-	if ((node = switch_xml_child(root, "network-ringback")) &&
+	if ((node = switch_xml_child(simservs, "network-ringback")) &&
 		switch_true(switch_xml_attr_soft(node, "active"))) out->network_ringback = 1;
-	if ((node = switch_xml_child(root, "camel-subscription-info")) &&
+	if ((node = switch_xml_child(simservs, "camel-subscription-info")) &&
 		switch_true(switch_xml_attr_soft(node, "active"))) {
 		switch_xml_t sk = switch_xml_child(node, "service-key");
 		out->camel_active = 1;

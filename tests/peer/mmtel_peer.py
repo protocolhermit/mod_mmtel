@@ -123,6 +123,27 @@ PROFILES = {
     "sip:+911140445099@ims.test": simservs(
         "csDelhi",
         '<srvcc active="true"/>'),
+    # +911140445080: same CFU config as bob (445002), delivered wrapped in the
+    # full TS 29.328 Sh-Data/RepositoryData/ServiceData envelope -- proves
+    # mm_profile_parse() unwraps the envelope instead of requiring bare <simservs>.
+    "sip:+911140445080@ims.test": (
+        b"<Sh-Data><RepositoryData><ServiceIndication>mmtel</ServiceIndication>"
+        b"<SequenceNumber>1</SequenceNumber><ServiceData>"
+        b"<simservs><call-source>csDelhi</call-source>"
+        b'<communication-diversion active="true">'
+        b'<rule id="cfu"><conditions/><target>sip:+911140445050@ims.test</target></rule>'
+        b'</communication-diversion>'
+        b"</simservs></ServiceData></RepositoryData></Sh-Data>"),
+    # +911140445081: CW-active profile with every envelope element -- including
+    # <simservs> itself -- namespace-prefixed. Proves the search matches by local
+    # name regardless of prefix. The simservs body's own children stay unprefixed,
+    # matching every real HSS's TS 29.364 payload.
+    "sip:+911140445081@ims.test": (
+        b'<shd:Sh-Data xmlns:shd="urn:3gpp:sh">'
+        b'<shd:RepositoryData><shd:ServiceData>'
+        b'<shd:simservs><call-source>csDelhi</call-source>'
+        b'<communication-waiting active="true"/>'
+        b'</shd:simservs></shd:ServiceData></shd:RepositoryData></shd:Sh-Data>'),
 }
 
 
