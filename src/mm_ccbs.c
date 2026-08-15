@@ -93,6 +93,10 @@ static void spawn_recall(const char *caller_impu, const char *target)
 	struct ccbs_recall_ctx *ctx = malloc(sizeof(*ctx));
 	switch_thread_t *thread;
 	switch_threadattr_t *attr = NULL;
+	if (!ctx) {
+		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_ERROR, "MM_CCBS recall_failed reason=alloc_failed\n");
+		return;
+	}
 	switch_copy_string(ctx->caller_impu, caller_impu, sizeof(ctx->caller_impu));
 	switch_copy_string(ctx->target, target, sizeof(ctx->target));
 	switch_threadattr_create(&attr, ccbs_pool);
@@ -113,14 +117,33 @@ void mm_ccbs_on_register(const char *impu)
 	n = mm_redis_scan(pat, keys, 64);
 	for (i = 0; i < n; i++) {
 		char *blob = NULL;
-		if (mm_redis_get(keys[i], &blob) == SWITCH_STATUS_SUCCESS && !zstr(blob)) {
+		if (mm_redis_get(keys[i], &blob) != SWITCH_STATUS_SUCCESS || zstr(blob)) {
+			switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_WARNING,
+			                  "MM_CCBS recall_failed reason=redis_get_failed key=%s\n", keys[i]);
+			switch_safe_free(blob);
+			continue;   /* transient: leave the record in place, don't delete it */
+		}
+		{
 			char *dup = strdup(blob), *save = NULL;
-			char *caller = strtok_r(dup, "\t", &save);
-			char *target = strtok_r(NULL, "\t", &save);
-			if (caller && target) spawn_recall(caller, target);
+			if (!dup) {
+				switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_ERROR,
+				                  "MM_CCBS recall_failed reason=alloc_failed key=%s\n", keys[i]);
+				switch_safe_free(blob);
+				continue;   /* transient: leave the record in place, don't delete it */
+			}
+			{
+				char *caller = strtok_r(dup, "\t", &save);
+				char *target = strtok_r(NULL, "\t", &save);
+				if (caller && target) {
+					spawn_recall(caller, target);
+				} else {
+					switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_WARNING,
+					                  "MM_CCBS recall_failed reason=malformed_record key=%s\n", keys[i]);
+				}
+			}
 			free(dup);
 		}
 		switch_safe_free(blob);
-		mm_redis_del(keys[i]);   /* single-shot: don't re-arm this recall */
+		mm_redis_del(keys[i]);   /* single-shot: only delete after a genuine attempt or confirmed-malformed record */
 	}
 }
