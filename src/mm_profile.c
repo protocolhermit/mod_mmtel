@@ -206,12 +206,12 @@ switch_status_t mm_profile_parse(const char *xml_str, mmtel_session_profile_t *o
 		out->fa_active = 1;
 		out->fa_targets[0] = '\0';
 		for (t = switch_xml_child(node, "target"); t && out->fa_count < MM_BAR_MAX; t = t->next) {
-			size_t remain, wrote;
+			size_t remain, needed;
 			if (zstr(t->txt)) continue;
 			remain = sizeof(out->fa_targets) - u;
-			wrote = (size_t)switch_snprintf(out->fa_targets + u, remain, "%s%s", out->fa_count ? "," : "", t->txt);
-			if (wrote >= remain) { out->fa_targets[u] = '\0'; break; }   /* would truncate: stop, don't count a partial entry */
-			u += wrote;
+			needed = strlen(t->txt) + (out->fa_count ? 1 : 0);   /* +1 for the leading comma separator */
+			if (needed >= remain) break;   /* wouldn't fit (remain must also cover the trailing NUL) */
+			u += (size_t)switch_snprintf(out->fa_targets + u, remain, "%s%s", out->fa_count ? "," : "", t->txt);
 			out->fa_count++;
 		}
 	}
