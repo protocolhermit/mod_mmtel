@@ -313,8 +313,8 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 		int cug_ok;
 		mm_wrap_identity_uri(callee_raw, gen->st.default_domain, dest_tmp, sizeof(dest_tmp));
 		mm_profile_canonicalize_impu(dest_tmp, dest_impu, sizeof(dest_impu));
-		cug_ok = (mm_profile_get(session, gen, dest_impu, &dest_profile) != SWITCH_STATUS_SUCCESS)
-			? 1   /* Sh fetch failed: fail open, same convention as mm_reg_reachability's UNKNOWN-is-reachable */
+		cug_ok = (mm_profile_get(session, gen, dest_impu, &dest_profile) != SWITCH_STATUS_SUCCESS || !dest_profile.found)
+			? 1   /* Sh fetch failed (hard-reject policy) or genuinely no data for this destination: fail open, same convention as mm_reg_reachability's UNKNOWN-is-reachable */
 			: (dest_profile.cug_active && !strcasecmp(dest_profile.cug_group_id, profile.cug_group_id));
 		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
 						  "MM_CUG group=%s dest=%s allow=%d\n", profile.cug_group_id, dest_impu, cug_ok);

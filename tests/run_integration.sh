@@ -1517,6 +1517,14 @@ scenario_cug() {
 	run_uac "+911140445112" "+911140445110" 0 orig uac_expect_603.xml
 	expect_rc $? "CUG rejects a mismatched-group destination with 603"
 	expect_log "MM_CUG group=1001 dest=sip:\+911140445112@ims.test allow=0" "CUG mismatch logged before reject"
+	# Genuine Sh fetch failure for the destination must fail OPEN, not reject with 603.
+	# Caller +911140445110's own profile is already a redis cache hit from the calls
+	# above, so cug_active stays true and only the destination lookup is starved --
+	# same hss_silent peer mode scenario_hss_failure uses to simulate an HSS outage.
+	stop_peer; start_peer hss_silent
+	run_uac "+911140445113" "+911140445110" 2000 orig
+	expect_log "mmtel: Sh fetch failed for sip:\+911140445113@ims.test" "Sh fetch genuinely failed for the destination"
+	expect_log "MM_CUG group=1001 dest=sip:\+911140445113@ims.test allow=1" "fail-open: Sh outage for destination does not reject the call"
 	stop_fs; stop_peer; stop_redis
 }
 
