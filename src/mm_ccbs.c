@@ -1,5 +1,6 @@
 #include "mm_ccbs.h"
 #include "mm_redis.h"
+#include "mm_reg.h"
 
 static void ccbs_key(const char *callee_impu, const char *caller_impu, char *buf, size_t len)
 {
@@ -18,4 +19,108 @@ void mm_ccbs_register(const char *caller_impu, const char *callee_impu,
 	switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE,
 	                  "MM_CCBS register caller=%s callee=%s target=%s ttl=%d\n",
 	                  caller_impu, callee_impu, target, ttl_s);
+}
+
+static switch_memory_pool_t *ccbs_pool;
+
+void mm_ccbs_init(switch_memory_pool_t *pool)
+{
+	ccbs_pool = pool;
+}
+
+struct ccbs_recall_ctx {
+	char caller_impu[256];
+	char target[256];
+};
+
+static void *SWITCH_THREAD_FUNC ccbs_recall_run(switch_thread_t *thread, void *obj)
+{
+	struct ccbs_recall_ctx *ctx = (struct ccbs_recall_ctx *)obj;
+	mm_cfg_gen_t *gen = mm_config_acquire();
+	mm_reg_contact_t ct[MM_REG_MAX_CONTACTS];
+	int nct;
+
+	(void)thread;
+	switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE,
+	                  "MM_CCBS recall caller=%s target=%s\n", ctx->caller_impu, ctx->target);
+
+	if (!gen) { free(ctx); return NULL; }
+
+	nct = mm_reg_lookup(ctx->caller_impu, ct, MM_REG_MAX_CONTACTS);
+	if (nct > 0) {
+		switch_core_session_t *a_leg = NULL, *b_leg = NULL;
+		switch_call_cause_t cause = SWITCH_CAUSE_NONE;
+		char a_dialstr[512];
+		const char *ruri = !zstr(ct[0].gruu) ? ct[0].gruu : ct[0].contact;
+
+		switch_snprintf(a_dialstr, sizeof(a_dialstr),
+		                "{origination_caller_id_number=recall}sofia/gateway/%s/%s",
+		                gen->st.scscf_gateway, ruri);
+		if (switch_ivr_originate(NULL, &a_leg, &cause, a_dialstr, (uint32_t)gen->st.no_reply_timer,
+		                         NULL, NULL, NULL, NULL, NULL, SOF_NONE, NULL, NULL) == SWITCH_STATUS_SUCCESS && a_leg) {
+			char b_dialstr[300];
+			const char *addr = ctx->target;
+			if (!strncasecmp(addr, "sips:", 5)) addr += 5;
+			else if (!strncasecmp(addr, "sip:", 4)) addr += 4;
+			else if (!strncasecmp(addr, "tel:", 4)) addr += 4;
+			switch_snprintf(b_dialstr, sizeof(b_dialstr), "sofia/gateway/%s/%s", gen->st.scscf_gateway, addr);
+			if (switch_ivr_originate(NULL, &b_leg, &cause, b_dialstr, (uint32_t)gen->st.no_reply_timer,
+			                         NULL, NULL, NULL, NULL, NULL, SOF_NONE, NULL, NULL) == SWITCH_STATUS_SUCCESS && b_leg) {
+				switch_ivr_multi_threaded_bridge(a_leg, b_leg, NULL, NULL, NULL);
+				switch_core_session_rwunlock(b_leg);
+			} else {
+				switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE,
+				                  "MM_CCBS recall_failed reason=target_unreachable\n");
+				switch_channel_hangup(switch_core_session_get_channel(a_leg), SWITCH_CAUSE_NO_ROUTE_DESTINATION);
+			}
+			switch_core_session_rwunlock(a_leg);
+		} else {
+			switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE,
+			                  "MM_CCBS recall_failed reason=caller_no_answer\n");
+		}
+	} else {
+		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE,
+		                  "MM_CCBS recall_failed reason=caller_unreachable\n");
+	}
+
+	mm_config_release(gen);
+	free(ctx);
+	return NULL;
+}
+
+static void spawn_recall(const char *caller_impu, const char *target)
+{
+	struct ccbs_recall_ctx *ctx = malloc(sizeof(*ctx));
+	switch_thread_t *thread;
+	switch_threadattr_t *attr = NULL;
+	switch_copy_string(ctx->caller_impu, caller_impu, sizeof(ctx->caller_impu));
+	switch_copy_string(ctx->target, target, sizeof(ctx->target));
+	switch_threadattr_create(&attr, ccbs_pool);
+	switch_threadattr_detach_set(attr, 1);
+	switch_threadattr_stacksize_set(attr, SWITCH_THREAD_STACKSIZE);
+	if (switch_thread_create(&thread, attr, ccbs_recall_run, ctx, ccbs_pool) != SWITCH_STATUS_SUCCESS) {
+		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_WARNING, "MM_CCBS recall thread-create failed\n");
+		free(ctx);
+	}
+}
+
+void mm_ccbs_on_register(const char *impu)
+{
+	char pat[384], keys[64][256];
+	int n, i;
+	if (zstr(impu) || !mm_redis_up()) return;
+	switch_snprintf(pat, sizeof(pat), "%s:ccbs:%s:*", mm_redis_prefix(), impu);
+	n = mm_redis_scan(pat, keys, 64);
+	for (i = 0; i < n; i++) {
+		char *blob = NULL;
+		if (mm_redis_get(keys[i], &blob) == SWITCH_STATUS_SUCCESS && !zstr(blob)) {
+			char *dup = strdup(blob), *save = NULL;
+			char *caller = strtok_r(dup, "\t", &save);
+			char *target = strtok_r(NULL, "\t", &save);
+			if (caller && target) spawn_recall(caller, target);
+			free(dup);
+		}
+		switch_safe_free(blob);
+		mm_redis_del(keys[i]);   /* single-shot: don't re-arm this recall */
+	}
 }

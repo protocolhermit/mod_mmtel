@@ -9,6 +9,7 @@
 #include "mm_charging.h"
 #include "mm_supp.h"
 #include "mm_anchor.h"
+#include "mm_ccbs.h"
 #include "mm_transfer.h"
 #include "mm_media.h"
 #include "mm_resolve.h"
@@ -882,6 +883,7 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load)
 	mm_config_init(pool);
 	mm_na_index_global_init(pool);
 	mm_anchor_init(pool);
+	mm_ccbs_init(pool);
 	{
 		/* bootstrap: redis params come from the same XML; if the XML is down
 		 * at boot, defaults let us still reach redis for the config fallback */

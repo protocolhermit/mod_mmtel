@@ -2,6 +2,7 @@
 #include "mm_redis.h"
 #include "mm_profile.h"
 #include "mm_config.h"
+#include "mm_ccbs.h"
 #include <ctype.h>
 
 /* How long a fully-deregistered IMPU's key is retained as an empty blob, so a read can tell
@@ -166,17 +167,20 @@ void mm_reg_register(const char *impu, const char *contact, const char *gruu,
 		    "MM_REG reject impu=%s contact=%s reason=unsafe\n", impu, contact);
 		return;
 	}
-	/* M-2: use the configured default expiry if available, fall back to the caller's hint. */
+	/* M-2: use the configured default expiry if available, fall back to the caller's hint.
+	 * gen stays acquired through the CCBS/CCNR check below (a live add needs it for
+	 * mm_ccbs_on_register's downstream recall origination). */
 	{
 		mm_cfg_gen_t *gen = mm_config_acquire();
 		int cfg_expires = (gen && gen->st.reg_default_expires > 0)
 		                  ? gen->st.reg_default_expires : default_expires;
-		if (gen) mm_config_release(gen);
 		expires_abs = (expires_rel == 0) ? 0
 		            : now + (expires_rel > 0 ? expires_rel : cfg_expires);
+		mm_profile_canonicalize_impu(impu, cimpu, sizeof(cimpu));
+		upsert_one(cimpu, safe_contact, gruu, q, call_id, expires_abs);
+		if (expires_abs > now) mm_ccbs_on_register(cimpu);   /* live add/refresh, not a removal */
+		if (gen) mm_config_release(gen);
 	}
-	mm_profile_canonicalize_impu(impu, cimpu, sizeof(cimpu));
-	upsert_one(cimpu, safe_contact, gruu, q, call_id, expires_abs);
 	if (!zstr(associated)) {                    /* implicit registration set */
 		char dup[1024], *tok, *save = NULL;
 		switch_copy_string(dup, associated, sizeof(dup));
