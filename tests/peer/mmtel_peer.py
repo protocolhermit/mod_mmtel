@@ -148,6 +148,13 @@ PROFILES = {
     "sip:+911140445100@ims.test": simservs(
         "csDelhi",
         '<communication-hold active="true"/>'),
+    # +911140445101: Flexible Alerting group — two targets, replaces the contacts fork.
+    "sip:+911140445101@ims.test": simservs(
+        "csDelhi",
+        '<flexible-alerting active="true">'
+        '<target>sip:+911140445102@ims.test</target>'
+        '<target>sip:+911140445103@ims.test</target>'
+        '</flexible-alerting>'),
 }
 
 

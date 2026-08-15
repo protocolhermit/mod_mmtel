@@ -228,17 +228,34 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 			}
 		}
 
-		/* Multi-device parallel fork: on the primary (undiverted) terminating attempt, if the
-		 * served user has live registered contacts, build a comma-separated endpoint list and
-		 * let switch_ivr_originate race them — first to answer wins, FS CANCELs the rest.
-		 * The CANCEL losers carry Reason: SIP;cause=200;text="Call completed elsewhere" natively
-		 * via FreeSWITCH's LOSE_RACE path in mod_sofia (confirmed by S-FORK spike) — no channel
-		 * variable needed. UNKNOWN reachability (no record / redis down) keeps the single-target
-		 * fast path unchanged. */
+		/* Multi-device parallel fork: on the primary (undiverted) terminating attempt, race
+		 * switch_ivr_originate against several endpoints — first to answer wins, FS CANCELs the
+		 * rest. FA (flexible-alerting group targets) takes precedence and REPLACES the served
+		 * user's own registered-contacts fork when active — it is provisioned as its own hunt
+		 * group, not layered onto personal multi-device ringing. The CANCEL losers carry
+		 * Reason: SIP;cause=200;text="Call completed elsewhere" natively via FreeSWITCH's
+		 * LOSE_RACE path in mod_sofia (confirmed by S-FORK spike) — no channel variable needed. */
 		/* ponytail: 3072 bytes = safe for 8 contacts × ~256 chars each + gateway prefix overhead */
 		char endpoints[3072];
 		int forked = 0;
-		if (term && diversions == 0) {
+		if (term && diversions == 0 && p->fa_active && p->fa_count > 0) {
+			char fa_dup[MM_TGT]; char *tok, *save = NULL; size_t u = 0; int i = 0;
+			switch_copy_string(fa_dup, p->fa_targets, sizeof(fa_dup));
+			endpoints[0] = '\0';
+			for (tok = strtok_r(fa_dup, ",", &save); tok && i < p->fa_count; tok = strtok_r(NULL, ",", &save), i++) {
+				const char *addr = tok;
+				if (!strncasecmp(addr, "sips:", 5)) addr += 5;
+				else if (!strncasecmp(addr, "sip:", 4)) addr += 4;
+				else if (!strncasecmp(addr, "tel:", 4)) addr += 4;
+				if (u >= sizeof(endpoints)) break;
+				u += (size_t)switch_snprintf(endpoints + u, sizeof(endpoints) - u,
+											 "%ssofia/gateway/%s/%s",
+											 i ? "," : "", gen->st.scscf_gateway, addr);
+			}
+			forked = 1;
+			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+							  "MM_FA targets=%d\n", p->fa_count);
+		} else if (term && diversions == 0) {
 			const char *served = switch_channel_get_variable(channel, "mmtel_served_impu");
 			if (!zstr(served)) {
 				mm_reg_contact_t ct[MM_REG_MAX_CONTACTS];

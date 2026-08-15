@@ -200,6 +200,18 @@ switch_status_t mm_profile_parse(const char *xml_str, mmtel_session_profile_t *o
 	}
 	if ((node = switch_xml_child(simservs, "communication-hold")) &&
 		switch_true(switch_xml_attr_soft(node, "active"))) out->hold_subscribed = 1;
+	if ((node = switch_xml_child(simservs, "flexible-alerting")) &&
+		switch_true(switch_xml_attr_soft(node, "active"))) {
+		switch_xml_t t; size_t u = 0;
+		out->fa_active = 1;
+		out->fa_targets[0] = '\0';
+		for (t = switch_xml_child(node, "target"); t && out->fa_count < MM_BAR_MAX; t = t->next) {
+			if (zstr(t->txt) || u >= sizeof(out->fa_targets)) continue;
+			u += (size_t)switch_snprintf(out->fa_targets + u, sizeof(out->fa_targets) - u,
+										 "%s%s", out->fa_count ? "," : "", t->txt);
+			out->fa_count++;
+		}
+	}
 	switch_xml_free(root);
 	return SWITCH_STATUS_SUCCESS;
 }
