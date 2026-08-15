@@ -239,7 +239,7 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 		char endpoints[3072];
 		int forked = 0;
 		if (term && diversions == 0 && p->fa_active && p->fa_count > 0) {
-			char fa_dup[MM_TGT]; char *tok, *save = NULL; size_t u = 0; int i = 0;
+			char fa_dup[MM_FA_TGT_MAX]; char *tok, *save = NULL; size_t u = 0; int i = 0;
 			switch_copy_string(fa_dup, p->fa_targets, sizeof(fa_dup));
 			endpoints[0] = '\0';
 			for (tok = strtok_r(fa_dup, ",", &save); tok && i < p->fa_count; tok = strtok_r(NULL, ",", &save), i++) {

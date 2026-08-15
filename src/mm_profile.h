@@ -5,6 +5,7 @@
 
 #define MM_BAR_MAX 8
 #define MM_TGT 256
+#define MM_FA_TGT_MAX 1024   /* ponytail: comma-joined FA target list ceiling — 8 targets × ~120B */
 
 typedef struct {
 	int anonymous;      /* ACR: rule matches anonymous callers */
@@ -34,7 +35,7 @@ typedef struct mmtel_session_profile {
 	int camel_active;              /* SP11: <camel-subscription-info active="true"> present */
 	char camel_service_key[32];    /* SP11: opaque service-key, passed through to the sidecar */
 	int hold_subscribed;           /* TS 24.610: informational only, no enforcement */
-	int fa_active;    char fa_targets[MM_TGT]; int fa_count;   /* TS 24.604 Annex, comma-list of sip: targets */
+	int fa_active;    char fa_targets[MM_FA_TGT_MAX]; int fa_count;   /* TS 24.604 Annex, comma-list of sip: targets */
 } mmtel_session_profile_t;
 
 void mm_profile_canonicalize_impu(const char *in, char *out, size_t outlen);
