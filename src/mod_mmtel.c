@@ -307,6 +307,27 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 		}
 	}
 
+	if (!term && profile.cug_active && !profile.cug_outgoing_access) {
+		mmtel_session_profile_t dest_profile;
+		char dest_tmp[256], dest_impu[256];
+		int cug_ok;
+		mm_wrap_identity_uri(callee_raw, gen->st.default_domain, dest_tmp, sizeof(dest_tmp));
+		mm_profile_canonicalize_impu(dest_tmp, dest_impu, sizeof(dest_impu));
+		cug_ok = (mm_profile_get(session, gen, dest_impu, &dest_profile) != SWITCH_STATUS_SUCCESS)
+			? 1   /* Sh fetch failed: fail open, same convention as mm_reg_reachability's UNKNOWN-is-reachable */
+			: (dest_profile.cug_active && !strcasecmp(dest_profile.cug_group_id, profile.cug_group_id));
+		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+						  "MM_CUG group=%s dest=%s allow=%d\n", profile.cug_group_id, dest_impu, cug_ok);
+		if (!cug_ok) {
+			if (!dry_run) {
+				switch_core_session_execute_application(session, "respond", "603 Decline");
+				switch_channel_hangup(channel, SWITCH_CAUSE_CALL_REJECTED);
+			}
+			mm_config_release(gen);
+			return;
+		}
+	}
+
 	if (dry_run) {
 		mm_config_release(gen);
 		return;

@@ -233,6 +233,13 @@ switch_status_t mm_profile_parse(const char *xml_str, mmtel_session_profile_t *o
 			out->cat_count++;
 		}
 	}
+	if ((node = switch_xml_child(simservs, "closed-user-group")) &&
+		switch_true(switch_xml_attr_soft(node, "active"))) {
+		switch_xml_t gid = switch_xml_child(node, "group-id");
+		out->cug_active = 1;
+		out->cug_outgoing_access = switch_true(switch_xml_attr_soft(node, "outgoing-access"));
+		if (gid && !zstr(gid->txt)) switch_set_string(out->cug_group_id, gid->txt);
+	}
 	switch_xml_free(root);
 	return SWITCH_STATUS_SUCCESS;
 }

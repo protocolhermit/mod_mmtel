@@ -168,6 +168,20 @@ PROFILES = {
         '</customized-alerting-tone>'
         '<personal-ringback active="true"><media-code>tone_stream://%(2000,4000,440,480)</media-code>'
         '</personal-ringback>'),
+    # CUG: +911140445110 (caller) and +911140445111 (dest) share group 1001 -> call allowed.
+    # +911140445112 is group 9999 -> call from 445110 is rejected (outgoing-access is false).
+    "sip:+911140445110@ims.test": simservs(
+        "csDelhi",
+        '<closed-user-group active="true" outgoing-access="false">'
+        '<group-id>1001</group-id></closed-user-group>'),
+    "sip:+911140445111@ims.test": simservs(
+        "csDelhi",
+        '<closed-user-group active="true" outgoing-access="false">'
+        '<group-id>1001</group-id></closed-user-group>'),
+    "sip:+911140445112@ims.test": simservs(
+        "csDelhi",
+        '<closed-user-group active="true" outgoing-access="false">'
+        '<group-id>9999</group-id></closed-user-group>'),
 }
 
 
