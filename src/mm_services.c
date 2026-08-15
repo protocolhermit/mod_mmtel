@@ -211,6 +211,12 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 			return SWITCH_STATUS_FALSE;
 		}
 
+		if (term && p->mcid_active && diversions == 0) {
+			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+							  "MM_MCID active=1 caller=%s\n", switch_str_nil(caller_num));
+			mm_li_iri_ch(session, gen, "supp-service:mcid");
+		}
+
 		/* spec 4.1: npdi preserved on egress so downstream skips re-dipping;
 		 * the target is already the LRN when rn was present */
 		{

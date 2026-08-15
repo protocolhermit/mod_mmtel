@@ -215,6 +215,8 @@ switch_status_t mm_profile_parse(const char *xml_str, mmtel_session_profile_t *o
 			out->fa_count++;
 		}
 	}
+	if ((node = switch_xml_child(simservs, "malicious-communication-identification")) &&
+		switch_true(switch_xml_attr_soft(node, "active"))) out->mcid_active = 1;
 	switch_xml_free(root);
 	return SWITCH_STATUS_SUCCESS;
 }

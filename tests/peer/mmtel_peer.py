@@ -155,6 +155,10 @@ PROFILES = {
         '<target>sip:+911140445102@ims.test</target>'
         '<target>sip:+911140445103@ims.test</target>'
         '</flexible-alerting>'),
+    # +911140445104: MCID active — records the true caller identity via the LI/IRI audit path.
+    "sip:+911140445104@ims.test": simservs(
+        "csDelhi",
+        '<malicious-communication-identification active="true"/>'),
 }
 
 
