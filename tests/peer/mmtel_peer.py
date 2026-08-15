@@ -182,6 +182,10 @@ PROFILES = {
         "csDelhi",
         '<closed-user-group active="true" outgoing-access="false">'
         '<group-id>9999</group-id></closed-user-group>'),
+    # +911140445120: CCBS-active caller — busy callee should leave a pending recall record.
+    "sip:+911140445120@ims.test": simservs(
+        "csDelhi",
+        '<completion-of-communication-on-busy-subscriber active="true"/>'),
 }
 
 

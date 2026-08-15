@@ -6,6 +6,8 @@
 #include "mm_li.h"
 #include "mm_imssf.h"
 #include "mm_ics.h"
+#include "mm_ccbs.h"
+#include "mm_identity.h"
 
 int mm_services_caller_anonymous(switch_channel_t *channel)
 {
@@ -384,6 +386,22 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 			if (cause_is_noanswer(cause) && p->cfnr_active) {
 				mm_divert(session, gen, p, p->cfnr_target, 408, &cur, history, sizeof(history), &diversions);
 				continue;
+			}
+		}
+		if (term && (cause_is_busy(cause) || cause_is_noanswer(cause))) {
+			const char *pai = switch_channel_get_variable(channel, "mmtel_pai");
+			if (zstr(pai)) pai = switch_channel_get_variable(channel, "caller_id_number");
+			if (!zstr(pai)) {
+				char ctmp[256], caller_impu[256];
+				mmtel_session_profile_t caller_profile;
+				mm_wrap_identity_uri(pai, gen->st.default_domain, ctmp, sizeof(ctmp));
+				mm_profile_canonicalize_impu(ctmp, caller_impu, sizeof(caller_impu));
+				if (mm_profile_get(session, gen, caller_impu, &caller_profile) == SWITCH_STATUS_SUCCESS &&
+					((cause_is_busy(cause) && caller_profile.ccbs_active) ||
+					 (cause_is_noanswer(cause) && caller_profile.ccnr_active))) {
+					const char *served = switch_channel_get_variable(channel, "mmtel_served_impu");
+					mm_ccbs_register(caller_impu, served, cur.number, gen->st.ccbs_recall_window);
+				}
 			}
 		}
 		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,

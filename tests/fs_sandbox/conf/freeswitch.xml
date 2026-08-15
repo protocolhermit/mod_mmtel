@@ -266,6 +266,12 @@
           <action application="respond" data="486 Busy Here"/>
         </condition>
       </extension>
+      <extension name="busy_ccbs">
+        <condition field="destination_number" expression="^\+911140445122$">
+          <action application="log" data="NOTICE MM_CALLEE got=+911140445122 hi=${sip_history_info}"/>
+          <action application="respond" data="486 Busy Here"/>
+        </condition>
+      </extension>
       <extension name="noanswer">
         <condition field="destination_number" expression="^\+911140445006$">
           <action application="log" data="NOTICE MM_CALLEE got=+911140445006 hi=${sip_history_info}"/>

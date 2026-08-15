@@ -40,6 +40,7 @@ typedef struct mm_settings {
 	int profile_cache_ttl;
 	int max_diversions;
 	int no_reply_timer;
+	int ccbs_recall_window;   /* CCBS/CCNR: seconds a pending recall record stays valid */
 	char on_hss_failure[16];   /* "continue" | "reject" */
 	char on_ocs_failure[16];   /* "terminate" | "continue" */
 	char default_domain[64];

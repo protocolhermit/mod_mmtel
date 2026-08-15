@@ -240,6 +240,10 @@ switch_status_t mm_profile_parse(const char *xml_str, mmtel_session_profile_t *o
 		out->cug_outgoing_access = switch_true(switch_xml_attr_soft(node, "outgoing-access"));
 		if (gid && !zstr(gid->txt)) switch_set_string(out->cug_group_id, gid->txt);
 	}
+	if ((node = switch_xml_child(simservs, "completion-of-communication-on-busy-subscriber")) &&
+		switch_true(switch_xml_attr_soft(node, "active"))) out->ccbs_active = 1;
+	if ((node = switch_xml_child(simservs, "completion-of-communication-on-no-reply")) &&
+		switch_true(switch_xml_attr_soft(node, "active"))) out->ccnr_active = 1;
 	switch_xml_free(root);
 	return SWITCH_STATUS_SUCCESS;
 }

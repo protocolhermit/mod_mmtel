@@ -65,6 +65,7 @@ static switch_status_t load_settings(const mm_cfg_rows_t *r, mm_settings_t *st,
 	st->profile_cache_ttl = mm_cfg_int(r, "settings", "profile-cache-ttl", 300);
 	st->max_diversions    = mm_cfg_int(r, "settings", "max-diversions", 5);
 	st->no_reply_timer    = mm_cfg_int(r, "settings", "no-reply-timer", 20);
+	st->ccbs_recall_window = mm_cfg_int(r, "settings", "ccbs-recall-window", 3600);
 	switch_copy_string(st->on_hss_failure,
 	                   mm_cfg_str(r, "settings", "on-hss-failure", "continue"),
 	                   sizeof(st->on_hss_failure));

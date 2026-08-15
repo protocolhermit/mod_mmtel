@@ -39,6 +39,8 @@ typedef struct mmtel_session_profile {
 	int mcid_active;                                    /* TS 24.616 */
 	int cat_active;   mm_bar_rule_t cat_rules[MM_BAR_MAX]; char cat_tones[MM_BAR_MAX][32]; int cat_count;   /* TS 24.182 */
 	int cug_active;   char cug_group_id[32]; int cug_outgoing_access;   /* TS 24.654 */
+	int ccbs_active;                /* TS 24.6xx: recall on busy */
+	int ccnr_active;                /* TS 24.6xx: recall on no-answer */
 } mmtel_session_profile_t;
 
 void mm_profile_canonicalize_impu(const char *in, char *out, size_t outlen);
