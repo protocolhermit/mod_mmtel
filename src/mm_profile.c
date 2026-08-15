@@ -198,6 +198,8 @@ switch_status_t mm_profile_parse(const char *xml_str, mmtel_session_profile_t *o
 		out->camel_active = 1;
 		if (sk && !zstr(sk->txt)) switch_set_string(out->camel_service_key, sk->txt);
 	}
+	if ((node = switch_xml_child(simservs, "communication-hold")) &&
+		switch_true(switch_xml_attr_soft(node, "active"))) out->hold_subscribed = 1;
 	switch_xml_free(root);
 	return SWITCH_STATUS_SUCCESS;
 }

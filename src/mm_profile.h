@@ -33,6 +33,7 @@ typedef struct mmtel_session_profile {
 	int roaming_suppressed;   /* SP9: <roaming-allowed active="false"> -> force home-routed */
 	int camel_active;              /* SP11: <camel-subscription-info active="true"> present */
 	char camel_service_key[32];    /* SP11: opaque service-key, passed through to the sidecar */
+	int hold_subscribed;           /* TS 24.610: informational only, no enforcement */
 } mmtel_session_profile_t;
 
 void mm_profile_canonicalize_impu(const char *in, char *out, size_t outlen);

@@ -288,6 +288,9 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 			profile.srvcc_eligible, profile.tir_active, profile.tip_subscribed, profile.ect_allowed,
 			zstr(ev) ? "-" : ev, zstr(mv) ? "-" : mv);
 
+		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+						  "MM_HOLD subscribed=%d\n", profile.hold_subscribed);
+
 		if (verdict != MM_SVC_ALLOW) {
 			if (!dry_run) {
 				const char *id = (verdict == MM_SVC_REJECT_433) ? "acr" : "barred";

@@ -144,6 +144,10 @@ PROFILES = {
         b'<shd:simservs><call-source>csDelhi</call-source>'
         b'<communication-waiting active="true"/>'
         b'</shd:simservs></shd:ServiceData></shd:RepositoryData></shd:Sh-Data>'),
+    # +911140445100: HOLD subscribed — informational-only field, no enforcement.
+    "sip:+911140445100@ims.test": simservs(
+        "csDelhi",
+        '<communication-hold active="true"/>'),
 }
 
 
