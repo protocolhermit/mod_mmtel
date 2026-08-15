@@ -1484,6 +1484,14 @@ scenario_mcid() {
 	start_redis; start_peer normal; start_fs
 	run_uac "+911140445104" "+911140445007" 2000 term
 	expect_log "MM_MCID active=1 caller=\+911140445007" "MCID logs the true caller identity"
+	# The property MCID exists for: the caller presents SIP-level privacy (Privacy: id, real
+	# PAI) toward the callee, yet the audit log still records the true caller -- mmtel_caller_e164
+	# is captured from PAI at call setup, before any Privacy-driven rewriting happens.
+	# Clear the dialog-count key first so this second call to the same impu isn't seen as busy
+	# (same pattern as scenario_cw's pre-seeded/cleared mmtel:dlg: key).
+	rcli DEL mmtel:dlg:sip:+911140445104@ims.test >/dev/null
+	run_uac "+911140445104" "+911140445105" 2000 term uac_call_priv.xml
+	expect_log "MM_MCID active=1 caller=\+911140445105" "MCID audit log survives caller privacy presentation"
 	stop_fs; stop_peer; stop_redis
 }
 
