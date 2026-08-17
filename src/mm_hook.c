@@ -395,3 +395,169 @@ done:
 	switch_safe_free(resp);
 	return rc;
 }
+
+/* Applies the regex form of MODIFY_HEADER using the already-linked PCRE.
+ * Falls back to leaving the header untouched when the pattern does not
+ * compile or match -- a bad regex from a handler must not drop a call. */
+static void modify_header_regex(switch_channel_t *ch, const mm_hook_action_t *a)
+{
+	char var[160], out[MM_HOOK_VALUE_MAX];
+	const char *cur;
+	switch_regex_t *re = NULL;
+	int ovector[30];
+	int matches;
+
+	switch_snprintf(var, sizeof(var), "sip_h_%s", a->name);
+	cur = switch_channel_get_variable(ch, var);
+	if (zstr(cur)) cur = switch_channel_get_variable(ch, a->name);
+	if (zstr(cur)) return;
+
+	matches = switch_regex_perform(cur, a->regex, &re, ovector,
+	                               sizeof(ovector) / sizeof(ovector[0]));
+	if (matches > 0) {
+		switch_perform_substitution(re, matches, a->replace, cur, out, sizeof(out), ovector);
+		switch_snprintf(var, sizeof(var), "sip_rh_%s", a->name);
+		switch_channel_set_variable(ch, var, out);
+	}
+	switch_regex_safe_free(re);
+}
+
+static void apply_one(switch_core_session_t *session, const mm_hook_action_t *a)
+{
+	switch_channel_t *ch = switch_core_session_get_channel(session);
+	char var[160];
+
+	switch (a->type) {
+	case MM_HOOK_ACT_ADD_HEADER:
+		switch_snprintf(var, sizeof(var), "sip_h_%s", a->name);
+		switch_channel_set_variable(ch, var, a->value);
+		break;
+
+	case MM_HOOK_ACT_MODIFY_HEADER:
+		if (*a->regex) { modify_header_regex(ch, a); }
+		else {
+			switch_snprintf(var, sizeof(var), "sip_rh_%s", a->name);
+			switch_channel_set_variable(ch, var, a->value);
+		}
+		break;
+
+	case MM_HOOK_ACT_REMOVE_HEADER:
+		switch_snprintf(var, sizeof(var), "sip_rh_%s", a->name);
+		switch_channel_set_variable(ch, var, "");
+		break;
+
+	case MM_HOOK_ACT_SET_VARIABLE:
+		switch_channel_set_variable(ch, a->name, a->value);
+		break;
+
+	case MM_HOOK_ACT_EXPORT_VARIABLE:
+		switch_channel_export_variable(ch, a->name, a->value, SWITCH_EXPORT_VARS_VARIABLE);
+		break;
+
+	default:
+		break;   /* terminals handled by the caller; reserved types ignored */
+	}
+}
+
+mm_hook_term_t mm_hook_apply(switch_core_session_t *session, mm_hook_point_t point,
+                             const mm_hook_plan_t *plan)
+{
+	switch_channel_t *ch = switch_core_session_get_channel(session);
+	int i, term_idx;
+
+	if (!plan || plan->n <= 0) return MM_HOOK_TERM_CONTINUE;
+
+	term_idx = mm_hook_plan_terminal_index(plan);
+
+	/* Mutations first, in array order, stopping at the terminal action.
+	 * Actions after a terminal one are ignored (spec 4.2 rule 2). */
+	for (i = 0; i < plan->n; i++) {
+		const mm_hook_action_t *a = &plan->a[i];
+		if (term_idx >= 0 && i > term_idx) {
+			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_DEBUG,
+				"MM_HOOK ignoring %s after terminal action\n", mm_hook_act_name(a->type));
+			continue;
+		}
+		if (mm_hook_act_is_terminal(a->type)) continue;
+		if (!mm_hook_act_legal_at(a->type, point)) {
+			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_DEBUG,
+				"MM_HOOK %s not legal at %s, skipped\n",
+				mm_hook_act_name(a->type), mm_hook_point_name(point));
+			continue;
+		}
+		apply_one(session, a);
+	}
+
+	if (term_idx < 0) return MM_HOOK_TERM_CONTINUE;   /* implicit CONTINUE */
+
+	{
+		const mm_hook_action_t *t = &plan->a[term_idx];
+
+		if (!mm_hook_act_legal_at(t->type, point)) {
+			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_WARNING,
+				"MM_HOOK terminal %s not legal at %s, treating as CONTINUE\n",
+				mm_hook_act_name(t->type), mm_hook_point_name(point));
+			return MM_HOOK_TERM_CONTINUE;
+		}
+
+		switch (t->type) {
+		case MM_HOOK_ACT_CONTINUE:
+			return MM_HOOK_TERM_CONTINUE;
+
+		case MM_HOOK_ACT_DROP:
+			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_INFO,
+				"MM_HOOK point=%s action=DROP\n", mm_hook_point_name(point));
+			switch_channel_hangup(ch, SWITCH_CAUSE_CALL_REJECTED);
+			return MM_HOOK_TERM_STOP;
+
+		case MM_HOOK_ACT_REJECT: {
+			char resp[128];
+			switch_snprintf(resp, sizeof(resp), "%d %s", t->code,
+				zstr(t->value) ? "Declined" : t->value);
+			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_INFO,
+				"MM_HOOK point=%s action=REJECT %s\n", mm_hook_point_name(point), resp);
+			switch_core_session_execute_application(session, "respond", resp);
+			switch_channel_hangup(ch, SWITCH_CAUSE_CALL_REJECTED);
+			return MM_HOOK_TERM_STOP;
+		}
+
+		case MM_HOOK_ACT_FORWARD:
+			/* Consumed by mm_services_route(), which prefers this over its
+			 * own CDIV target. Routing stays in one place. */
+			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_INFO,
+				"MM_HOOK point=%s action=FORWARD target=%s\n",
+				mm_hook_point_name(point), t->target);
+			switch_channel_set_variable(ch, "mmtel_hook_forward", t->target);
+			return MM_HOOK_TERM_CONTINUE;
+
+		case MM_HOOK_ACT_REDIRECT:
+			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_INFO,
+				"MM_HOOK point=%s action=REDIRECT target=%s\n",
+				mm_hook_point_name(point), t->target);
+			switch_core_session_execute_application(session, "redirect", t->target);
+			return MM_HOOK_TERM_STOP;
+
+		case MM_HOOK_ACT_PLAY_MEDIA_THEN_CONTINUE:
+			switch_channel_pre_answer(ch);
+			switch_core_session_execute_application(session, "playback", t->target);
+			return MM_HOOK_TERM_CONTINUE;
+
+		default:
+			return MM_HOOK_TERM_CONTINUE;
+		}
+	}
+}
+
+mm_hook_term_t mm_hook_run(switch_core_session_t *session, mm_cfg_gen_t *gen,
+                           mm_hook_point_t point, const char *raw_xml)
+{
+	mm_hook_plan_t plan;
+	switch_channel_t *ch = switch_core_session_get_channel(session);
+
+	if (mm_hook_invoke(session, gen, point, raw_xml, &plan) != SWITCH_STATUS_SUCCESS) {
+		/* No plan. FAIL_CLOSED may have hung the channel up already, so the
+		 * channel state -- not the return code -- decides whether to go on. */
+		return switch_channel_ready(ch) ? MM_HOOK_TERM_CONTINUE : MM_HOOK_TERM_STOP;
+	}
+	return mm_hook_apply(session, point, &plan);
+}
