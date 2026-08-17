@@ -145,7 +145,14 @@ typedef struct {
 	int  connect_timeout_ms;
 	int  fail_open;                 /* 1 = FAIL_OPEN (default), 0 = FAIL_CLOSED */
 	int  fail_code;
-	char header_allowlist[512];     /* comma-separated */
+	/* 160, not a rounder 256/512: header_allowlist is packed last into the
+	 * 9-field colon-joined tuple that cfg_hook stuffs into row->col[3], a
+	 * single 256-byte (255-usable) shared list-row column (MM_CFG_LIST_COLS
+	 * in mm_cfg_db.h). The numeric fields ahead of it eat ~85 bytes, leaving
+	 * ~170 real bytes -- 160 fits with margin. See load_hook() in
+	 * mm_config.c for the load-time guard that rejects an oversized tuple
+	 * instead of silently truncating it here. */
+	char header_allowlist[160];     /* comma-separated */
 	int  breaker_threshold;
 	int  breaker_cooldown_secs;
 	int  max_response_bytes;

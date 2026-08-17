@@ -562,8 +562,24 @@ static switch_status_t load_hook(mm_cfg_gen_t *g, const mm_cfg_rows_t *r,
 		switch_copy_string(e->driver, row->col[1], sizeof(e->driver));
 		switch_copy_string(e->url,    row->col[2], sizeof(e->url));
 
+		e->enabled = hook_tuple_int(row->col[3], 1, 0);
+
+		/* row->col[3] packs vendor:enabled:...:header_allowlist into one
+		 * 256-byte SQL column (MM_CFG_LIST_COLS shape, shared by every list
+		 * table). If the packed string is this close to that cap,
+		 * header_allowlist -- packed last -- has very likely already been
+		 * truncated by the SQL fetch, before we ever get here. Fail the
+		 * generation instead of silently loading a clipped allowlist (same
+		 * "reject, don't degrade" policy as mm_cfg_list_cap()). Only checked
+		 * for enabled rows, matching the scoping of the checks below. */
+		if (e->enabled && strlen(row->col[3]) >= sizeof(row->col[3]) - 6) {
+			switch_snprintf(errbuf, errlen,
+				"cfg_hook %s: packed config too long (near the %zu-byte column limit) "
+				"-- shorten header_allowlist", mm_hook_point_name(pt), sizeof(row->col[3]) - 1);
+			return SWITCH_STATUS_FALSE;
+		}
+
 		hook_tuple_str(row->col[3], 0, e->vendor, sizeof(e->vendor));
-		e->enabled               = hook_tuple_int(row->col[3], 1, 0);
 		e->timeout_ms            = hook_tuple_int(row->col[3], 2, 50);
 		e->connect_timeout_ms    = hook_tuple_int(row->col[3], 3, 20);
 		hook_tuple_str(row->col[3], 4, pol, sizeof(pol));
