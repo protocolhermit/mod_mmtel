@@ -29,6 +29,16 @@ static void add_var(cJSON *dst, switch_channel_t *ch, const char *name)
 	if (!zstr(v)) cJSON_AddStringToObject(dst, name, v);
 }
 
+/* Like add_var(), but the JSON key differs from the channel-var name --
+ * used for the four fixed call_context fields, whose wire keys drop the
+ * "mmtel_" prefix per the spec. */
+static void add_var_as(cJSON *dst, switch_channel_t *ch, const char *json_key,
+                       const char *chan_var)
+{
+	const char *v = switch_channel_get_variable(ch, chan_var);
+	if (!zstr(v)) cJSON_AddStringToObject(dst, json_key, v);
+}
+
 char *mm_hook_json_build_request(switch_core_session_t *session,
                                  mm_hook_point_t point,
                                  const mm_hook_point_cfg_t *cfg,
@@ -64,10 +74,10 @@ char *mm_hook_json_build_request(switch_core_session_t *session,
 	cJSON_AddStringToObject(ctx, "dialog_state",
 		switch_channel_test_flag(ch, CF_ANSWERED) ? "confirmed" : "early");
 
-	add_var(ctx, ch, "mmtel_served_impu");
-	add_var(ctx, ch, "mmtel_caller_e164");
-	add_var(ctx, ch, "mmtel_callee_e164");
-	add_var(ctx, ch, "mmtel_call_category");
+	add_var_as(ctx, ch, "served_impu",   "mmtel_served_impu");
+	add_var_as(ctx, ch, "caller_e164",   "mmtel_caller_e164");
+	add_var_as(ctx, ch, "callee_e164",   "mmtel_callee_e164");
+	add_var_as(ctx, ch, "call_category", "mmtel_call_category");
 	cJSON_AddStringToObject(ctx, "node_id", zstr(node_id) ? "" : node_id);
 	cJSON_AddNumberToObject(ctx, "timestamp_ms",
 		(double)(switch_time_now() / 1000));
@@ -147,6 +157,7 @@ mm_hook_err_t mm_hook_json_parse_plan(const char *body, mm_hook_plan_t *out)
 		str_field(it, "name", a->name, sizeof(a->name));
 		if (!*a->name) str_field(it, "key", a->name, sizeof(a->name));
 		str_field(it, "value",   a->value,   sizeof(a->value));
+		if (!*a->value) str_field(it, "reason", a->value, sizeof(a->value));
 		str_field(it, "regex",   a->regex,   sizeof(a->regex));
 		str_field(it, "replace", a->replace, sizeof(a->replace));
 		str_field(it, "target",  a->target,  sizeof(a->target));
