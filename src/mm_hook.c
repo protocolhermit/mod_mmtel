@@ -1,5 +1,6 @@
 #include "mm_hook.h"
 #include "mm_hook_json.h"
+#include "mm_hook_breaker.h"
 #include <curl/curl.h>
 
 /* One reusable curl easy handle. Handles are pre-initialised and share a
@@ -11,6 +12,15 @@ typedef struct {
 	int   busy;
 } mm_hook_handle_t;
 
+/* Per-point runtime state: the circuit breaker plus counters Task 11 renders.
+ * Defined ahead of G (not "after", as a literal read of the plan would put
+ * it) since G embeds a stats[] array of this type. */
+typedef struct {
+	mm_hook_breaker_t brk;
+	unsigned calls, failures, timeouts, rejected_plans;
+	switch_time_t total_us, max_us;
+} mm_hook_stats_t;
+
 static struct {
 	int                inited;
 	switch_mutex_t    *mutex;
@@ -19,6 +29,8 @@ static struct {
 	mm_hook_handle_t  *handles;
 	int                nhandles;
 	switch_memory_pool_t *pool;
+	mm_hook_stats_t    stats[MM_HOOK_POINT_MAX];
+	switch_mutex_t    *stats_lock;
 } G;
 
 /* Bounded response accumulator. A handler returning an unbounded body must not
@@ -82,18 +94,31 @@ static void handle_release(int slot)
 switch_status_t mm_hook_init(void)
 {
 	mm_cfg_gen_t *gen;
-	int i, n;
+	int i, n, p;
 
 	if (G.inited) return SWITCH_STATUS_SUCCESS;
 
 	gen = mm_config_acquire();
 	n = (gen && gen->hook.configured && gen->hook.pool_size > 0)
 	    ? gen->hook.pool_size : 16;
-	if (gen) mm_config_release(gen);
 
 	switch_core_new_memory_pool(&G.pool);
 	switch_mutex_init(&G.mutex,      SWITCH_MUTEX_NESTED, G.pool);
 	switch_mutex_init(&G.share_lock, SWITCH_MUTEX_NESTED, G.pool);
+	switch_mutex_init(&G.stats_lock, SWITCH_MUTEX_NESTED, G.pool);
+
+	/* One breaker per hook point, seeded from whatever config generation is
+	 * live at init time. A later config reload does not retune an
+	 * already-running breaker's threshold/cooldown -- reconfiguring live
+	 * breaker state is out of scope here (no task in this plan wires hook
+	 * reload back into mm_hook.c yet). */
+	for (p = 0; p < MM_HOOK_POINT_MAX; p++) {
+		const mm_hook_point_cfg_t *c = gen ? &gen->hook.entries[p] : NULL;
+		mm_hook_breaker_init(&G.stats[p].brk,
+			c ? c->breaker_threshold : 5,
+			c ? c->breaker_cooldown_secs : 30);
+	}
+	if (gen) mm_config_release(gen);
 
 	/* Global curl init is process-wide; FreeSWITCH may already have done it,
 	 * but curl_global_init is refcounted so calling it here is correct. */
@@ -231,4 +256,142 @@ const mm_hook_driver_t *mm_hook_driver_for(const char *name)
 {
 	if (!zstr(name) && !strcasecmp(name, "http")) return &DRV_HTTP;
 	return &DRV_NONE;
+}
+
+/* Applies the configured failure behaviour. FAIL_OPEN leaves the channel
+ * untouched so the pipeline proceeds as if no hook were configured. */
+static void apply_fail_policy(switch_core_session_t *session,
+                              const mm_hook_point_cfg_t *cfg,
+                              mm_hook_point_t point, const char *why)
+{
+	switch_channel_t *ch = switch_core_session_get_channel(session);
+	if (cfg->fail_open) {
+		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_WARNING,
+			"MM_HOOK point=%s fail-open (%s)\n", mm_hook_point_name(point), why);
+		return;
+	}
+	switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_WARNING,
+		"MM_HOOK point=%s fail-closed code=%d (%s)\n",
+		mm_hook_point_name(point), cfg->fail_code, why);
+	{	char resp[32];
+		switch_snprintf(resp, sizeof(resp), "%d", cfg->fail_code);
+		switch_core_session_execute_application(session, "respond", resp);
+	}
+	switch_channel_hangup(ch, SWITCH_CAUSE_NORMAL_TEMPORARY_FAILURE);
+}
+
+/* Logs a breaker state transition at WARNING if before != after. The breaker
+ * itself (mm_hook_breaker.c) is deliberately FreeSWITCH-free and cannot log,
+ * so every call site that can flip its state must diff and report here --
+ * that includes mm_hook_breaker_allow() (OPEN -> HALF_OPEN, admitting a
+ * probe) as well as mm_hook_breaker_record(), not just the latter. */
+static void log_breaker_transition(mm_hook_point_t point, mm_hook_breaker_t *brk,
+                                   mm_brk_state_t before, mm_brk_state_t after)
+{
+	if (before == after) return;
+	switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_WARNING,
+		"MM_HOOK point=%s breaker %s -> %s (consecutive=%d)\n",
+		mm_hook_point_name(point),
+		mm_hook_breaker_state_name(before),
+		mm_hook_breaker_state_name(after), brk->consecutive);
+}
+
+switch_status_t mm_hook_invoke(switch_core_session_t *session, mm_cfg_gen_t *gen,
+                               mm_hook_point_t point, const char *raw_xml,
+                               mm_hook_plan_t *out)
+{
+	const mm_hook_point_cfg_t *cfg;
+	const mm_hook_driver_t *drv;
+	mm_hook_stats_t *st;
+	char *req = NULL, *resp = NULL;
+	switch_status_t rc = SWITCH_STATUS_FALSE;
+	switch_time_t t0, dt;
+	mm_hook_err_t perr;
+	mm_brk_state_t before, after;
+	long now;
+
+	memset(out, 0, sizeof(*out));
+	if (!G.inited || !gen || !gen->hook.configured) return SWITCH_STATUS_FALSE;
+	if (point < 0 || point >= MM_HOOK_POINT_MAX)     return SWITCH_STATUS_FALSE;
+
+	cfg = &gen->hook.entries[point];
+	if (!cfg->enabled) return SWITCH_STATUS_FALSE;   /* inert, not a failure */
+
+	drv = mm_hook_driver_for(cfg->driver);
+	if (!drv->post) return SWITCH_STATUS_FALSE;      /* driver "none" */
+
+	st  = &G.stats[point];
+	now = (long)switch_epoch_time_now(NULL);
+
+	switch_mutex_lock(G.stats_lock);
+	before = st->brk.state;
+	if (!mm_hook_breaker_allow(&st->brk, now)) {
+		switch_mutex_unlock(G.stats_lock);
+		/* Breaker open: skip the network entirely and go straight to policy.
+		 * This is the whole point -- no call pays the timeout. */
+		apply_fail_policy(session, cfg, point, "breaker-open");
+		return SWITCH_STATUS_FALSE;
+	}
+	after = st->brk.state;   /* allow() itself can flip OPEN -> HALF_OPEN */
+	st->calls++;
+	switch_mutex_unlock(G.stats_lock);
+	log_breaker_transition(point, &st->brk, before, after);
+
+	req = mm_hook_json_build_request(session, point, cfg, gen->st.node_id,
+	                                 raw_xml, 0, NULL);
+	if (!req) { apply_fail_policy(session, cfg, point, "request-build-failed");
+	            goto done; }
+
+	resp = malloc((size_t)cfg->max_response_bytes + 1);
+	if (!resp) { apply_fail_policy(session, cfg, point, "alloc-failed"); goto done; }
+
+	switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_DEBUG,
+		"MM_HOOK point=%s req=%s\n", mm_hook_point_name(point), req);
+
+	t0 = switch_time_now();
+	rc = drv->post(cfg, req, resp, (size_t)cfg->max_response_bytes);
+	dt = switch_time_now() - t0;
+
+	switch_mutex_lock(G.stats_lock);
+	st->total_us += dt;
+	if (dt > st->max_us) st->max_us = dt;
+	if (rc != SWITCH_STATUS_SUCCESS) {
+		st->failures++;
+		if (dt >= (switch_time_t)cfg->timeout_ms * 1000) st->timeouts++;
+	}
+	before = st->brk.state;
+	mm_hook_breaker_record(&st->brk, rc == SWITCH_STATUS_SUCCESS, now);
+	after = st->brk.state;
+	switch_mutex_unlock(G.stats_lock);
+	log_breaker_transition(point, &st->brk, before, after);
+
+	if (rc != SWITCH_STATUS_SUCCESS) {
+		apply_fail_policy(session, cfg, point, "transport-failure");
+		goto done;
+	}
+
+	switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_DEBUG,
+		"MM_HOOK point=%s rsp=%s (%" SWITCH_TIME_T_FMT "us)\n",
+		mm_hook_point_name(point), resp, dt);
+
+	perr = mm_hook_json_parse_plan(resp, out);
+	if (perr != MM_HOOK_OK) {
+		switch_mutex_lock(G.stats_lock);
+		st->rejected_plans++;
+		switch_mutex_unlock(G.stats_lock);
+		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_WARNING,
+			"MM_HOOK point=%s plan rejected: %s\n",
+			mm_hook_point_name(point), mm_hook_err_str(perr));
+		/* A malformed plan is a handler failure, so the same policy applies
+		 * as an unreachable handler -- otherwise FAIL_CLOSED would be a lie. */
+		apply_fail_policy(session, cfg, point, mm_hook_err_str(perr));
+		rc = SWITCH_STATUS_FALSE;
+		goto done;
+	}
+	rc = SWITCH_STATUS_SUCCESS;
+
+done:
+	switch_safe_free(req);
+	switch_safe_free(resp);
+	return rc;
 }
