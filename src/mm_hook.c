@@ -59,7 +59,7 @@ static CURL *handle_acquire(int *slot)
 	int i;
 	switch_mutex_lock(G.mutex);
 	for (i = 0; i < G.nhandles; i++) {
-		if (!G.handles[i].busy) {
+		if (G.handles[i].easy && !G.handles[i].busy) {
 			G.handles[i].busy = 1;
 			switch_mutex_unlock(G.mutex);
 			*slot = i;
@@ -68,7 +68,7 @@ static CURL *handle_acquire(int *slot)
 	}
 	switch_mutex_unlock(G.mutex);
 	*slot = -1;
-	return NULL;   /* pool exhausted; caller treats as a failure */
+	return NULL;   /* every handle busy, or the pool is entirely inert (OOM at init) */
 }
 
 static void handle_release(int slot)
@@ -112,7 +112,12 @@ switch_status_t mm_hook_init(void)
 		CURL *e = curl_easy_init();
 		G.handles[i].easy = e;
 		G.handles[i].busy = 0;
-		if (!e) continue;   /* OOM: leave the slot inert, cleanup handles it */
+		if (!e) {
+			switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_WARNING,
+				"MM_HOOK curl_easy_init failed for pool slot %d (OOM?), pool effectively size %d\n",
+				i, n - 1);
+			continue;   /* OOM: leave the slot inert, cleanup handles it */
+		}
 		curl_easy_setopt(e, CURLOPT_SHARE, G.share);
 		/* Mandatory: libcurl's default SIGALRM-based DNS timeout is not
 		 * thread-safe and will corrupt a multithreaded FreeSWITCH. */
@@ -128,7 +133,7 @@ switch_status_t mm_hook_init(void)
 
 void mm_hook_shutdown(void)
 {
-	int i, waited;
+	int i, waited, busy = 0;
 
 	if (!G.inited) return;
 	G.inited = 0;   /* stop new acquisitions before we start tearing down */
@@ -138,13 +143,18 @@ void mm_hook_shutdown(void)
 	 * bounded wait is belt-and-braces against a straggling in-flight POST,
 	 * not a load-bearing scheduler. */
 	for (waited = 0; waited < 50; waited++) {
-		int busy = 0;
+		busy = 0;
 		switch_mutex_lock(G.mutex);
 		for (i = 0; i < G.nhandles; i++) if (G.handles[i].busy) busy++;
 		switch_mutex_unlock(G.mutex);
 		if (!busy) break;
 		switch_yield(100000); /* 100ms */
 	}
+	if (waited >= 50 && busy > 0)
+		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_WARNING,
+			"MM_HOOK shutdown: %d handle(s) still in flight after 5s wait, "
+			"cleaning up anyway (possible use-after-free if a request is still running -- "
+			"check cfg_hook.timeout_ms is not configured above 5000ms)\n", busy);
 
 	for (i = 0; i < G.nhandles; i++)
 		if (G.handles[i].easy) curl_easy_cleanup(G.handles[i].easy);
