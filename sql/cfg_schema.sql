@@ -106,3 +106,22 @@ CREATE INDEX cfg_stir_cert_ord ON cfg_stir_cert (seq);
 CREATE TABLE cfg_imssf_trigger (               -- <im-ssf><trigger dp=>
   dp  VARCHAR(16) NOT NULL PRIMARY KEY         -- setup|answer|disconnect|ss
 );
+
+-- External policy hook (one row per interception point). Absent or
+-- enabled=0 rows leave the feature completely inert.
+CREATE TABLE IF NOT EXISTS cfg_hook (
+  point                 TEXT PRIMARY KEY,   -- ON_INVITE|PRE_ROUTING|PRE_ANSWER|
+                                            -- ON_RESPONSE|POST_DIAL
+  enabled               INTEGER NOT NULL DEFAULT 0,
+  driver                TEXT    NOT NULL DEFAULT 'http',
+  url                   TEXT    NOT NULL DEFAULT '',
+  vendor                TEXT    NOT NULL DEFAULT 'STANDARD_3GPP',
+  timeout_ms            INTEGER NOT NULL DEFAULT 50,
+  connect_timeout_ms    INTEGER NOT NULL DEFAULT 20,
+  fail_policy           TEXT    NOT NULL DEFAULT 'open',   -- open|closed
+  fail_code             INTEGER NOT NULL DEFAULT 500,
+  header_allowlist      TEXT    NOT NULL DEFAULT 'From,To,P-Asserted-Identity,Privacy',
+  breaker_threshold     INTEGER NOT NULL DEFAULT 5,
+  breaker_cooldown_secs INTEGER NOT NULL DEFAULT 30,
+  max_response_bytes    INTEGER NOT NULL DEFAULT 65536
+);

@@ -501,6 +501,99 @@ static void load_ics(const mm_cfg_rows_t *r, mm_ics_cfg_t *i)
 	                   sizeof(i->msc_server_trunk));
 }
 
+/* Splits the colon-joined numeric tuple packed by the cfg_hook SELECT.
+ * Returns the field at index i, or dflt. */
+static int hook_tuple_int(const char *tuple, int idx, int dflt)
+{
+	const char *p = tuple;
+	int i;
+	for (i = 0; i < idx && p; i++) {
+		p = strchr(p, ':');
+		if (p) p++;
+	}
+	if (!p || !*p) return dflt;
+	return atoi(p);
+}
+
+static void hook_tuple_str(const char *tuple, int idx, char *out, size_t olen)
+{
+	const char *p = tuple, *e;
+	int i;
+	*out = '\0';
+	for (i = 0; i < idx && p; i++) {
+		p = strchr(p, ':');
+		if (p) p++;
+	}
+	if (!p) return;
+	e = strchr(p, ':');
+	if (e) { size_t n = (size_t)(e - p); if (n >= olen) n = olen - 1;
+	         memcpy(out, p, n); out[n] = '\0'; }
+	else switch_copy_string(out, p, olen);
+}
+
+static switch_status_t load_hook(mm_cfg_gen_t *g, const mm_cfg_rows_t *r,
+                                 char *errbuf, size_t errlen)
+{
+	uint32_t i;
+	mm_hook_cfg_t *h = &g->hook;
+
+	memset(h, 0, sizeof(*h));
+	if (!mm_cfg_section_on(r, "hook")) return SWITCH_STATUS_SUCCESS;
+	h->configured     = 1;
+	h->pool_size      = mm_cfg_int(r, "hook", "pool-size", 16);
+	h->worker_threads = mm_cfg_int(r, "hook", "worker-threads", 4);
+	h->queue_depth    = mm_cfg_int(r, "hook", "queue-depth", 1024);
+
+	if (mm_cfg_list_cap(r, MM_CFG_LIST_HOOK, MM_HOOK_POINT_MAX, errbuf, errlen)
+	    != SWITCH_STATUS_SUCCESS)
+		return SWITCH_STATUS_FALSE;
+
+	for (i = 0; i < r->list_count[MM_CFG_LIST_HOOK]; i++) {
+		const mm_cfg_row_list_t *row = &r->lists[MM_CFG_LIST_HOOK][i];
+		mm_hook_point_t pt = mm_hook_point_from_str(row->col[0]);
+		mm_hook_point_cfg_t *e;
+		char pol[16];
+
+		if (pt == MM_HOOK_POINT_MAX) {
+			switch_snprintf(errbuf, errlen, "cfg_hook: unknown point '%s'", row->col[0]);
+			return SWITCH_STATUS_FALSE;
+		}
+		e = &h->entries[pt];
+		switch_copy_string(e->driver, row->col[1], sizeof(e->driver));
+		switch_copy_string(e->url,    row->col[2], sizeof(e->url));
+
+		hook_tuple_str(row->col[3], 0, e->vendor, sizeof(e->vendor));
+		e->enabled               = hook_tuple_int(row->col[3], 1, 0);
+		e->timeout_ms            = hook_tuple_int(row->col[3], 2, 50);
+		e->connect_timeout_ms    = hook_tuple_int(row->col[3], 3, 20);
+		hook_tuple_str(row->col[3], 4, pol, sizeof(pol));
+		e->fail_open             = strcasecmp(pol, "closed") != 0;
+		e->fail_code             = hook_tuple_int(row->col[3], 5, 500);
+		e->breaker_threshold     = hook_tuple_int(row->col[3], 6, 5);
+		e->breaker_cooldown_secs = hook_tuple_int(row->col[3], 7, 30);
+		e->max_response_bytes    = hook_tuple_int(row->col[3], 8, 65536);
+		hook_tuple_str(row->col[3], 9, e->header_allowlist, sizeof(e->header_allowlist));
+
+		if (!e->enabled) continue;
+
+		/* Global constraint: a total cap below the connect cap means any call
+		 * needing a fresh connection can never succeed. Fail the generation
+		 * rather than ship a config that works only while the pool is warm. */
+		if (e->timeout_ms < e->connect_timeout_ms) {
+			switch_snprintf(errbuf, errlen,
+				"cfg_hook %s: timeout_ms (%d) < connect_timeout_ms (%d)",
+				mm_hook_point_name(pt), e->timeout_ms, e->connect_timeout_ms);
+			return SWITCH_STATUS_FALSE;
+		}
+		if (zstr(e->url)) {
+			switch_snprintf(errbuf, errlen, "cfg_hook %s: enabled with empty url",
+				mm_hook_point_name(pt));
+			return SWITCH_STATUS_FALSE;
+		}
+	}
+	return SWITCH_STATUS_SUCCESS;
+}
+
 /* Parse the bootstrap stub: the DSNs and propagation knobs. Redis params are
  * read separately and earlier, in mod_mmtel.c, because the Redis client must
  * be up before this function can reach its own last-good fallback. */
@@ -581,6 +674,8 @@ static switch_status_t build_from_rows(const mm_cfg_rows_t *rows, mm_cfg_gen_t *
 	load_stir(rows, &gen->stir, gen->pool);
 	load_imssf(rows, &gen->imssf);
 	load_ics(rows, &gen->ics);
+	if (load_hook(gen, rows, errbuf, errlen) != SWITCH_STATUS_SUCCESS)
+		return SWITCH_STATUS_FALSE;
 	gen->cfg_revision = rows->revision;
 	return SWITCH_STATUS_SUCCESS;
 }

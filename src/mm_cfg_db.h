@@ -27,6 +27,7 @@ typedef enum {
 	MM_CFG_LIST_ENUM_MAP,
 	MM_CFG_LIST_STIR_CERT,
 	MM_CFG_LIST_IMSSF_TRIGGER,
+	MM_CFG_LIST_HOOK,
 	MM_CFG_LIST_MAX
 } mm_cfg_list_id_t;
 

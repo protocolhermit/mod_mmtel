@@ -2,6 +2,7 @@
 #define MM_CONFIG_H
 #include <switch.h>
 #include "mm_redis.h"
+#include "mm_hook_plan.h"
 #include <openssl/evp.h>
 #include <openssl/x509.h>
 
@@ -135,6 +136,29 @@ typedef struct mm_ics_cfg {
 	char msc_server_trunk[64];    /* trusted I2 ingress sofia profile name; "" = I2 recognition off */
 } mm_ics_cfg_t;
 
+typedef struct {
+	int  enabled;
+	char driver[16];                /* "http" | "none"; "grpc" reserved */
+	char url[256];
+	char vendor[32];                /* config-supplied; never sniffed from the XML */
+	int  timeout_ms;
+	int  connect_timeout_ms;
+	int  fail_open;                 /* 1 = FAIL_OPEN (default), 0 = FAIL_CLOSED */
+	int  fail_code;
+	char header_allowlist[512];     /* comma-separated */
+	int  breaker_threshold;
+	int  breaker_cooldown_secs;
+	int  max_response_bytes;
+} mm_hook_point_cfg_t;
+
+typedef struct mm_hook_cfg {
+	int configured;                 /* <hook> section enabled */
+	int pool_size;
+	int worker_threads;
+	int queue_depth;
+	mm_hook_point_cfg_t entries[MM_HOOK_POINT_MAX];
+} mm_hook_cfg_t;
+
 typedef struct mm_cfg_gen {
 	switch_memory_pool_t *pool;
 	int refs;
@@ -147,6 +171,7 @@ typedef struct mm_cfg_gen {
 	mm_li_cfg_t li;                 /* SP10: lawful interception (X1/X2/X3) */
 	mm_imssf_cfg_t imssf;           /* SP11: IM-SSF DP event hook */
 	mm_ics_cfg_t ics;                /* ICS: I2 ingress trust config */
+	mm_hook_cfg_t hook;               /* external policy hook: per-point config */
 	char source[16];                /* "db" | "redis" */
 	char na_dsn[256];               /* DB connection string for number-analysis; Task 10 populates */
 	int  na_poll_secs;              /* na_config.revision poll cadence; 0 disables polling */

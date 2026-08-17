@@ -121,13 +121,25 @@ static const struct { const char *count_sql; const char *select_sql; } LIST_SQL[
 	[MM_CFG_LIST_IMSSF_TRIGGER] = {
 		"SELECT COUNT(*) FROM cfg_imssf_trigger",
 		"SELECT 0, dp FROM cfg_imssf_trigger ORDER BY dp" },
+	/* cols: 0=point 1=driver 2=url 3=vendor ; ints ride in seq-adjacent
+	 * params read separately. Four text columns is the shape limit
+	 * (MM_CFG_LIST_COLS), so the numeric knobs are packed into col[3] as a
+	 * colon-joined tuple rather than widening the row for one table. */
+	[MM_CFG_LIST_HOOK] = {
+		"SELECT COUNT(*) FROM cfg_hook",
+		"SELECT rowid, point, driver, url, "
+		"vendor||':'||enabled||':'||timeout_ms||':'||connect_timeout_ms||':'||"
+		"fail_policy||':'||fail_code||':'||breaker_threshold||':'||"
+		"breaker_cooldown_secs||':'||max_response_bytes||':'||header_allowlist "
+		"FROM cfg_hook ORDER BY point" },
 };
 
 /* Human-readable table names for the cap error message. Same order. */
 static const char *LIST_NAME[MM_CFG_LIST_MAX] = {
 	"cfg_emergency_number", "cfg_priority_namespace", "cfg_roaming_visited",
 	"cfg_li_endpoint", "cfg_announcement", "cfg_wildcard",
-	"cfg_lnp_map", "cfg_enum_map", "cfg_stir_cert", "cfg_imssf_trigger"
+	"cfg_lnp_map", "cfg_enum_map", "cfg_stir_cert", "cfg_imssf_trigger",
+	"cfg_hook"
 };
 
 switch_status_t mm_cfg_db_revision(const char *dsn, int64_t *out,

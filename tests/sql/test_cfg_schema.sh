@@ -63,4 +63,9 @@ check "announcements cover the ids the service logic needs" \
 	"SELECT COUNT(*) FROM cfg_announcement WHERE id IN ('barred','acr','busy','unavailable','spam');" \
 	"5"
 
+echo "-- cfg_hook table present with defaults"
+sqlite3 "$DB" "INSERT INTO cfg_hook (point) VALUES ('PRE_ANSWER');"
+got=$(sqlite3 "$DB" "SELECT timeout_ms||':'||fail_policy||':'||max_response_bytes FROM cfg_hook WHERE point='PRE_ANSWER';")
+[ "$got" = "50:open:65536" ] || { echo "FAIL cfg_hook defaults: $got"; exit 1; }
+
 echo "test_cfg_schema: all assertions passed"
