@@ -2281,6 +2281,82 @@ scenario_hook_response_size_cap() {
 	stop_fs; stop_hook_peer; stop_peer; stop_redis
 }
 
+# apply_fail_policy()'s FAIL_CLOSED branch (respond + hangup) never fires in any scenario
+# above -- they all rely on the default fail_policy='open'. Point the hook at a closed port
+# (127.0.0.1:1 refuses instantly, no timeout to wait out) with fail_policy='closed' so the
+# branch actually runs against a live channel. fail_code=486 reuses uac_expect_486.xml
+# (added for scenario_hook_reject) instead of a new sipp fixture for a code nothing else expects.
+scenario_hook_fail_closed() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	enable_hook PRE_ROUTING
+	sqlite3 "$CFG_DB" "UPDATE cfg_hook SET url='http://127.0.0.1:1/dead', fail_policy='closed', fail_code=486 WHERE point='PRE_ROUTING';"
+	expect_api "mmtel reload" "\+OK reloaded" "fail-closed config for PRE_ROUTING reloaded"
+	run_uac "+911140445001" "+911140445007" 0 term uac_expect_486.xml
+	expect_rc $? "FAIL_CLOSED: caller sees the configured 486"
+	expect_log "MM_HOOK point=PRE_ROUTING fail-closed code=486" "fail-closed path executed with the configured code"
+	disable_hooks
+	sqlite3 "$CFG_DB" "UPDATE cfg_hook SET url='', fail_policy='open', fail_code=500 WHERE point='PRE_ROUTING';"
+	stop_fs; stop_peer; stop_redis
+}
+
+# The circuit breaker's session-level behaviour -- an open breaker skipping the network call
+# entirely -- also never fires above.
+#
+# NOTE: mm_hook_init() seeds each point's breaker from mm_config_acquire() at module-load time
+# (src/mm_hook.c), but mod_mmtel_load() calls mm_hook_init() *before* the first
+# mm_config_load_and_swap() -- so that acquire always returns NULL and the breaker always gets
+# the hardcoded fallback (threshold=5, cooldown=30s), never whatever is sitting in cfg_hook.
+# Confirmed empirically: pointing this row at threshold=3/cooldown=3 and reloading still took
+# exactly 5 consecutive failures to trip. This is on top of the already-documented limitation
+# that a later reload can't retune a running breaker either. Since src/*.c is out of scope for
+# this fix, the scenario below asserts against the real fixed values (5, 30s) instead of trying
+# to override them.
+scenario_hook_breaker_trips_and_recovers() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	enable_hook PRE_ROUTING
+	sqlite3 "$CFG_DB" "UPDATE cfg_hook SET url='http://127.0.0.1:1/dead', fail_policy='closed', fail_code=486 WHERE point='PRE_ROUTING';"
+	expect_api "mmtel reload" "\+OK reloaded" "breaker config for PRE_ROUTING reloaded"
+
+	# 5 consecutive real (failing) network attempts trip the breaker closed -> open (hardcoded
+	# fallback threshold -- see NOTE above).
+	local i
+	for i in 1 2 3 4 5; do
+		run_uac "+911140445001" "+911140445007" 0 term uac_expect_486.xml
+		expect_rc $? "breaker warm-up call $i: fail-closed 486 while breaker still closed"
+	done
+	expect_log "MM_HOOK point=PRE_ROUTING breaker closed -> open" "breaker trips open after 5 consecutive failures"
+
+	# Load-bearing: once open, mm_hook_invoke() must never reach the driver. mm_hook_http_post's
+	# own curl failure log only fires on an actual attempt, so its count must NOT grow across a
+	# further call while the breaker is open -- this distinguishes "network attempt skipped" from
+	# "network attempt happened and failed the same way" (both look identical as a 486 to the caller).
+	local before_attempts after_attempts
+	before_attempts=$(grep -cE "MM_HOOK http error url=http://127.0.0.1:1/dead" "$LOG")
+	run_uac "+911140445001" "+911140445007" 0 term uac_expect_486.xml
+	expect_rc $? "breaker-open call: still fail-closed 486"
+	expect_log "MM_HOOK point=PRE_ROUTING fail-closed code=486 \(breaker-open\)" "breaker-open call short-circuits straight to the fail policy"
+	after_attempts=$(grep -cE "MM_HOOK http error url=http://127.0.0.1:1/dead" "$LOG")
+	if [ "$after_attempts" -eq "$before_attempts" ]; then
+		PASS=$((PASS+1)); echo "PASS: breaker-open call skipped the network entirely (no new http error logged)"
+	else
+		FAIL=$((FAIL+1)); echo "FAIL: breaker-open call still attempted the network ($before_attempts -> $after_attempts)"
+	fi
+
+	# Past the (hardcoded 30s) cooldown the breaker admits one probe (OPEN -> HALF_OPEN); the
+	# probe still fails against the dead address, so the call resolves via fail-closed without
+	# crashing or hanging.
+	sleep 31
+	run_uac "+911140445001" "+911140445007" 0 term uac_expect_486.xml
+	expect_rc $? "post-cooldown probe call: still resolves via fail-closed"
+	expect_log "MM_HOOK point=PRE_ROUTING breaker open -> half-open" "cooldown elapsed: breaker admits a probe"
+
+	disable_hooks
+	sqlite3 "$CFG_DB" "UPDATE cfg_hook SET url='', fail_policy='open', fail_code=500 WHERE point='PRE_ROUTING';"
+	stop_fs; stop_peer; stop_redis
+}
+
 scenario_ics_i2() {
 	gen_dnfile
 	start_redis; start_peer normal; start_fs
@@ -2323,7 +2399,7 @@ scenario_ics_i2_ect() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile profile_envelope hold hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject mps_charging_exempt_initial mps_charging_exempt_update mps_charging_4012_not_bypassed supp_profile cw_busy cw conf_config conf ics_i2_conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc srvcc_multislot srvcc_held_single srvcc_multi_handover srvcc_reverse srvcc_alerting srvcc_video srvcc_emergency srvcc_emergency_off tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork fa mcid cat cug ccbs_trigger ccbs_recall anchor_fork cfnrc tads hook_disabled_is_inert hook_pre_routing_context hook_applies_mutations hook_reject hook_forward_overrides_cdiv hook_malformed_applies_nothing hook_response_size_cap ics_i2 ics_i2_ect stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config ics_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription cluster_roundtrip cluster_moved cluster_nodedown cluster_single_regression cluster_dr_failover cluster_failback cluster_failback_scan cluster_failopen"
+ALL="load redis config analyze_dnset location plans profile profile_envelope hold hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject mps_charging_exempt_initial mps_charging_exempt_update mps_charging_4012_not_bypassed supp_profile cw_busy cw conf_config conf ics_i2_conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc srvcc_multislot srvcc_held_single srvcc_multi_handover srvcc_reverse srvcc_alerting srvcc_video srvcc_emergency srvcc_emergency_off tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork fa mcid cat cug ccbs_trigger ccbs_recall anchor_fork cfnrc tads hook_disabled_is_inert hook_pre_routing_context hook_applies_mutations hook_reject hook_forward_overrides_cdiv hook_malformed_applies_nothing hook_response_size_cap hook_fail_closed hook_breaker_trips_and_recovers ics_i2 ics_i2_ect stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config ics_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription cluster_roundtrip cluster_moved cluster_nodedown cluster_single_regression cluster_dr_failover cluster_failback cluster_failback_scan cluster_failopen"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done
