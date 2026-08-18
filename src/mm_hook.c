@@ -91,16 +91,200 @@ static void handle_release(int slot)
 	switch_mutex_unlock(G.mutex);
 }
 
+/* Job for the async worker pool. Just enough to re-find the channel and know
+ * which point fired -- everything else (headers, vars, user_data) is read
+ * fresh off the channel by the worker, not captured on the event thread.
+ *
+ * The reference brief's job struct also carried response_code/response_reason
+ * "for ON_RESPONSE context", but nothing populated them: the event carries no
+ * reliable, version-stable header/channel-var with the raw SIP status text in
+ * this FreeSWITCH build, and mm_hook_invoke() (below) has always hardcoded
+ * 0/NULL for those two mm_hook_json_build_request() args regardless of caller.
+ * Carrying two fields that are always zero is worse than not carrying them --
+ * it implies richness the code never delivers. mm_hook_json_build_request()
+ * still emits dialog_state ("early" vs "confirmed") from CF_ANSWERED, which is
+ * real, reliable ON_RESPONSE context. */
+typedef struct {
+	char            uuid[64];
+	mm_hook_point_t point;
+} mm_hook_job_t;
+
+/* Worker pool for the event-bound points (ON_RESPONSE, POST_DIAL). Separate
+ * from G: G is the curl handle pool + per-point stats, alive for the whole
+ * mm_hook_init()..mm_hook_shutdown() lifetime; W is strictly a subset of that
+ * lifetime (started at the end of init, stopped as the first step of
+ * shutdown) and is never touched by the synchronous invoke path. */
+static struct {
+	switch_queue_t   *queue;
+	switch_thread_t **threads;
+	int               nthreads;
+	int               running;
+	unsigned          queued, dropped;
+} W;
+
+static void *SWITCH_THREAD_FUNC hook_worker(switch_thread_t *th, void *obj)
+{
+	void *pop;
+	(void)th; (void)obj;
+	while (W.running) {
+		if (switch_queue_pop_timeout(W.queue, &pop, 500000) != SWITCH_STATUS_SUCCESS)
+			continue;
+		if (!pop) continue;
+		{
+			mm_hook_job_t *job = (mm_hook_job_t *)pop;
+			/* A vanished channel is expected, not exceptional: the call may
+			 * have torn down between the event and this worker picking the
+			 * job up (routine for POST_DIAL, which fires after teardown has
+			 * already started) -- locate() failing is a normal no-op, not a
+			 * warning-worthy condition. */
+			switch_core_session_t *sess = switch_core_session_locate(job->uuid);
+			if (sess) {
+				mm_cfg_gen_t *gen = mm_config_acquire();
+				if (gen) {
+					mm_hook_plan_t plan;
+					const char *xml = switch_channel_get_variable(
+						switch_core_session_get_channel(sess), "diameter_avp_User-Data");
+					/* Fire-and-forget by design (see mm_hook.h): both points
+					 * have already let the pipeline move on by the time this
+					 * runs, so the plan can mutate/log but nothing here gates
+					 * anything. */
+					if (mm_hook_invoke(sess, gen, job->point, xml, &plan)
+					    == SWITCH_STATUS_SUCCESS)
+						mm_hook_apply(sess, job->point, &plan);
+					mm_config_release(gen);
+				}
+				switch_core_session_rwunlock(sess);
+			} else {
+				/* Routine, not exceptional -- see the comment above. Worth a
+				 * DEBUG trace (not WARNING): silent drops here would otherwise
+				 * look indistinguishable from the dispatch/queue path never
+				 * running at all, which is a real "is this even wired up?"
+				 * question an operator will ask. POST_DIAL in particular loses
+				 * this race often (it fires after the channel has already
+				 * started tearing down; this codebase's own
+				 * mm_charging_on_hangup/mm_anchor_on_hangup avoid
+				 * switch_core_session_locate() at CHANNEL_HANGUP_COMPLETE for
+				 * exactly this reason, reading event headers instead). */
+				switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_DEBUG,
+					"MM_HOOK point=%s worker: channel %s already gone, dropping\n",
+					mm_hook_point_name(job->point), job->uuid);
+			}
+			free(job);
+		}
+	}
+	return NULL;
+}
+
+/* Async dispatch for the event-bound points. Runs ON the shared event thread,
+ * so it must do nothing but build a small struct and try to push it -- no
+ * mm_hook_invoke(), no JSON, no network I/O, no blocking wait. A full queue
+ * sheds the job (switch_queue_trypush never blocks) rather than stalling the
+ * caller: dropping async policy load always beats stalling call processing
+ * for every call in the system. */
+void mm_hook_dispatch_async(const char *session_uuid, mm_hook_point_t point)
+{
+	mm_hook_job_t *job;
+	if (!W.running || zstr(session_uuid)) return;
+
+	job = malloc(sizeof(*job));
+	if (!job) return;
+	switch_copy_string(job->uuid, session_uuid, sizeof(job->uuid));
+	job->point = point;
+
+	if (switch_queue_trypush(W.queue, job) != SWITCH_STATUS_SUCCESS) {
+		free(job);
+		switch_mutex_lock(G.stats_lock);
+		W.dropped++;
+		switch_mutex_unlock(G.stats_lock);
+		switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_WARNING,
+			"MM_HOOK async queue full, dropped %s\n", mm_hook_point_name(point));
+		return;
+	}
+	switch_mutex_lock(G.stats_lock);
+	W.queued++;
+	switch_mutex_unlock(G.stats_lock);
+}
+
+/* Both callbacks run on FreeSWITCH's shared event thread -- the thread every
+ * call in the system funnels through for event dispatch, not a per-call
+ * thread like the session thread the synchronous hook points run on.
+ * Blocking here for even one slow handler serializes every other call. They
+ * must do nothing but enqueue; switch_core_session_locate(), mm_hook_invoke()
+ * etc. all happen later, on a worker thread. */
+void mm_hook_on_progress(switch_event_t *event)
+{
+	const char *uuid = switch_event_get_header(event, "Unique-ID");
+	mm_hook_dispatch_async(uuid, MM_HOOK_ON_RESPONSE);
+}
+
+void mm_hook_on_hangup(switch_event_t *event)
+{
+	const char *uuid = switch_event_get_header(event, "Unique-ID");
+	mm_hook_dispatch_async(uuid, MM_HOOK_POST_DIAL);
+}
+
+static void worker_pool_start(int nthreads, int depth)
+{
+	int i;
+	switch_threadattr_t *attr;
+	W.nthreads = nthreads > 0 ? nthreads : 4;
+	switch_queue_create(&W.queue, (unsigned int)(depth > 0 ? depth : 1024), G.pool);
+	W.threads = switch_core_alloc(G.pool, sizeof(switch_thread_t *) * W.nthreads);
+	W.running = 1;
+	for (i = 0; i < W.nthreads; i++) {
+		switch_threadattr_create(&attr, G.pool);
+		switch_threadattr_detach_set(attr, 0);      /* joinable: stop() waits for it */
+		switch_threadattr_stacksize_set(attr, SWITCH_THREAD_STACKSIZE);
+		switch_thread_create(&W.threads[i], attr, hook_worker, NULL, G.pool);
+	}
+	switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_INFO,
+		"MM_HOOK async worker pool started threads=%d queue_depth=%d\n",
+		W.nthreads, depth > 0 ? depth : 1024);
+}
+
+/* Stops admitting new jobs, then joins every worker before returning. A
+ * worker mid mm_hook_invoke() finishes its current job (including releasing
+ * whatever curl handle it holds) before it re-checks W.running and exits, so
+ * by the time this returns no worker can still be touching a curl handle --
+ * the property mm_hook_shutdown() needs before it tears the curl pool down.
+ *
+ * This function itself relies on mod_mmtel.c's unbind-before-teardown
+ * convention: mod_mmtel_shutdown() unbinds mm_hook_on_progress/
+ * mm_hook_on_hangup (like every other event callback it owns) before calling
+ * mm_hook_shutdown() -> worker_pool_stop(). Once both unbinds return, the
+ * event thread can no longer reach mm_hook_dispatch_async(), so nothing can
+ * race this function's memset() of W with a concurrent read of W.running /
+ * W.queue from mm_hook_dispatch_async(). */
+static void worker_pool_stop(void)
+{
+	int i;
+	switch_status_t st;
+	if (!W.running) return;
+	W.running = 0;
+	for (i = 0; i < W.nthreads; i++)
+		if (W.threads[i]) switch_thread_join(&st, W.threads[i]);
+	if (W.queue) {
+		void *pop;
+		while (switch_queue_trypop(W.queue, &pop) == SWITCH_STATUS_SUCCESS)
+			free(pop);
+	}
+	memset(&W, 0, sizeof(W));
+}
+
 switch_status_t mm_hook_init(void)
 {
 	mm_cfg_gen_t *gen;
-	int i, n, p;
+	int i, n, p, worker_threads, queue_depth;
 
 	if (G.inited) return SWITCH_STATUS_SUCCESS;
 
 	gen = mm_config_acquire();
 	n = (gen && gen->hook.configured && gen->hook.pool_size > 0)
 	    ? gen->hook.pool_size : 16;
+	/* Read before gen is released below; worker_pool_start() runs after
+	 * G.inited is set, off this same generation. */
+	worker_threads = gen ? gen->hook.worker_threads : 0;
+	queue_depth    = gen ? gen->hook.queue_depth    : 0;
 
 	switch_core_new_memory_pool(&G.pool);
 	switch_mutex_init(&G.mutex,      SWITCH_MUTEX_NESTED, G.pool);
@@ -155,6 +339,8 @@ switch_status_t mm_hook_init(void)
 	G.inited = 1;
 	switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_INFO,
 		"MM_HOOK init pool=%d\n", n);
+
+	worker_pool_start(worker_threads, queue_depth);
 	return SWITCH_STATUS_SUCCESS;
 }
 
@@ -163,6 +349,17 @@ void mm_hook_shutdown(void)
 	int i, waited, busy = 0;
 
 	if (!G.inited) return;
+
+	/* Stop admitting async jobs and join every worker BEFORE the curl handles
+	 * below are touched: a worker mid mm_hook_invoke() is holding a handle
+	 * acquired from G.handles, and worker_pool_stop() guarantees that handle
+	 * is released (job finished) before it returns -- see its own comment.
+	 * Getting this the other way around (freeing curl handles first) is
+	 * exactly the shutdown race Task 4 already had to fix one level down: a
+	 * worker calling curl_easy_perform() on a handle that curl_easy_cleanup()
+	 * just tore down. */
+	worker_pool_stop();
+
 	G.inited = 0;   /* stop new acquisitions before we start tearing down */
 
 	/* Module unload only happens once FreeSWITCH has released every session

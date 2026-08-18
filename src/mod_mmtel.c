@@ -974,6 +974,11 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load)
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_li_on_hangup, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_ANSWER, NULL, mm_imssf_on_answer, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_imssf_on_hangup, NULL);
+	/* ON_RESPONSE / POST_DIAL (Task 10): these two run on FreeSWITCH's shared
+	 * event thread, so the bound functions only enqueue a job for the async
+	 * worker pool (mm_hook_init() already started it, above) -- see mm_hook.c. */
+	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_PROGRESS, NULL, mm_hook_on_progress, NULL);
+	switch_event_bind("mod_mmtel", SWITCH_EVENT_CHANNEL_HANGUP_COMPLETE, NULL, mm_hook_on_hangup, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CUSTOM, "sofia::transferor", mm_transfer_on_refer, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CUSTOM, "sofia::register",   mm_reg_on_register, NULL);
 	switch_event_bind("mod_mmtel", SWITCH_EVENT_CUSTOM, "sofia::unregister", mm_reg_on_register, NULL);
@@ -993,6 +998,12 @@ SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown)
 	switch_event_unbind_callback(mm_imssf_on_answer);
 	switch_event_unbind_callback(mm_imssf_on_hangup);
 	switch_event_free_subclass(MM_IMSSF_EVENT_SUBCLASS);
+	/* Unbind before mm_hook_shutdown() below stops the async worker pool: once
+	 * both callbacks are unbound, the shared event thread can no longer reach
+	 * mm_hook_dispatch_async(), which is what lets worker_pool_stop() memset
+	 * its state without racing a concurrent enqueue. */
+	switch_event_unbind_callback(mm_hook_on_progress);
+	switch_event_unbind_callback(mm_hook_on_hangup);
 	switch_event_unbind_callback(mm_transfer_on_refer);
 	switch_event_unbind_callback(mm_reg_on_register);
 	mm_charging_shutdown();   /* cancel pending quota tasks before this .so unmaps */

@@ -7,14 +7,20 @@ canned plan. A scenario that needs a different mode restarts the process
 (stop_hook_peer; start_hook_peer <newmode>), mirroring scenario_degraded's
 stop_peer/start_peer dance.
 
-Usage: hook_peer.py [continue|oir|reject|forward|malformed_crlf|garbage|huge]
+Usage: hook_peer.py [continue|oir|reject|forward|malformed_crlf|garbage|huge|hang]
 """
 import http.server
 import json
 import sys
+import time
 
 MODE = sys.argv[1] if len(sys.argv) > 1 else "continue"
 PORT = 8088
+# Task 10: simulates a hung/slow external service for the async worker pool's
+# load-bearing test (scenario_hook_async_never_blocks_event_thread). Long
+# enough that any accidental synchronous blocking of the event thread shows
+# up clearly against a baseline; short enough to keep the test suite fast.
+HANG_SECS = 4
 
 PLANS = {
     "continue": {"actions": [{"type": "CONTINUE"}]},
@@ -49,7 +55,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = self.rfile.read(n).decode("utf-8", "replace")
         print(body, flush=True)   # request JSON, one line per POST -> $HOOK_LOG
 
-        if MODE == "garbage":
+        if MODE == "hang":
+            time.sleep(HANG_SECS)
+            payload = json.dumps(PLANS["continue"]).encode()
+        elif MODE == "garbage":
             payload = b"this is not json"
         elif MODE == "huge":
             payload = json.dumps({"actions": [
@@ -65,4 +74,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    http.server.HTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+    # ThreadingHTTPServer, not HTTPServer: "hang" mode needs to hold several
+    # concurrent requests open (one per worker thread hitting it at once) --
+    # a single-threaded server would itself serialize them and the load-
+    # bearing async test (scenario_hook_async_never_blocks_event_thread)
+    # would measure the peer's own concurrency limit, not mod_mmtel's.
+    http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()

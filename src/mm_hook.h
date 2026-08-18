@@ -47,6 +47,13 @@ mm_hook_term_t  mm_hook_run(switch_core_session_t *session, mm_cfg_gen_t *gen,
 /* Async dispatch for the event-bound points; never blocks the caller. */
 void            mm_hook_dispatch_async(const char *session_uuid, mm_hook_point_t point);
 
+/* Event callbacks for ON_RESPONSE (CHANNEL_PROGRESS) and POST_DIAL
+ * (CHANNEL_HANGUP_COMPLETE). Bound in mod_mmtel.c. Both run on FreeSWITCH's
+ * shared event thread and must do nothing but enqueue via
+ * mm_hook_dispatch_async() -- see mm_hook.c for the load-bearing comment. */
+void            mm_hook_on_progress(switch_event_t *event);
+void            mm_hook_on_hangup(switch_event_t *event);
+
 /* Observability (Task 11). */
 void            mm_hook_status(switch_stream_handle_t *stream, mm_cfg_gen_t *gen);
 

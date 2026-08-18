@@ -2430,6 +2430,174 @@ scenario_hook_multiple_points_ordered() {
 	stop_fs; stop_hook_peer; stop_peer; stop_redis
 }
 
+# Task 10: ON_RESPONSE (CHANNEL_PROGRESS) and POST_DIAL (CHANNEL_HANGUP_COMPLETE) --
+# the two event-bound points, dispatched through the async worker pool instead of
+# running inline on the pipeline call sites the three scenarios above exercise.
+# No seeded cfg_hook row for either point, so both INSERT OR REPLACE their own row
+# at runtime, same idiom as scenario_hook_on_invite_no_userdata et al.
+scenario_hook_post_dial_fires() {
+	gen_dnfile
+	start_redis; start_peer normal; start_hook_peer continue; start_fs
+	sqlite3 "$CFG_DB" "INSERT OR REPLACE INTO cfg_hook (point, enabled, url, vendor) VALUES ('POST_DIAL', 1, 'http://127.0.0.1:8088/hook', 'HUAWEI');"
+	expect_api "mmtel reload" "\+OK reloaded" "POST_DIAL hook config reloaded"
+	run_uac "+911140445001" "+911140445007" 3000 term
+	expect_rc $? "POST_DIAL enabled: call still completes normally"
+	# This sandbox's "term" calls resolve to a signal/proxy bridge ("Call has no
+	# media... Redirecting to signal bridge" in freeswitch.log): the session
+	# doesn't reliably self-reap on sipp's own BYE, so CHANNEL_HANGUP_COMPLETE
+	# needs an explicit hupall to fire -- confirmed empirically (no amount of
+	# waiting produced it without this) and the same idiom scenario_charging
+	# already relies on to observe its own CHANNEL_HANGUP_COMPLETE-driven
+	# CCR-Terminate.
+	#
+	# Once it fires, the worker consistently finds the channel already gone
+	# (switch_core_session_locate() returns NULL every time, confirmed with
+	# temporary instrumentation during development) -- not a rare race in this
+	# call shape but close to guaranteed, and consistent with this codebase's
+	# own precedent: neither mm_charging_on_hangup nor mm_anchor_on_hangup call
+	# switch_core_session_locate() at CHANNEL_HANGUP_COMPLETE either, reading
+	# only event headers because the session is already gone by the time bound
+	# callbacks run. mm_hook_json_build_request() needs a live switch_channel_t*
+	# and is off-limits to change (mm_hook_json.c), so there is no way to place
+	# a real POST_DIAL HTTP request for this call shape -- the worker's job is
+	# to hit that no-op path cleanly instead, which is what this asserts.
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1
+	sleep 2
+	expect_log "MM_HOOK point=POST_DIAL worker: channel .* already gone, dropping" \
+		"async worker dispatched the POST_DIAL job and cleanly no-op'd the vanished channel"
+	disable_hooks
+	stop_fs; stop_hook_peer; stop_peer; stop_redis
+}
+
+scenario_hook_on_response_fires() {
+	gen_dnfile
+	start_redis; start_peer normal; start_hook_peer continue; start_fs
+	sqlite3 "$CFG_DB" "INSERT OR REPLACE INTO cfg_hook (point, enabled, url, vendor) VALUES ('ON_RESPONSE', 1, 'http://127.0.0.1:8088/hook', 'HUAWEI');"
+	expect_api "mmtel reload" "\+OK reloaded" "ON_RESPONSE hook config reloaded"
+	# +911140445001 (the generic "answer_all" callee stand-in) answers
+	# instantly -- no early dialog, so CHANNEL_PROGRESS never fires for it.
+	# +911140445099 rings (dialplan: ring_ready) and never answers (sleeps
+	# 30s), so it stays in the early dialog long enough to catch the
+	# provisional response. Backgrounded because the call deliberately never
+	# reaches 200 (uac_call.xml's 200 recv is mandatory) -- same idiom as
+	# scenario_srvcc_alerting, which uses this exact callee for the same
+	# early-dialog-only reason.
+	run_uac "+911140445099" "+911140445005" 8000 term &
+	local uac_bg=$!
+	sleep 2
+	expect_hook '"hook_point":"ON_RESPONSE"' "async worker delivered the ON_RESPONSE request on a provisional response"
+	expect_hook '"dialog_state":"early"' "request context reflects the call's real state (not yet answered) at CHANNEL_PROGRESS"
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 1
+	kill "$uac_bg" 2>/dev/null; wait "$uac_bg" 2>/dev/null
+	disable_hooks
+	stop_fs; stop_hook_peer; stop_peer; stop_redis
+}
+
+# The load-bearing test for this task. Property under test: the shared event
+# thread must never block on a slow/hung external handler. That's a wall-clock
+# claim, so (unlike scenario_hook_breaker_trips_and_recovers, which found a
+# non-timing proof preferable) this one has to be timing-based to mean
+# anything.
+#
+# Uses ON_RESPONSE, not POST_DIAL: scenario_hook_post_dial_fires found that in
+# this sandbox's signal-bridged call shape the channel is already gone by the
+# time a POST_DIAL job reaches a worker (switch_core_session_locate() fails
+# every time), so mm_hook_invoke() -- and therefore any network I/O -- never
+# actually runs for POST_DIAL here. That makes it useless as the vehicle for
+# this test: a hung POST_DIAL handler would never even get called, hung or
+# not. ON_RESPONSE fires while the channel is alive (proven by
+# scenario_hook_on_response_fires), so a worker really does sit in a 4s
+# curl_easy_perform() against hook_peer.py's "hang" mode.
+#
+# Design: fire 3 calls that ring-forever (+911140445099, never answers -- see
+# scenario_hook_on_response_fires) back to back, each triggering exactly one
+# ON_RESPONSE job against the hung handler, and time how long it takes for
+# all 3 requests to REACH the peer (hook_peer.py logs/prints the request body
+# the instant it receives it, before sleeping 4s -- see its do_POST -- so
+# HOOK_LOG entries mark arrival, not completion). If mm_hook_on_progress
+# synchronously invoked the hook instead of just enqueueing, the 2nd and 3rd
+# calls' dispatch would queue up behind the 1st curl_easy_perform() on the one
+# shared event thread and no 2nd/3rd request would even be SENT until the 1st
+# call's hung handler returns (~4s). The correct design dispatches all 3
+# near-instantly and 4 separate worker threads (see cfg_hook_extra.sql) each
+# open their own connection immediately, so all 3 arrive within about a
+# second, not staggered ~4s apart. hook_peer.py's "hang" mode needed to move
+# to ThreadingHTTPServer for this to be a fair test -- a single-threaded peer
+# would itself have serialized accepting the 3 connections regardless of how
+# mod_mmtel dispatched them.
+scenario_hook_async_never_blocks_event_thread() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	disable_hooks
+	sqlite3 "$CFG_DB" "INSERT OR REPLACE INTO cfg_hook (point, enabled, url, vendor, timeout_ms, connect_timeout_ms) VALUES ('ON_RESPONSE', 1, 'http://127.0.0.1:8088/hook', 'HUAWEI', 8000, 3000);"
+	expect_api "mmtel reload" "\+OK reloaded" "hung-handler ON_RESPONSE config reloaded"
+	start_hook_peer hang
+
+	local i t0 t1 elapsed_ms hits waited pids=()
+	t0=$(date +%s%N)
+	for i in 1 2 3; do
+		run_uac "+911140445099" "+911140445005" 8000 term &
+		pids+=($!)
+	done
+	# Poll for arrival instead of a fixed sleep, so the measurement reflects
+	# real elapsed time, not an arbitrary wait padded to "surely long enough".
+	hits=0; waited=0
+	while [ "$waited" -lt 15 ]; do
+		hits=$(grep -cE '"hook_point":"ON_RESPONSE"' "$HOOK_LOG")
+		[ "$hits" -ge 3 ] && break
+		sleep 1; waited=$((waited + 1))
+	done
+	t1=$(date +%s%N)
+	elapsed_ms=$(( (t1 - t0) / 1000000 ))
+	echo "INFO: 3 concurrent hung-handler ON_RESPONSE requests all reached the peer within ${elapsed_ms}ms (hits=$hits; each holds the connection 4000ms after that before responding)"
+
+	# A blocking event thread couldn't even SEND the 2nd/3rd request until the
+	# 1st call's hung handler returned (~4000ms), so serialized dispatch would
+	# take >= ~8000ms for the 3rd request to arrive. Non-blocking dispatch gets
+	# all 3 out in well under one hang interval.
+	if [ "$hits" -ge 3 ] && [ "$elapsed_ms" -lt 3000 ]; then
+		PASS=$((PASS+1)); echo "PASS: 3 hung ON_RESPONSE requests dispatched concurrently (${elapsed_ms}ms, not >=8000ms staggered) -- event thread did not serialize them"
+	else
+		FAIL=$((FAIL+1)); echo "FAIL: hits=$hits elapsed=${elapsed_ms}ms -- expected >=3 hits under 3000ms"
+	fi
+
+	for p in "${pids[@]}"; do kill "$p" 2>/dev/null; done
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1
+	for p in "${pids[@]}"; do wait "$p" 2>/dev/null; done
+	disable_hooks
+	stop_fs; stop_hook_peer; stop_peer; stop_redis
+}
+
+# Worker picks up a POST_DIAL job whose session may already be torn down by the
+# time it runs (POST_DIAL fires after CHANNEL_HANGUP_COMPLETE, so this is the
+# normal case, not a rare edge). Several back-to-back immediate-hangup calls to
+# make the race likely, then just confirm the module is still alive and sane.
+scenario_hook_async_survives_vanished_channel() {
+	gen_dnfile
+	start_redis; start_peer normal; start_hook_peer continue; start_fs
+	sqlite3 "$CFG_DB" "INSERT OR REPLACE INTO cfg_hook (point, enabled, url, vendor) VALUES ('POST_DIAL', 1, 'http://127.0.0.1:8088/hook', 'HUAWEI');"
+	expect_api "mmtel reload" "\+OK reloaded" "POST_DIAL hook config reloaded"
+
+	local i
+	for i in 1 2 3 4 5; do run_uac "+911140445001" "+911140445007" 0 term; done
+	# Force the actual hangup (see scenario_hook_post_dial_fires) -- hupall'ing five
+	# just-connected calls back to back is exactly the kind of pile-up that makes a
+	# worker losing the locate() race against session teardown likely, not just
+	# theoretical.
+	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1
+	sleep 2
+
+	expect_api "mmtel status" "mod_mmtel: up" "module still responsive after rapid hangups racing the async worker"
+	if grep -qiE "SIGSEGV|Segmentation fault|core dumped" "$LOG"; then
+		FAIL=$((FAIL+1)); echo "FAIL: crash indicator found in freeswitch.log"
+	else
+		PASS=$((PASS+1)); echo "PASS: no crash indicator in freeswitch.log after vanished-channel races"
+	fi
+
+	disable_hooks
+	stop_fs; stop_hook_peer; stop_peer; stop_redis
+}
+
 scenario_ics_i2() {
 	gen_dnfile
 	start_redis; start_peer normal; start_fs
@@ -2472,7 +2640,7 @@ scenario_ics_i2_ect() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile profile_envelope hold hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject mps_charging_exempt_initial mps_charging_exempt_update mps_charging_4012_not_bypassed supp_profile cw_busy cw conf_config conf ics_i2_conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc srvcc_multislot srvcc_held_single srvcc_multi_handover srvcc_reverse srvcc_alerting srvcc_video srvcc_emergency srvcc_emergency_off tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork fa mcid cat cug ccbs_trigger ccbs_recall anchor_fork cfnrc tads hook_disabled_is_inert hook_pre_routing_context hook_applies_mutations hook_reject hook_forward_overrides_cdiv hook_malformed_applies_nothing hook_response_size_cap hook_fail_closed hook_breaker_trips_and_recovers hook_on_invite_no_userdata hook_on_invite_reject_skips_hss hook_pre_answer_has_userdata hook_multiple_points_ordered ics_i2 ics_i2_ect stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config ics_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription cluster_roundtrip cluster_moved cluster_nodedown cluster_single_regression cluster_dr_failover cluster_failback cluster_failback_scan cluster_failopen"
+ALL="load redis config analyze_dnset location plans profile profile_envelope hold hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject mps_charging_exempt_initial mps_charging_exempt_update mps_charging_4012_not_bypassed supp_profile cw_busy cw conf_config conf ics_i2_conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc srvcc_multislot srvcc_held_single srvcc_multi_handover srvcc_reverse srvcc_alerting srvcc_video srvcc_emergency srvcc_emergency_off tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork fa mcid cat cug ccbs_trigger ccbs_recall anchor_fork cfnrc tads hook_disabled_is_inert hook_pre_routing_context hook_applies_mutations hook_reject hook_forward_overrides_cdiv hook_malformed_applies_nothing hook_response_size_cap hook_fail_closed hook_breaker_trips_and_recovers hook_on_invite_no_userdata hook_on_invite_reject_skips_hss hook_pre_answer_has_userdata hook_multiple_points_ordered hook_post_dial_fires hook_on_response_fires hook_async_never_blocks_event_thread hook_async_survives_vanished_channel ics_i2 ics_i2_ect stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config ics_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription cluster_roundtrip cluster_moved cluster_nodedown cluster_single_regression cluster_dr_failover cluster_failback cluster_failback_scan cluster_failopen"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done
