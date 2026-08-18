@@ -104,6 +104,10 @@ One translation unit per concern under [`src/`](../src). Roles:
 | [`mm_li.c`](../src/mm_li.c) | Lawful intercept: warrant check, X2 (IRI) events, X3 (CC) media fork. |
 | [`mm_imssf.c`](../src/mm_imssf.c) | IM-SSF CAMEL detection-point event emission. |
 | [`mm_crc16.c`](../src/mm_crc16.c) | CRC16 for Redis Cluster key→slot hashing. |
+| [`mm_hook.c`](../src/mm_hook.c) | External policy hook driver: curl-handle pool + HTTP POST, circuit breaker wiring, async worker pool for the event-bound points, and applying a validated plan's actions to the channel. |
+| [`mm_hook_plan.c`](../src/mm_hook_plan.c) | Pure plan model + validation rules (terminal-action rule, header-name/CRLF checks, `mmtel_*` namespace guard, per-point action legality). FreeSWITCH-free and JSON-free, same reasoning as `mm_cfg_blob.c`, so it compiles and tests standalone. |
+| [`mm_hook_json.c`](../src/mm_hook_json.c) | cJSON marshalling: builds the hook request body from a session + config, parses a handler's response into a plan (enforcing validate-then-execute). |
+| [`mm_hook_breaker.c`](../src/mm_hook_breaker.c) | Consecutive-failure circuit breaker, one instance per hook point; time is a parameter rather than read internally so the cooldown is testable without sleeping. |
 
 mod_diameter ([`../../mod_diameter/src`](../../mod_diameter/src)):
 `mod_diameter.c` (app/API), `dm_config.c` (dictionary + app/command/AVP templates),
@@ -125,26 +129,36 @@ mmtel_inbound(direction=term)
   3. Derive served IMPU  (term: Request-URI | orig: P-Asserted-Identity), canonicalise
   4. Emergency/MPS classify (mm_emerg_classify)
   5. Lawful-intercept warrant check (mm_li_check); if hit -> set liid, emit setup IRI (X2)
-  6. Profile fetch (mm_profile_get -> Sh/HSS + Redis cache); on-hss-failure policy applies
-  7. Number analysis on caller + callee (mm_analysis_run); export mmtel_* channel vars
-  8. term only: ENUM/LNP resolve (mm_resolve_run); re-analyse on RN if ported
-  9. Roaming classify (mm_roam_classify) -> policy + anchor decision
- 10. term + vs_enabled: STIR verify inbound Identity -> mmtel_verstat (non-blocking)
- 11. term + spam_configured: reputation check -> announce / reroute / reject
- 12. Barring/ACR verdict (mm_services_check_barring); emergency/MPS bypass.
+  6. Hook ON_INVITE (mm_hook_run): served IMPU known, Sh dip has not happened yet ->
+     user_data omitted; a REJECT/DROP here saves the HSS round trip entirely
+  7. Profile fetch (mm_profile_get -> Sh/HSS + Redis cache); on-hss-failure policy applies
+  8. Number analysis on caller + callee (mm_analysis_run); export mmtel_* channel vars
+  9. term only: ENUM/LNP resolve (mm_resolve_run); re-analyse on RN if ported
+ 10. Roaming classify (mm_roam_classify) -> policy + anchor decision
+ 11. term + vs_enabled: STIR verify inbound Identity -> mmtel_verstat (non-blocking)
+ 12. term + spam_configured: reputation check -> announce / reroute / reject
+ 13. Hook PRE_ROUTING (mm_hook_run): the primary integration point -- profile,
+     analysis, ENUM/LNP, roaming, STIR verstat are all known; barring/routing have not run
+ 14. Barring/ACR verdict (mm_services_check_barring); emergency/MPS bypass.
      reject -> announcement + respond 433/603 + hangup + IRI + IM-SSF(ss) ; return
- 13. dry_run -> return here (probe mode, no side effects)
- 14. Registration gating: busy snapshot, mm_reg_dialog_incr()
- 15. Anchor decision: mm_anchor_needs | roam.needs_anchor | LI CC
+ 15. dry_run -> return here (probe mode, no side effects)
+ 16. Registration gating: busy snapshot, mm_reg_dialog_incr()
+ 17. Anchor decision: mm_anchor_needs | roam.needs_anchor | LI CC
         -> set mmtel_anchor=1, PRBT/RBT vars, mm_li_cc_attach() (X3 media fork)
- 16. CONF: if R-URI is the conference factory -> mm_supp_conf_route(); return
- 17. orig + as_enabled: STIR sign -> mmtel_identity (Identity header for egress)
- 18. IM-SSF setup DP (mm_imssf_fire)
- 19. Route (mm_services_route): apply CDIV/OIR, pick target, bridge toward S-CSCF
+ 18. CONF: if R-URI is the conference factory -> mm_supp_conf_route(); return
+ 19. orig + as_enabled: STIR sign -> mmtel_identity (Identity header for egress)
+ 20. IM-SSF setup DP (mm_imssf_fire)
+ 21. Hook PRE_ANSWER (mm_hook_run): last synchronous moment before hand-off to
+     routing -- not a pre-200-OK gate (FEATURES.md §3.24); once the far leg is
+     bridged mod_mmtel cannot hold its own SIP response
+ 22. Route (mm_services_route): apply CDIV/OIR, pick target, bridge toward S-CSCF
 ```
 
-Everything after step 12's verdict runs only for allowed, non-probe calls. Each
-exit path releases the config generation reference.
+Everything after step 14's verdict runs only for allowed, non-probe calls. Each
+exit path releases the config generation reference. `ON_RESPONSE` and
+`POST_DIAL` are not in this synchronous listing — they are event-bound
+notifications fired from FreeSWITCH event handlers, not pipeline steps; see
+§5.
 
 ---
 
@@ -164,6 +178,8 @@ housekeeping. Bindings registered at load
 | `CHANNEL_HANGUP_COMPLETE` | `mm_reg_on_hangup` | Decrement the active-dialog counter. |
 | `CHANNEL_HANGUP_COMPLETE` | `mm_li_on_hangup` | LI release IRI. |
 | `CHANNEL_HANGUP_COMPLETE` | `mm_imssf_on_hangup` | IM-SSF disconnect DP. |
+| `CHANNEL_PROGRESS` | `mm_hook_on_progress` | External policy hook `ON_RESPONSE`: enqueues onto the `mm_hook` worker pool, never blocks the event thread. |
+| `CHANNEL_HANGUP_COMPLETE` | `mm_hook_on_hangup` | External policy hook `POST_DIAL`: fire-and-forget enqueue, same worker pool. |
 | `CUSTOM sofia::transferor` | `mm_transfer_on_refer` | ECT: handle in-dialog `REFER`. |
 | `CUSTOM sofia::register` / `unregister` / `expire` | `mm_reg_on_register` | Registrar state sync. |
 | `CUSTOM sofia::mmtel::imssf` (reserved subclass) | — | IM-SSF emitted events. |
@@ -245,6 +261,7 @@ Observability: `mmtel ha probe` forces a probe; `mmtel status` reports
 | **One file per concern** | Small, reviewable units; TDD per sub-project. | More files; cross-cutting flows (the pipeline) span many of them. |
 | **Emergency/MPS bypass barring by default** | Regulatory: priority calls must not be blocked by subscriber barring. | Operators must *opt in* to charge emergency (`charge="true"`). |
 | **STIR verstat non-blocking** | A verification failure stamps `mmtel_verstat` but does not drop the call. | Terminating-UE verstat delivery into P-Asserted-Identity is deferred (privacy coordination with OIR/TIR). |
+| **External policy via HTTP/JSON hook** | Vendor schema knowledge (Huawei ATS9900 Sh extensions) leaves C entirely — mod_mmtel forwards raw XML + call context and executes the structured plan an external handler returns; see [`HSS_UDA_MMTEL_XML.md`](HSS_UDA_MMTEL_XML.md) §7. | A new network dependency in the call path at three synchronous pipeline points, bounded by `timeout_ms`, a per-point circuit breaker, and a configurable fail-policy (`FAIL_OPEN` default). |
 
 ---
 
@@ -260,8 +277,8 @@ Observability: `mmtel ha probe` forces a probe; `mmtel status` reports
 **ESL / fs_cli APIs** (`mmtel <subcmd>` — [`mod_mmtel.c:330`](../src/mod_mmtel.c)):
 `status`, `anchors`, `reload`, `flush_cache [impu]`, `analyze <number> …`,
 `mwi <impu> …`, `register`/`unregister`/`reg <impu>`, `emerg`, `stir sign|verify`,
-`roam`, `li`, `imssf test`, `ha probe`. mod_diameter exposes `diameter` (status
-/ request) similarly.
+`roam`, `li`, `imssf test`, `hook test <point>`, `ha probe`. mod_diameter
+exposes `diameter` (status / request) similarly.
 
 **Channel-variable contract (selected).** Inputs read by the pipeline:
 `caller_id_number`, `sip_req_uri`/`destination_number`, `sip_P-Asserted-Identity`,

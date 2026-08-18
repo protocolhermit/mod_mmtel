@@ -1,0 +1,145 @@
+// mmtel_hook.proto — normative schema for mod_mmtel's external policy hook.
+//
+// STATUS: NOT COMPILED BY THE v1 BUILD. mod_mmtel's Makefile does not invoke
+// protoc on this file, and no generated code from it is linked into
+// mod_mmtel.so. v1 ships HTTP/JSON only (see "Decisions" table,
+// docs/superpowers/specs/2026-08-15-mmtel-external-policy-hook-design.md
+// §2): there is no usable C gRPC library — upstream gRPC has no
+// first-class C API — so a gRPC driver would mean embedding C++ or a shim
+// into a pure-C FreeSWITCH module. libcurl is already a system dependency
+// and finally pays down a debt deferred three times (STIR x5u, xml_curl,
+// LNP/ENUM external).
+//
+// This file exists so both transports share one source of truth: it is
+// the schema an eventual `grpc` driver (the reserved slot in
+// mm_hook_driver_t, src/mm_hook.h) would implement, and the reference
+// handlers under contrib/hook-handlers/ would generate stubs from. It is
+// kept in sync with the real JSON wire format by review discipline, not by
+// codegen — there is no build step that checks the two haven't drifted.
+//
+// Verified against the actual C implementation as of Tasks 1-12
+// (external-policy-hook branch, HEAD dd15890) before writing this file:
+//   - CallContext's field names (session_uuid, direction, served_impu,
+//     caller_e164, ...) are exactly the bare JSON keys
+//     mm_hook_json_build_request() (src/mm_hook_json.c) emits. This was not
+//     always true: an early Task 3 draft accidentally prefixed these keys
+//     with "mmtel_" before the fix landed. The bare names here are
+//     deliberate and field-tested, not an oversight this proto papers over.
+//   - HookPoint enum names (ON_INVITE, PRE_ROUTING, ...) match both the
+//     mm_hook_point_t C enum (src/mm_hook_plan.h) and the literal strings
+//     mm_hook_point_name() emits into the "hook_point" JSON field and the
+//     cfg_hook.point primary key (sql/cfg_schema.sql) — one vocabulary,
+//     three representations.
+//   - The Action catalogue (HeaderMutation/CallControlAction/
+//     ChannelVarAction/BodyAction ops) matches the mm_hook_act_t values in
+//     src/mm_hook_plan.c one for one, including which ops are terminal.
+//   - ADD_BODY_PART / MODIFY_SDP (BodyAction) are reserved here exactly as
+//     in the JSON contract: mm_hook_plan_validate() accepts them, but
+//     mm_hook_apply() logs and ignores them rather than executing anything
+//     (spec §4.4) — bypass_media=true means mod_mmtel does not own the SDP.
+//
+// The JSON wire format actually spoken by v1 is a flattened projection of
+// this schema: each Action becomes one JSON object with a "type"
+// discriminator naming the oneof arm's operation directly (e.g.
+// "MODIFY_HEADER", "EXPORT_VARIABLE", "REJECT") rather than a nested
+// oneof — that flattened shape reads better hand-written, which is what
+// handler authors actually do. See mm_hook_json.c / mm_hook_plan.c for the
+// C-side parse/build and docs/FEATURES.md §3.24 for the full JSON example.
+
+syntax = "proto3";
+package mmtel.hook.v1;
+
+service MmtelHook {
+  rpc Evaluate(HookRequest) returns (ActionPlan);
+}
+
+enum HookPoint {
+  HOOK_POINT_UNSPECIFIED = 0;
+  ON_INVITE    = 1;
+  PRE_ROUTING  = 2;
+  PRE_ANSWER   = 3;
+  ON_RESPONSE  = 4;
+  POST_DIAL    = 5;
+}
+
+message CallContext {
+  string session_uuid = 1;
+  string direction    = 2;   // "orig" | "term"
+  string sip_method   = 3;
+  string dialog_state = 4;
+  string served_impu  = 5;
+  string caller_e164  = 6;
+  string callee_e164  = 7;
+  string call_category = 8;
+  string node_id      = 9;
+  int64  timestamp_ms = 10;
+  map<string, string> headers      = 11;
+  map<string, string> channel_vars = 12;
+  // ON_RESPONSE only
+  uint32 response_code   = 13;
+  string response_reason = 14;
+}
+
+message UserDataPayload {
+  string vendor  = 1;        // config-supplied, not sniffed
+  string raw_xml = 2;
+}
+
+message HookRequest {
+  HookPoint       hook_point   = 1;
+  uint32          hook_version = 2;
+  CallContext     call_context = 3;
+  UserDataPayload user_data    = 4;
+}
+
+message HeaderMutation {
+  enum Op { OP_UNSPECIFIED = 0; ADD = 1; MODIFY = 2; REMOVE = 3; }
+  Op     op      = 1;
+  string name    = 2;
+  string value   = 3;
+  string regex   = 4;
+  string replace = 5;
+}
+
+message CallControlAction {
+  enum Op {
+    OP_UNSPECIFIED = 0; CONTINUE = 1; DROP = 2; REJECT = 3;
+    FORWARD = 4; REDIRECT = 5; PLAY_MEDIA_THEN_CONTINUE = 6;
+  }
+  Op     op     = 1;
+  uint32 code   = 2;
+  string reason = 3;
+  string target = 4;
+  string media  = 5;
+}
+
+message ChannelVarAction {
+  enum Op { OP_UNSPECIFIED = 0; SET = 1; EXPORT = 2; }
+  Op     op    = 1;
+  string key   = 2;
+  string value = 3;
+}
+
+// Reserved, not implemented in v1 (see file header and design spec §4.4).
+// mod_mmtel runs bypass_media=true by architectural design; a plan
+// containing one of these gets logged and ignored, not rejected, so a
+// handler written against a future version degrades rather than breaking.
+message BodyAction {
+  enum Op { OP_UNSPECIFIED = 0; ADD_BODY_PART = 1; MODIFY_SDP = 2; }
+  Op     op           = 1;
+  string content_type = 2;
+  string body         = 3;
+}
+
+message Action {
+  oneof action {
+    HeaderMutation    header  = 1;
+    CallControlAction control = 2;
+    ChannelVarAction  var     = 3;
+    BodyAction        body    = 4;
+  }
+}
+
+message ActionPlan {
+  repeated Action actions = 1;
+}

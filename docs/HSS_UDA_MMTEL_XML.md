@@ -265,3 +265,49 @@ in §2 for `mm_profile_parse()` to find them.
   3GPP simservs counterpart, currently placed unnamespaced among the standard
   elements; §5 gives the schema-safe extension-point placement if strict XSD
   conformance is ever required.
+- A document with **no** `simservs` element anywhere — the case §1 describes
+  as falling back to an empty profile — is no longer purely discarded: it now
+  also reaches an external handler intact via the policy hook's `raw_xml`
+  field. See §7.
+
+## 7. The no-`simservs` case is no longer a dead end
+
+§1 describes what `mm_profile_parse()` does when a document has no
+`simservs` element anywhere: it falls back to treating the raw root as the
+body, every service lookup misses, and the call proceeds on an empty
+profile. That parser behavior is unchanged — **and it is still correct**,
+because as of the external policy hook (`docs/superpowers/specs/2026-08-15-mmtel-external-policy-hook-design.md`,
+implemented in `src/mm_hook.c`/`mm_hook_json.c`), `mm_profile_parse()` is no
+longer the only consumer of that AVP.
+
+At every hook point except `ON_INVITE` (which fires before the Sh dip, so
+there is nothing to forward yet — see the note at the end of this section),
+`mm_hook_json_build_request()` reads the same `diameter_avp_User-Data`
+channel variable `mm_profile.c` reads and forwards it **verbatim**, as
+`user_data.raw_xml`, to whatever handler is configured — regardless of
+whether it contains a `simservs` element the C parser can find. This is the
+intended path for the fuller Huawei ATS9900
+payload the hook design spec's §1 describes: a SOAP envelope carrying the
+XCAP `MMTelServices` tree, `urn:ietf:params:xml:ns:common-policy` rulesets,
+CAMEL and billing blocks, and the
+`http://www.huawei.com/IMS/ATS9900/extension` namespace — none of which
+`mm_profile_parse()` understands, and none of which it needs to anymore.
+
+**This is deliberately not a reason to extend `mm_profile_parse()`.** The
+whole point of the hook design (§1 of the hook design spec) is that vendor
+schema knowledge stays out of C entirely — the ruleset grammar behind that
+payload is large, vendor-controlled, and will change without this project's
+involvement. A document with no recognizable `simservs` still parses to an
+empty profile *for mod_mmtel's own supplementary-service engine*
+(`mm_services.c` — CDIV, barring, OIR, etc. still see nothing), but the raw
+document is no longer silently dropped: an external handler configured at
+`cfg_hook` gets the full, unparsed payload and can act on it (see
+[FEATURES.md §3.24](FEATURES.md#324-external-policy-hooks) for the action
+catalogue it can return).
+
+One asymmetry worth stating plainly: `ON_INVITE` fires *before* the Sh dip,
+so `user_data` is omitted there regardless of what the document contains.
+The other four points — `PRE_ROUTING`, `PRE_ANSWER`, and the async
+`ON_RESPONSE`/`POST_DIAL` (which read the same channel variable from their
+worker-pool job, `src/mm_hook.c`) — all carry `raw_xml` once the profile has
+been fetched.

@@ -43,6 +43,7 @@ enhancement, the SRVCC-variants completion, and ICS are merged to `master`.
    21. [IM-SSF legacy IN/CAMEL hook](#321-im-ssf-legacy-incamel-hook)
    22. [ICS: T-ADS + I2/Gm CS-origination](#322-ics-t-ads--i2gm-cs-origination)
    23. [HA clustering + geo-redundancy/DR](#323-ha-clustering--geo-redundancydr)
+   24. [External policy hooks](#324-external-policy-hooks)
 4. [Call-scenario flow diagrams](#4-call-scenario-flow-diagrams)
 5. [Configuration quick reference](#5-configuration-quick-reference)
 6. [Accepted limitations summary](#6-accepted-limitations-summary)
@@ -1378,6 +1379,134 @@ diagram.
 
 ---
 
+### 3.24 External policy hooks
+
+**Spec:** `docs/superpowers/specs/2026-08-15-mmtel-external-policy-hook-design.md`.
+
+**Implementation** (`src/mm_hook.c`/`.h` — driver, curl pool, breaker wiring,
+worker pool, channel application; `src/mm_hook_plan.c`/`.h` — pure plan model
+and validation, FreeSWITCH-free and JSON-free so it tests standalone;
+`src/mm_hook_json.c`/`.h` — cJSON request/response marshalling;
+`src/mm_hook_breaker.c`/`.h` — the circuit breaker): lets vendor-specific
+policy (Huawei Sh/UDA XML extensions the module never parses — see
+[HSS_UDA_MMTEL_XML.md](HSS_UDA_MMTEL_XML.md) §7) be evaluated by an external
+HTTP handler that returns a structured action plan.
+
+**Five hook points**, three synchronous (can gate the call) and two
+event-bound (cannot):
+
+| Point | Pipeline position (§2 numbering) | Character | `user_data` present? |
+|---|---|---|---|
+| `ON_INVITE` | After the served IMPU and LI check, before the Sh fetch | Synchronous | No — the Sh dip has not happened yet |
+| `PRE_ROUTING` | After number analysis/ENUM/roaming/STIR verstat/spam, before the barring verdict | Synchronous, the primary integration point | Yes |
+| `PRE_ANSWER` | Immediately before `mm_services_route()` bridges | Synchronous, last hand-off moment | Yes |
+| `ON_RESPONSE` | `CHANNEL_PROGRESS` event (18x) + the existing `CHANNEL_HANGUP_COMPLETE` bind (final non-2xx) | Async, event-bound | Yes |
+| `POST_DIAL` | Alongside `CHANNEL_HANGUP_COMPLETE`, after teardown | Async, event-bound, fire-and-forget | Yes |
+
+**`PRE_ANSWER` is not a pre-200-OK gate.** This is the detail most likely to
+be misread: FreeSWITCH event handlers are notifications, not interceptors —
+once the far leg is bridged, mod_mmtel cannot hold its own SIP response.
+`PRE_ANSWER` is the *last synchronous moment before hand-off*, not a way to
+intercept the callee's answer. The name is kept for contract familiarity;
+this is the correction to read before assuming otherwise.
+
+**Action catalogue.** Call control (terminal): `CONTINUE`, `DROP`, `REJECT`
+(code 400–699), `FORWARD` (sets `mmtel_hook_forward`, which `mm_services_route()`
+prefers over its own CDIV target), `REDIRECT` (302 default), `PLAY_MEDIA_THEN_CONTINUE`.
+Header mutation (non-terminal): `ADD_HEADER`/`MODIFY_HEADER`/`REMOVE_HEADER`,
+mapped onto the same `sip_h_<name>`/`sip_rh_<name>` idiom `mm_services.c`
+already uses, so hook-set headers behave identically to ones the pipeline
+sets itself; `MODIFY_HEADER` supports a literal `value` or a `regex`+`replace`
+pair against PCRE. Channel variables (non-terminal): `SET_VARIABLE` (A-leg
+only) and `EXPORT_VARIABLE` (survives the bridge into the B-leg and the CDR).
+`ADD_BODY_PART`/`MODIFY_SDP` are parsed and validated but always logged and
+ignored in this build — `bypass_media=true` means mod_mmtel does not own the
+SDP; see the reserved messages in [`proto/mmtel_hook.proto`](../proto/mmtel_hook.proto).
+
+**Single-terminal-action rule.** Actions execute strictly in array order;
+mod_mmtel never reorders or deduplicates. Exactly one terminal action may
+appear, and it ends the plan — actions after it are logged and ignored. An
+absent terminal action means implicit `CONTINUE` (a telemetry-only plan needs
+no boilerplate). A **second** terminal action makes the whole plan malformed.
+
+**Validate-then-execute — and its explicit limit.** The entire plan is
+parsed and validated (`mm_hook_plan_validate()`) before any action runs; one
+malformed action means **zero** actions apply and the fail-policy engages.
+This is *not* a rollback guarantee once execution begins: a
+`switch_channel_set_variable` failure mid-plan is logged and the plan
+continues rather than unwinding earlier actions. "Atomic" here means
+all-or-nothing *validation*, not distributed-transaction semantics — nothing
+in this design promises to undo a header already written.
+
+**Fail policy** is per hook point (`cfg_hook.fail_policy`). `FAIL_OPEN`
+(default) proceeds as if no plan were returned; `FAIL_CLOSED` rejects with
+`fail_code` (default 500). Mirrors the existing `on-hss-failure`/
+`on-ocs-failure` shape.
+
+**Circuit breaker** (`mm_hook_breaker.c`), one instance per hook point so a
+broken handler at one point doesn't trip the others: after
+`breaker_threshold` consecutive failures (default 5) the breaker opens and
+hooks are skipped entirely — fail-policy applied directly, no network call —
+for `breaker_cooldown_secs` (default 30), after which a single probe request
+either re-closes it or restarts the cooldown. Without this, a hung handler
+makes every call pay the full `timeout_ms`.
+
+**Security boundaries** (design spec §9 — the handler is a network peer and
+its response is untrusted input):
+
+- **Header injection.** Names are validated against RFC 3261 `token`
+  grammar; values are rejected if they contain CR or LF — a handler cannot
+  inject a whole header block through one value.
+- **Response size.** Hard-capped in the curl write callback
+  (`max_response_bytes`).
+- **Channel-variable namespace.** Keys colliding with `mmtel_*` are rejected
+  unless prefixed `mmtel_hook_*`, so a handler cannot overwrite
+  `mmtel_served_impu` or similar pipeline state.
+- **SSRF.** `url` is operator-configured in the database, never derived from
+  call or profile content.
+- **Outbound PII.** `header_allowlist` defaults to four headers, not every
+  header on the channel; the raw XML necessarily carries subscriber data, so
+  the hook channel must be treated as carrying PII and secured accordingly
+  (TLS, network segmentation).
+- **`FORWARD`/`REDIRECT` targets** reach the dialplan — a compromised
+  handler can redirect calls. Inherent to the feature; the endpoint must be
+  operator-controlled and network-restricted.
+
+**Config** (`cfg_hook` table + `hook` module scalars — DB-only, no XML
+equivalent):
+
+```sql
+INSERT INTO cfg_hook (point, enabled, driver, url, vendor, timeout_ms,
+                       connect_timeout_ms, fail_policy, fail_code,
+                       header_allowlist, breaker_threshold,
+                       breaker_cooldown_secs, max_response_bytes) VALUES
+  ('PRE_ROUTING', 1, 'http', 'http://127.0.0.1:8088/hook', 'HUAWEI',
+   50, 20, 'open', 500, 'From,To,P-Asserted-Identity,Privacy', 5, 30, 65536);
+```
+
+Full parameter reference: [CONFIGURATION.md §2.15](CONFIGURATION.md#215-hook--external-policy-hook).
+With no `cfg_hook` rows enabled, the feature is fully inert.
+
+**API:** `mmtel hook test <point>` issues a synthetic request (fixed minimal
+`call_context`, not derived from a live call) against the configured
+endpoint and prints the request, the raw response, and the parsed plan — it
+calls the driver directly, bypassing the breaker and the live counters so a
+manual diagnostic never perturbs `mmtel status`. `mmtel status` gains a
+`hook:` block, per point: `enabled`, `driver`, `breaker=closed|open|half-open`,
+`trips`, `calls`, `fail`, `timeout`, `rejected`, and `avg_ms`/`max_ms`
+(average is over successful calls only, excluding timeouts, so it reflects
+the warm-path latency the config note above describes) — plus pool-wide
+`queued`/`dropped` counters for the async worker pool.
+
+**Accepted limitation:** reference handlers (Go/Python, under
+`contrib/hook-handlers/`) are a separate follow-on plan, written after this
+one landed — this plan delivers the C-side engine and the JSON contract
+only. `tests/peer/hook_peer.py` is a canned-response stub for integration
+testing, not a starting point for a reference handler: it deliberately does
+no XML parsing.
+
+---
+
 ## 4. Call-scenario flow diagrams
 
 ### 4.1 Originating call (allowed)
@@ -1790,6 +1919,7 @@ full two-source model.
 | `<im-ssf>` | Opt-in | Legacy IN/CAMEL hook | [§3.21](#321-im-ssf-legacy-incamel-hook) |
 | `<ics>` (+ `cs-gateway` setting) | Opt-in | T-ADS + I2/Gm | [§3.22](#322-ics-t-ads--i2gm-cs-origination) |
 | `<registration>` | Opt-in (defaults exist) | Multi-device registration | [§3.15](#315-registration-state--multi-device-forking) |
+| `cfg_hook` (DB-only, no XML) | Opt-in, per hook point | External policy hooks | [§3.24](#324-external-policy-hooks) |
 
 Every opt-in element is **inert by presence**: omitting it produces
 byte-identical behavior to a build that never implemented that sub-project —
@@ -1827,4 +1957,5 @@ and in the per-sub-project sections of [HANDOFF.md](../HANDOFF.md). Summary:
 | Registration | REGISTER read-modify-write is not atomic across concurrent re-REGISTERs; P-Associated-URI/GRUU are unavailable from a real SIP REGISTER in this environment (API-only) |
 | Media | An announcement blocks the session thread for its clip duration (accepted since announcements are opt-in per clip) |
 | Testing | The sandbox drives an on-box SIP loopback; a genuine UAC `BYE` releasing a real (non-loopback) call end-to-end remains the one recommended follow-up integration test |
+| Hooks | `PRE_ANSWER` is not a pre-200-OK gate — event handlers are notifications, not interceptors; validate-then-execute means all-or-nothing *validation*, not rollback of an action already applied; reference Go/Python handlers are a separate follow-on plan |
 

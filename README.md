@@ -11,7 +11,7 @@ Design spec: `docs/superpowers/specs/2026-07-12-mod-mmtel-phase1-design.md`.
 
 ## Dependencies
 
-    sudo apt-get install -y libhiredis-dev redis-server sipp
+    sudo apt-get install -y libhiredis-dev libcurl4-openssl-dev redis-server sipp
     # plus mod_diameter built and installed (sibling repo)
 
 ## Build and Install

@@ -651,6 +651,79 @@ migrated `seq` values, since that order **is** the routing/matching policy.
 See [`docs/samples/mmtel-legacy-full.xml`](samples/mmtel-legacy-full.xml) for
 an example of the full legacy XML format this tool consumes.
 
+### 2.15 `hook` — external policy hook
+
+`cfg_param` rows under `section='hook'` (three module-wide scalars), plus a
+dedicated `cfg_hook` table — one row per interception point, keyed by
+`point`. There is no XML equivalent to migrate from: this feature landed
+after the DB-config split, so it is DB-native from day one.
+
+**Module-wide scalars** (`cfg_param`, `section='hook'`):
+
+| Param | Type | Default | Purpose |
+|-------|------|---------|---------|
+| `pool-size` | int | `16` | Size of the pre-initialised libcurl easy-handle pool, shared via one `CURLSH` with connection reuse — needed to have any chance of hitting the warm-path latency budget below. |
+| `worker-threads` | int | `4` | Threads in the `mm_hook` async worker pool that services `ON_RESPONSE`/`POST_DIAL`. |
+| `queue-depth` | int | `1024` | Bound on the async dispatch queue. A full queue drops the request and increments a counter rather than blocking the shared FreeSWITCH event thread — shedding async policy load is always preferable to stalling call processing. |
+
+**`cfg_hook`** — one row per hook point (`point` ∈ `ON_INVITE`, `PRE_ROUTING`,
+`PRE_ANSWER`, `ON_RESPONSE`, `POST_DIAL` — the same names the C
+`mm_hook_point_t` enum and the JSON `hook_point` field use). **Absent or
+`enabled=0` rows leave that point completely inert.**
+
+| Column | Type | Default | Purpose |
+|--------|------|---------|---------|
+| `point` | text (PK) | — | Which pipeline point this row configures. |
+| `enabled` | int | `0` | Master switch for this point. |
+| `driver` | text | `http` | `http` (libcurl) or `none`. A `grpc` slot is reserved in the driver vtable but unimplemented in v1 — see [`proto/mmtel_hook.proto`](../proto/mmtel_hook.proto). |
+| `url` | text | `''` | Handler endpoint. Operator-configured only — never derived from call or profile content (this is what keeps the SSRF surface closed; see design spec §9). |
+| `vendor` | text | `STANDARD_3GPP` | Sent verbatim in the request's `user_data.vendor` field. A configuration value, not sniffed from the XML — mod_mmtel makes no claim about content it does not parse. |
+| `timeout_ms` | int | `50` | **A safety cap, not the latency target.** See the note below. |
+| `connect_timeout_ms` | int | `20` | TCP-connect ceiling for a cold connection. |
+| `fail_policy` | text | `open` | `open` (`FAIL_OPEN`: proceed as if no plan) or `closed` (`FAIL_CLOSED`: reject with `fail_code`). |
+| `fail_code` | int | `500` | SIP response code used when `fail_policy=closed` and the hook fails or times out. |
+| `header_allowlist` | text | `From,To,P-Asserted-Identity,Privacy` | Comma-separated allow-list of headers forwarded in the request. Bounds the payload and keeps PII out by default — the request carries *only* these headers, never every header on the channel. |
+| `breaker_threshold` | int | `5` | Consecutive failures before the circuit breaker opens (`0` disables the breaker). |
+| `breaker_cooldown_secs` | int | `30` | How long the breaker stays open before admitting one probe request. |
+| `max_response_bytes` | int | `65536` | Hard cap enforced in the curl write callback — a handler returning an unbounded body cannot exhaust module memory. |
+
+```sql
+INSERT INTO cfg_hook (point, enabled, driver, url, vendor, timeout_ms,
+                       connect_timeout_ms, fail_policy, fail_code,
+                       header_allowlist, breaker_threshold,
+                       breaker_cooldown_secs, max_response_bytes) VALUES
+  ('PRE_ROUTING', 1, 'http', 'http://127.0.0.1:8088/hook', 'HUAWEI',
+   50, 20, 'open', 500, 'From,To,P-Asserted-Identity,Privacy', 5, 30, 65536);
+INSERT INTO cfg_param (section, name, value) VALUES
+  ('hook', 'pool-size',      '16'),
+  ('hook', 'worker-threads', '4'),
+  ('hook', 'queue-depth',    '1024');
+```
+
+**`timeout_ms` is a safety cap, not the latency target.** The 5–10ms figure
+sometimes quoted for this feature is a same-rack, keepalive-warm, non-TLS
+expectation — reachable only once a call's request reuses a pooled
+connection instead of paying DNS + TCP connect + TLS on the first packet.
+`timeout_ms` (default 50ms) is the ceiling that must accommodate an
+occasional cold connect (`connect_timeout_ms`, default 20ms) plus request
+and response; it is not achievable across a WAN, with per-call TLS
+negotiation, or with a handler that itself makes blocking downstream calls.
+`mmtel status` reports observed `avg_ms`/`max_ms` per hook point precisely so
+this is measured, not assumed.
+
+**A generation is rejected at load when `timeout_ms < connect_timeout_ms`** —
+that combination guarantees any call needing a fresh connection fails, so
+`mm_config_load_and_swap()` refuses the generation the same way
+`mm_cfg_list_cap()` refuses one with an over-cap list, rather than silently
+loading a hook that can never succeed on a cold connection.
+
+With no `cfg_hook` rows enabled, the feature is fully inert and mod_mmtel
+behaves exactly as it does without this table. See
+[FEATURES.md §3.24](FEATURES.md#324-external-policy-hooks) for the request/
+response contract and the action catalogue, and
+[`proto/mmtel_hook.proto`](../proto/mmtel_hook.proto) for the normative
+schema (not compiled into this build).
+
 ---
 
 ## 3. `diameter.conf` reference (mod_diameter)
