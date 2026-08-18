@@ -1419,9 +1419,17 @@ already uses, so hook-set headers behave identically to ones the pipeline
 sets itself; `MODIFY_HEADER` supports a literal `value` or a `regex`+`replace`
 pair against PCRE. Channel variables (non-terminal): `SET_VARIABLE` (A-leg
 only) and `EXPORT_VARIABLE` (survives the bridge into the B-leg and the CDR).
-`ADD_BODY_PART`/`MODIFY_SDP` are parsed and validated but always logged and
-ignored in this build — `bypass_media=true` means mod_mmtel does not own the
-SDP; see the reserved messages in [`proto/mmtel_hook.proto`](../proto/mmtel_hook.proto).
+`ADD_BODY_PART` (non-terminal) attaches a MIME part to the outbound INVITE by
+pushing a stacked `sip_multipart` channel variable (`"<content-type>:<body>"`),
+FreeSWITCH's real multipart-INVITE mechanism (`sofia_media_get_multipart()`).
+`MODIFY_SDP` (non-terminal) is
+**not** an SDP rewrite: `bypass_media=true` means mod_mmtel does not own the
+SDP. It requests a media tap by sink token, which forces the full-media anchor
+(the same trigger an `iri+cc` intercept warrant uses) and records to
+`<media-sink-dir>/<token>-<uuid>.wav`; with no `media-sink-dir` configured the
+tap logs a gap and the call is unaffected. Both are legal only at `ON_INVITE`,
+`PRE_ROUTING`, and `PRE_ANSWER` — FreeSWITCH supports multipart on the outbound
+INVITE only, and the anchor decision is taken once, right after `PRE_ROUTING`.
 
 **Single-terminal-action rule.** Actions execute strictly in array order;
 mod_mmtel never reorders or deduplicates. Exactly one terminal action may

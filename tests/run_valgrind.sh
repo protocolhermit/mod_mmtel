@@ -139,6 +139,27 @@ sipp 127.0.0.1:5080 -sf "$DIR/sipp/uac_call.xml" -inf /tmp/mm_fs/uac_hook4.csv \
 	-m 1 -l 1 -timeout 60s -p 5087 >/dev/null 2>&1
 $FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2
 
+# body_part / media_tap: the two body-action shapes. body_part allocates a
+# multipart channel variable per part; media_tap forces the full-media anchor
+# and starts a recorder, a materially different teardown path than every other
+# hook plan here (which all stay on bypass media).
+kill "$HOOK" 2>/dev/null; sleep 1
+python3 "$DIR/peer/hook_peer.py" body_part >"$HOOK_LOG" 2>&1 & HOOK=$!
+sleep 1
+printf 'SEQUENTIAL\n+911140445001;+911140445007;3000;term\n' > /tmp/mm_fs/uac_hook4b.csv
+sipp 127.0.0.1:5080 -sf "$DIR/sipp/uac_call.xml" -inf /tmp/mm_fs/uac_hook4b.csv \
+	-m 1 -l 1 -timeout 60s -p 5098 >/dev/null 2>&1
+$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2
+
+kill "$HOOK" 2>/dev/null; sleep 1
+python3 "$DIR/peer/hook_peer.py" media_tap >"$HOOK_LOG" 2>&1 & HOOK=$!
+sleep 1
+mkdir -p /tmp/mm_fs/hook/tap
+printf 'SEQUENTIAL\n+911140445001;+911140445007;4000;term\n' > /tmp/mm_fs/uac_hook4c.csv
+sipp 127.0.0.1:5080 -sf "$DIR/sipp/uac_call.xml" -inf /tmp/mm_fs/uac_hook4c.csv \
+	-m 1 -l 1 -timeout 60s -p 5099 >/dev/null 2>&1
+$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2
+
 # garbage: not-JSON body -- proves the parse-reject cleanup path doesn't leak
 # the response buffer. fail-open lets the call continue.
 kill "$HOOK" 2>/dev/null; sleep 1

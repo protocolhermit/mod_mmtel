@@ -674,6 +674,7 @@ change.
 | `pool-size` | int | `16` | Size of the pre-initialised libcurl easy-handle pool, shared via one `CURLSH` with connection reuse — needed to have any chance of hitting the warm-path latency budget below. |
 | `worker-threads` | int | `4` | Threads in the `mm_hook` async worker pool that services `ON_RESPONSE`/`POST_DIAL`. |
 | `queue-depth` | int | `1024` | Bound on the async dispatch queue. A full queue drops the request and increments a counter rather than blocking the shared FreeSWITCH event thread — shedding async policy load is always preferable to stalling call processing. |
+| `media-sink-dir` | string | `""` | Directory for `MODIFY_SDP` media taps, written as `<dir>/<token>-<uuid>.wav`. Empty (the default) leaves the tap inert: the action still validates and still forces the full-media anchor, but no recording starts and the gap is logged. Hot-reloadable. |
 
 **`cfg_hook`** — one row per hook point (`point` ∈ `ON_INVITE`, `PRE_ROUTING`,
 `PRE_ANSWER`, `ON_RESPONSE`, `POST_DIAL` — the same names the C
@@ -706,7 +707,8 @@ INSERT INTO cfg_hook (point, enabled, driver, url, vendor, timeout_ms,
 INSERT INTO cfg_param (section, name, value) VALUES
   ('hook', 'pool-size',      '16'),
   ('hook', 'worker-threads', '4'),
-  ('hook', 'queue-depth',    '1024');
+  ('hook', 'queue-depth',    '1024'),
+  ('hook', 'media-sink-dir', '/var/lib/mmtel/hook-taps');
 ```
 
 **`timeout_ms` is a safety cap, not the latency target.** The 5–10ms figure

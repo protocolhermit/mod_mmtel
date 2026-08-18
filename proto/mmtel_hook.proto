@@ -33,10 +33,12 @@
 //   - The Action catalogue (HeaderMutation/CallControlAction/
 //     ChannelVarAction/BodyAction ops) matches the mm_hook_act_t values in
 //     src/mm_hook_plan.c one for one, including which ops are terminal.
-//   - ADD_BODY_PART / MODIFY_SDP (BodyAction) are reserved here exactly as
-//     in the JSON contract: mm_hook_plan_validate() accepts them, but
-//     mm_hook_apply() logs and ignores them rather than executing anything
-//     (spec §4.4) — bypass_media=true means mod_mmtel does not own the SDP.
+//   - ADD_BODY_PART / MODIFY_SDP (BodyAction) are implemented as of
+//     2026-08-18. ADD_BODY_PART attaches a MIME part to the outbound INVITE
+//     (content_type + body). MODIFY_SDP is NOT an SDP rewrite: mod_mmtel runs
+//     bypass_media=true and does not own the SDP. It requests a media tap,
+//     carrying a sink token in `body`, which forces the full-media anchor and
+//     records to <media-sink-dir>/<token>-<uuid>.wav.
 //
 // The JSON wire format actually spoken by v1 is a flattened projection of
 // this schema: each Action becomes one JSON object with a "type"
@@ -123,10 +125,11 @@ message ChannelVarAction {
   string value = 3;
 }
 
-// Reserved, not implemented in v1 (see file header and design spec §4.4).
-// mod_mmtel runs bypass_media=true by architectural design; a plan
-// containing one of these gets logged and ignored, not rejected, so a
-// handler written against a future version degrades rather than breaking.
+// ADD_BODY_PART: content_type + body are used as-is.
+// MODIFY_SDP: `body` carries a sink TOKEN, not SDP text -- see the file header.
+// The field is not renamed because that would be a breaking wire change to a
+// message whose op was never implemented under the old meaning.
+// Both are legal only at ON_INVITE / PRE_ROUTING / PRE_ANSWER.
 message BodyAction {
   enum Op { OP_UNSPECIFIED = 0; ADD_BODY_PART = 1; MODIFY_SDP = 2; }
   Op     op           = 1;
