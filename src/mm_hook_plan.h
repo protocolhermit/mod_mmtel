@@ -82,9 +82,11 @@ int             mm_hook_act_legal_at(mm_hook_act_t a, mm_hook_point_t p);
 int             mm_hook_header_name_ok(const char *n);  /* RFC 3261 token */
 int             mm_hook_value_ok(const char *v);        /* no CR, no LF */
 int             mm_hook_var_key_ok(const char *k);      /* mmtel_* reserved */
-/* ADD_BODY_PART's content type: token "/" token. Spliced into a
- * sip_mp_<content-type> channel-variable name, so it is validated, not
- * sanitised. */
+/* ADD_BODY_PART's content type: token "/" token. Spliced verbatim into a
+ * "<content-type>:<body>" pair pushed onto the stacked sip_multipart
+ * channel variable (see apply_one() in mm_hook.c), so it is validated, not
+ * sanitised -- and must stay colon-free, since apply_one() relies on that
+ * to split correctly. */
 int             mm_hook_content_type_ok(const char *s);
 /* MODIFY_SDP's sink token: alnum/'-'/'_' only, max 64. Becomes part of a
  * filesystem path, so '/', '\' and '.' are refused -- ".." traversal is

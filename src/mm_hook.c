@@ -653,17 +653,19 @@ static void apply_one(switch_core_session_t *session, const mm_hook_action_t *a)
 		switch_channel_export_variable(ch, a->name, a->value, SWITCH_EXPORT_VARS_VARIABLE);
 		break;
 
-	case MM_HOOK_ACT_ADD_BODY_PART:
-		/* FreeSWITCH's documented multipart idiom: sip_multipart turns the
-		 * outbound INVITE into multipart/mixed, and one sip_mp_<content-type>
-		 * variable supplies each part -- the body-level analogue of the
-		 * sip_h_<name> trick ADD_HEADER uses above. */
-		switch_channel_set_variable(ch, "sip_multipart", "true");
-		switch_snprintf(var, sizeof(var), "sip_mp_%s", a->name);
-		switch_channel_set_variable(ch, var, a->value);
+	case MM_HOOK_ACT_ADD_BODY_PART: {
+		/* FreeSWITCH's real multipart mechanism (sofia_media_get_multipart(),
+		 * mod_sofia/sofia_media.c): every channel variable literally named
+		 * sip_multipart, stacked, each "content-type:body". mm_hook_content_type_ok()
+		 * already guarantees a->name has no colon, so the split lands exactly
+		 * between content-type and body even if the body itself contains one. */
+		char part[MM_HOOK_NAME_MAX + MM_HOOK_VALUE_MAX + 2];
+		switch_snprintf(part, sizeof(part), "%s:%s", a->name, a->value);
+		switch_channel_add_variable_var_check(ch, "sip_multipart", part, SWITCH_FALSE, SWITCH_STACK_PUSH);
 		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_DEBUG,
 			"MM_HOOK body-part ct=%s\n", a->name);
 		break;
+	}
 
 	case MM_HOOK_ACT_MODIFY_SDP:
 		/* Only records the request. mod_mmtel.c reads this variable in the
