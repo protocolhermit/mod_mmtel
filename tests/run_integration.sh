@@ -4,14 +4,25 @@ set -u
 FS_CLI=/usr/local/freeswitch/bin/fs_cli
 LOG=/tmp/mm_fs/log/freeswitch.log
 PEER_LOG=/tmp/mm_fs/peer.log
+HOOK_LOG=/tmp/mm_fs/hook.log
 DIR="$(cd "$(dirname "$0")" && pwd)"
 STIR_DIR="${STIR_DIR:-/tmp/mm_fs/stir}"
 VENV="$DIR/../../mod_diameter/tests/peer/venv"
 REDIS_PORT=6390
-PASS=0; FAIL=0; PEER_PID=""; REDIS_PID=""
+CFG_DB="${CFG_DB:-/tmp/mm_fs/db/mmtel_cfg.db}"
+PASS=0; FAIL=0; PEER_PID=""; REDIS_PID=""; HOOK_PID=""
 
 start_peer() { pkill -f mmtel_peer.py 2>/dev/null; sleep 1; "$VENV/bin/python" "$DIR/peer/mmtel_peer.py" "$1" >"$PEER_LOG" 2>&1 & PEER_PID=$!; sleep 2; }
 stop_peer()  { [ -n "$PEER_PID" ] && { kill "$PEER_PID" 2>/dev/null; sleep 2; kill -9 "$PEER_PID" 2>/dev/null; }; wait "$PEER_PID" 2>/dev/null; PEER_PID=""; }
+start_hook_peer() { pkill -f hook_peer.py 2>/dev/null; sleep 1; rm -f "$HOOK_LOG"; python3 "$DIR/peer/hook_peer.py" "${1:-continue}" >"$HOOK_LOG" 2>&1 & HOOK_PID=$!; sleep 1; }
+stop_hook_peer()  { [ -n "$HOOK_PID" ] && { kill "$HOOK_PID" 2>/dev/null; sleep 1; kill -9 "$HOOK_PID" 2>/dev/null; }; wait "$HOOK_PID" 2>/dev/null; HOOK_PID=""; }
+expect_hook() { if grep -qE "$1" "$HOOK_LOG"; then PASS=$((PASS+1)); echo "PASS: $2";
+                else FAIL=$((FAIL+1)); echo "FAIL: $2 (missing: $1)"; fi; }
+# Turns a hook point on against the sandbox's seeded cfg_hook row and picks up the change
+# via the unconditional-rebuild path ("mmtel reload"), matching scenario_config's pattern.
+enable_hook() { sqlite3 "$CFG_DB" "UPDATE cfg_hook SET enabled=1, url='http://127.0.0.1:8088/hook', vendor='HUAWEI' WHERE point='$1';"
+                expect_api "mmtel reload" "\+OK reloaded" "hook config for $1 reloaded"; }
+disable_hooks() { sqlite3 "$CFG_DB" "UPDATE cfg_hook SET enabled=0;"; api "mmtel reload" >/dev/null; }
 start_redis() { redis-cli -p $REDIS_PORT shutdown nosave 2>/dev/null; sleep 0.5; redis-server --port $REDIS_PORT --save '' --appendonly no >/tmp/mm_fs/redis.log 2>&1 & REDIS_PID=$!; sleep 1; }
 stop_redis()  { [ -n "$REDIS_PID" ] && kill "$REDIS_PID" 2>/dev/null; wait "$REDIS_PID" 2>/dev/null; REDIS_PID=""; }
 rcli()        { redis-cli -p $REDIS_PORT "$@"; }
@@ -2175,6 +2186,101 @@ scenario_tads() {
 	mv "$F.bak" "$F"
 }
 
+# External policy hook (PRE_ROUTING). cfg_hook_extra.sql seeds a PRE_ROUTING row pointed at
+# 127.0.0.1:8088 with enabled=0, so every scenario here starts inert and turns itself on with
+# enable_hook, then disable_hooks at the end so later scenarios see the sandbox default.
+scenario_hook_disabled_is_inert() {
+	gen_dnfile
+	start_redis; start_peer normal; start_hook_peer continue; start_fs
+	run_uac "+911140445001" "+911140445007" 3000 term
+	expect_rc $? "hook disabled: call completes normally"
+	[ ! -s "$HOOK_LOG" ] && { PASS=$((PASS+1)); echo "PASS: hook disabled -> peer never received a request"; } \
+		|| { FAIL=$((FAIL+1)); echo "FAIL: hook fired while disabled"; }
+	stop_fs; stop_hook_peer; stop_peer; stop_redis
+}
+
+scenario_hook_pre_routing_context() {
+	gen_dnfile
+	start_redis; start_peer normal; start_hook_peer continue; start_fs
+	enable_hook PRE_ROUTING
+	run_uac "+911140445001" "+911140445007" 3000 term
+	expect_rc $? "PRE_ROUTING enabled: call still completes (CONTINUE plan)"
+	expect_hook '"hook_point":"PRE_ROUTING"' "request carries the firing hook point"
+	expect_hook '"hook_version":1'           "request carries the wire version"
+	expect_hook '"session_uuid"'             "request carries the session uuid"
+	disable_hooks
+	stop_fs; stop_hook_peer; stop_peer; stop_redis
+}
+
+scenario_hook_applies_mutations() {
+	gen_dnfile
+	start_redis; start_peer normal; start_hook_peer oir; start_fs
+	enable_hook PRE_ROUTING
+	run_uac "+911140445001" "+911140445007" 3000 term
+	expect_rc $? "OIR plan: call completes"
+	expect_log 'MM_CALLEE got=\+911140445001 .*privacy=id .*pai=\+911123456789' \
+		"handler's ADD_HEADER Privacy/P-Asserted-Identity reached the far end"
+	disable_hooks
+	stop_fs; stop_hook_peer; stop_peer; stop_redis
+}
+
+scenario_hook_reject() {
+	gen_dnfile
+	start_redis; start_peer normal; start_hook_peer reject; start_fs
+	enable_hook PRE_ROUTING
+	run_uac "+911140445001" "+911140445007" 0 term uac_expect_486.xml
+	expect_rc $? "REJECT plan: caller sees the handler's 486"
+	disable_hooks
+	stop_fs; stop_hook_peer; stop_peer; stop_redis
+}
+
+scenario_hook_forward_overrides_cdiv() {
+	gen_dnfile
+	start_redis; start_peer normal; start_hook_peer forward; start_fs
+	enable_hook PRE_ROUTING
+	# bob (+911140445002) has a CFU to +911140445050 in mmtel_peer.py's PROFILES; the hook's
+	# FORWARD (to +911140445070) must win.
+	run_uac "+911140445002" "+911140445007" 2000 term
+	expect_rc $? "FORWARD plan: call completes"
+	expect_log "MM_HOOK route target overridden by hook: sip:\+911140445070" \
+		"hook FORWARD target chosen over the resolved route"
+	expect_log "MM_CALLEE got=\+911140445070" "egress INVITE reached the hook's target, not bob's own device"
+	if grep -qE "MM_CALLEE got=\+911140445050" "$LOG"; then
+		FAIL=$((FAIL+1)); echo "FAIL: call was routed to bob's CFU target instead of the hook FORWARD"
+	else
+		PASS=$((PASS+1)); echo "PASS: bob's CFU target was not dialed"
+	fi
+	disable_hooks
+	stop_fs; stop_hook_peer; stop_peer; stop_redis
+}
+
+scenario_hook_malformed_applies_nothing() {
+	gen_dnfile
+	start_redis; start_peer normal; start_hook_peer malformed_crlf; start_fs
+	enable_hook PRE_ROUTING
+	run_uac "+911140445001" "+911140445007" 3000 term
+	expect_rc $? "malformed (CRLF) plan: FAIL_OPEN still lets the call complete"
+	expect_log "MM_HOOK point=PRE_ROUTING plan rejected: crlf-in-value" "malformed plan rejected at validation, not applied"
+	if grep -qE "MM_CALLEE got=\+911140445001 .*X-Bad" "$LOG"; then
+		FAIL=$((FAIL+1)); echo "FAIL: CRLF-injected header reached the far end"
+	else
+		PASS=$((PASS+1)); echo "PASS: CRLF-injected header did not reach the far end"
+	fi
+	disable_hooks
+	stop_fs; stop_hook_peer; stop_peer; stop_redis
+}
+
+scenario_hook_response_size_cap() {
+	gen_dnfile
+	start_redis; start_peer normal; start_hook_peer huge; start_fs
+	enable_hook PRE_ROUTING
+	run_uac "+911140445001" "+911140445007" 3000 term
+	expect_rc $? "oversized response refused: call still completes (FAIL_OPEN)"
+	expect_log "MM_HOOK point=PRE_ROUTING fail-open" "oversized response treated as a handler failure, not truncated into a plan"
+	disable_hooks
+	stop_fs; stop_hook_peer; stop_peer; stop_redis
+}
+
 scenario_ics_i2() {
 	gen_dnfile
 	start_redis; start_peer normal; start_fs
@@ -2217,7 +2323,7 @@ scenario_ics_i2_ect() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile profile_envelope hold hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject mps_charging_exempt_initial mps_charging_exempt_update mps_charging_4012_not_bypassed supp_profile cw_busy cw conf_config conf ics_i2_conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc srvcc_multislot srvcc_held_single srvcc_multi_handover srvcc_reverse srvcc_alerting srvcc_video srvcc_emergency srvcc_emergency_off tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork fa mcid cat cug ccbs_trigger ccbs_recall anchor_fork cfnrc tads ics_i2 ics_i2_ect stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config ics_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription cluster_roundtrip cluster_moved cluster_nodedown cluster_single_regression cluster_dr_failover cluster_failback cluster_failback_scan cluster_failopen"
+ALL="load redis config analyze_dnset location plans profile profile_envelope hold hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject mps_charging_exempt_initial mps_charging_exempt_update mps_charging_4012_not_bypassed supp_profile cw_busy cw conf_config conf ics_i2_conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc srvcc_multislot srvcc_held_single srvcc_multi_handover srvcc_reverse srvcc_alerting srvcc_video srvcc_emergency srvcc_emergency_off tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork fa mcid cat cug ccbs_trigger ccbs_recall anchor_fork cfnrc tads hook_disabled_is_inert hook_pre_routing_context hook_applies_mutations hook_reject hook_forward_overrides_cdiv hook_malformed_applies_nothing hook_response_size_cap ics_i2 ics_i2_ect stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config ics_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription cluster_roundtrip cluster_moved cluster_nodedown cluster_single_regression cluster_dr_failover cluster_failback cluster_failback_scan cluster_failopen"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

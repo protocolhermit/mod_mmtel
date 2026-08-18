@@ -236,6 +236,21 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 			}
 		}
 
+		/* External policy FORWARD outranks both the ENUM/LNP-resolved target and
+		 * the subscriber's own CDIV rules: the operator configured the hook, the
+		 * subscriber did not. Scheme is stripped for the same reason as the ENUM
+		 * branch above -- the gateway dial-string wants a bare addr-spec. */
+		const char *hook_fwd = switch_channel_get_variable(channel, "mmtel_hook_forward");
+		if (!zstr(hook_fwd)) {
+			const char *addr = hook_fwd;
+			if (!strncasecmp(addr, "sips:", 5)) addr += 5;
+			else if (!strncasecmp(addr, "sip:", 4)) addr += 4;
+			else if (!strncasecmp(addr, "tel:", 4)) addr += 4;
+			switch_snprintf(target, sizeof(target), "%s", addr);
+			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_INFO,
+			                  "MM_HOOK route target overridden by hook: %s\n", hook_fwd);
+		}
+
 		/* Multi-device parallel fork: on the primary (undiverted) terminating attempt, race
 		 * switch_ivr_originate against several endpoints — first to answer wins, FS CANCELs the
 		 * rest. FA (flexible-alerting group targets) takes precedence and REPLACES the served
@@ -263,7 +278,7 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 			forked = 1;
 			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
 							  "MM_FA targets=%d\n", p->fa_count);
-		} else if (term && diversions == 0) {
+		} else if (term && diversions == 0 && zstr(hook_fwd)) {
 			const char *served = switch_channel_get_variable(channel, "mmtel_served_impu");
 			if (!zstr(served)) {
 				mm_reg_contact_t ct[MM_REG_MAX_CONTACTS];

@@ -21,6 +21,7 @@
 #include "mm_imssf.h"
 #include "mm_ics.h"
 #include "mm_identity.h"
+#include "mm_hook.h"
 
 SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load);
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown);
@@ -263,6 +264,16 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 			mm_config_release(gen);
 			return;
 		}
+	}
+
+	/* PRE_ROUTING: the primary hook. Everything the handler could want is
+	 * known -- profile, analysis, ENUM/LNP, roaming, STIR verstat -- and the
+	 * barring verdict and routing have not happened yet. */
+	if (mm_hook_run(session, gen, MM_HOOK_PRE_ROUTING,
+	                switch_channel_get_variable(channel, "diameter_avp_User-Data"))
+	    == MM_HOOK_TERM_STOP) {
+		mm_config_release(gen);
+		return;
 	}
 
 	{
@@ -916,6 +927,7 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load)
 		}
 		mm_redis_init(pool, host, rport, rtmo, rpool, prefix, &ha);
 	}
+	mm_hook_init();
 	{
 		char err[256];
 		if (mm_config_load_and_swap(1, err, sizeof(err)) != SWITCH_STATUS_SUCCESS) {
@@ -966,6 +978,7 @@ SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown)
 	mm_charging_shutdown();   /* cancel pending quota tasks before this .so unmaps */
 	mm_anchor_shutdown();
 	mm_sync_stop();   /* before mm_config_shutdown(): the sync thread dereferences config generations */
+	mm_hook_shutdown();
 	mm_config_shutdown();
 	mm_redis_shutdown();
 	switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_NOTICE, "mmtel: shutdown complete\n");
