@@ -129,7 +129,10 @@ message ChannelVarAction {
 // MODIFY_SDP: `body` carries a sink TOKEN, not SDP text -- see the file header.
 // The field is not renamed because that would be a breaking wire change to a
 // message whose op was never implemented under the old meaning.
-// Both are legal only at ON_INVITE / PRE_ROUTING / PRE_ANSWER.
+// ADD_BODY_PART is legal at ON_INVITE / PRE_ROUTING / PRE_ANSWER.
+// MODIFY_SDP is legal only at ON_INVITE / PRE_ROUTING -- the anchor decision
+// it depends on is taken once, right after PRE_ROUTING (mod_mmtel.c); by
+// PRE_ANSWER that window has closed and the tap would silently never start.
 message BodyAction {
   enum Op { OP_UNSPECIFIED = 0; ADD_BODY_PART = 1; MODIFY_SDP = 2; }
   Op     op           = 1;

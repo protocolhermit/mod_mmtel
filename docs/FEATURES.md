@@ -1427,9 +1427,13 @@ FreeSWITCH's real multipart-INVITE mechanism (`sofia_media_get_multipart()`).
 SDP. It requests a media tap by sink token, which forces the full-media anchor
 (the same trigger an `iri+cc` intercept warrant uses) and records to
 `<media-sink-dir>/<token>-<uuid>.wav`; with no `media-sink-dir` configured the
-tap logs a gap and the call is unaffected. Both are legal only at `ON_INVITE`,
-`PRE_ROUTING`, and `PRE_ANSWER` — FreeSWITCH supports multipart on the outbound
-INVITE only, and the anchor decision is taken once, right after `PRE_ROUTING`.
+tap logs a gap and the call is unaffected. `ADD_BODY_PART` is legal at
+`ON_INVITE`, `PRE_ROUTING`, and `PRE_ANSWER` — FreeSWITCH supports multipart on
+the outbound INVITE only, and all three synchronous points precede that
+INVITE being built. `MODIFY_SDP` is legal only at `ON_INVITE` and
+`PRE_ROUTING`, because the anchor decision it depends on is taken once,
+immediately after `PRE_ROUTING`, and by `PRE_ANSWER` that window has already
+closed.
 
 **Single-terminal-action rule.** Actions execute strictly in array order;
 mod_mmtel never reorders or deduplicates. Exactly one terminal action may

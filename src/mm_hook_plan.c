@@ -83,13 +83,21 @@ int mm_hook_act_legal_at(mm_hook_act_t a, mm_hook_point_t p)
 		return p != MM_HOOK_POST_DIAL;
 
 	case MM_HOOK_ACT_ADD_BODY_PART:
-	case MM_HOOK_ACT_MODIFY_SDP:
 		/* FreeSWITCH supports multipart on the outbound INVITE only, never on
-		 * a response; and the anchor decision that MODIFY_SDP depends on is
-		 * taken once, right after PRE_ROUTING (mod_mmtel.c). Both event-bound
-		 * points run after that window has closed. */
+		 * a response -- the three synchronous points all precede that INVITE
+		 * being built, so all three are legal. */
 		return p == MM_HOOK_ON_INVITE || p == MM_HOOK_PRE_ROUTING ||
 		       p == MM_HOOK_PRE_ANSWER;
+
+	case MM_HOOK_ACT_MODIFY_SDP:
+		/* Narrower than ADD_BODY_PART: the anchor decision this action
+		 * depends on is taken once, in mod_mmtel.c's PRE_ROUTING-adjacent
+		 * block. PRE_ANSWER's hook dispatch runs after that window has
+		 * already closed, so a MODIFY_SDP fired only at PRE_ANSWER would
+		 * validate, log "requested", and silently never start the tap --
+		 * excluded here so that request is rejected instead of silently
+		 * dropped. */
+		return p == MM_HOOK_ON_INVITE || p == MM_HOOK_PRE_ROUTING;
 
 	default:
 		return 0;

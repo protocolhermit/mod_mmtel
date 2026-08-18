@@ -201,7 +201,12 @@ static void test_legality_mask(void)
 	assert(mm_hook_act_legal_at(MM_HOOK_ACT_ADD_BODY_PART, MM_HOOK_PRE_ANSWER));
 	assert(!mm_hook_act_legal_at(MM_HOOK_ACT_ADD_BODY_PART, MM_HOOK_ON_RESPONSE));
 	assert(!mm_hook_act_legal_at(MM_HOOK_ACT_ADD_BODY_PART, MM_HOOK_POST_DIAL));
+	assert(mm_hook_act_legal_at(MM_HOOK_ACT_MODIFY_SDP, MM_HOOK_ON_INVITE));
 	assert(mm_hook_act_legal_at(MM_HOOK_ACT_MODIFY_SDP, MM_HOOK_PRE_ROUTING));
+	/* Narrower than ADD_BODY_PART: PRE_ANSWER's hook dispatch runs after the
+	 * anchor-decision window MODIFY_SDP depends on has already closed. */
+	assert(!mm_hook_act_legal_at(MM_HOOK_ACT_MODIFY_SDP, MM_HOOK_PRE_ANSWER));
+	assert(!mm_hook_act_legal_at(MM_HOOK_ACT_MODIFY_SDP, MM_HOOK_ON_RESPONSE));
 	assert(!mm_hook_act_legal_at(MM_HOOK_ACT_MODIFY_SDP, MM_HOOK_POST_DIAL));
 	printf("ok legality_mask\n");
 }
