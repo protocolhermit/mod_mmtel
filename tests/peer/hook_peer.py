@@ -7,7 +7,7 @@ canned plan. A scenario that needs a different mode restarts the process
 (stop_hook_peer; start_hook_peer <newmode>), mirroring scenario_degraded's
 stop_peer/start_peer dance.
 
-Usage: hook_peer.py [continue|oir|reject|forward|malformed_crlf|garbage|huge|hang]
+Usage: hook_peer.py [continue|oir|reject|forward|body_part|media_tap|malformed_crlf|garbage|huge|hang]
 """
 import http.server
 import json
@@ -40,6 +40,19 @@ PLANS = {
     # a bare "+E164" -- same reason CDIV targets carry no domain by the time they reach here.
     "forward": {"actions": [
         {"type": "FORWARD", "target": "sip:+911140445070"}]},
+    # Non-terminal body/var mutations paired with an explicit CONTINUE, the
+    # shape a real handler sends: mutate, then let the pipeline proceed.
+    # Field names follow proto/mmtel_hook.proto's BodyAction (content_type/body),
+    # which is what a handler written against the published contract emits.
+    "body_part": {"actions": [
+        {"type": "ADD_BODY_PART", "content_type": "application/pidf+xml",
+         "body": "<presence><tuple id=\"t1\"/></presence>"},
+        {"type": "CONTINUE"},
+    ]},
+    "media_tap": {"actions": [
+        {"type": "MODIFY_SDP", "body": "taptest"},
+        {"type": "CONTINUE"},
+    ]},
     "malformed_crlf": {"actions": [
         {"type": "ADD_HEADER", "name": "X-Bad",
          "value": "ok\r\nRoute: <sip:evil@attacker>"}]},
