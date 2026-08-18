@@ -17,10 +17,16 @@ seq 0 99999 | awk '{printf "+91115%07d\n", $1}' > /tmp/mm_fs/dn_delhi.txt
 #    had left one behind at the same path. On a clean box mm_config_load_and_swap's
 #    DB read fails at boot, falls through to the redis last-good blob (also
 #    empty on a clean box, since redis-server above starts with --save ''), and
-#    mod_mmtel never loads. Seed it here, mirroring start_fs.sh's own block, so
-#    this run is self-contained -- including cfg_hook_extra.sql, which is what
-#    gives PRE_ROUTING a hook row (and the non-default breaker_threshold=3 /
-#    breaker_cooldown_secs=3 the hook scenarios below rely on).
+#    mod_mmtel never loads. Seed it here, mirroring start_fs.sh's own block --
+#    including cfg_hook_extra.sql, which is what gives PRE_ROUTING a hook row
+#    (and the non-default breaker_threshold=3 / breaker_cooldown_secs=3 the
+#    hook scenarios below rely on). This only covers cfg_hook's DSN (mmtel_cfg.db);
+#    it does NOT make the whole run self-contained -- number-analysis's DSN
+#    (mmtel_na.db, configured in fs_sandbox/conf/freeswitch.xml) still isn't
+#    seeded here, so this script still depends on leftover state from a prior
+#    tests/fs_sandbox/start_fs.sh run for that DB. Out of scope for this task
+#    (which is about hook coverage specifically); a genuinely from-scratch run
+#    still needs that fixed separately.
 CFG_DB=/tmp/mm_fs/db/mmtel_cfg.db
 rm -f "$CFG_DB"
 sqlite3 "$CFG_DB" < "$DIR/../sql/cfg_schema.sql"
