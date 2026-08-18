@@ -195,18 +195,99 @@ static void test_legality_mask(void)
 
 	assert(!mm_hook_act_legal_at(MM_HOOK_ACT_FORWARD, MM_HOOK_ON_RESPONSE));
 	assert(mm_hook_act_legal_at(MM_HOOK_ACT_FORWARD, MM_HOOK_ON_INVITE));
+
+	assert(mm_hook_act_legal_at(MM_HOOK_ACT_ADD_BODY_PART, MM_HOOK_ON_INVITE));
+	assert(mm_hook_act_legal_at(MM_HOOK_ACT_ADD_BODY_PART, MM_HOOK_PRE_ROUTING));
+	assert(mm_hook_act_legal_at(MM_HOOK_ACT_ADD_BODY_PART, MM_HOOK_PRE_ANSWER));
+	assert(!mm_hook_act_legal_at(MM_HOOK_ACT_ADD_BODY_PART, MM_HOOK_ON_RESPONSE));
+	assert(!mm_hook_act_legal_at(MM_HOOK_ACT_ADD_BODY_PART, MM_HOOK_POST_DIAL));
+	assert(mm_hook_act_legal_at(MM_HOOK_ACT_MODIFY_SDP, MM_HOOK_PRE_ROUTING));
+	assert(!mm_hook_act_legal_at(MM_HOOK_ACT_MODIFY_SDP, MM_HOOK_POST_DIAL));
 	printf("ok legality_mask\n");
 }
 
-/* Spec 4.4: reserved body actions validate cleanly so a plan from a future
- * handler degrades instead of failing the whole call. */
-static void test_reserved_body_actions_validate(void)
+/* Content-type grammar: token "/" token. A handler-supplied content type is
+ * spliced into a channel-variable name, so anything outside the grammar is
+ * refused rather than sanitised. */
+static void test_content_type_grammar(void)
 {
-	mm_hook_plan_t p = {0};
-	add(&p, MM_HOOK_ACT_MODIFY_SDP);
-	assert(mm_hook_plan_validate(&p) == MM_HOOK_OK);
-	assert(!mm_hook_act_legal_at(MM_HOOK_ACT_MODIFY_SDP, MM_HOOK_PRE_ROUTING));
-	printf("ok reserved_body_actions_validate\n");
+	assert(mm_hook_content_type_ok("application/pidf+xml"));
+	assert(mm_hook_content_type_ok("text/plain"));
+	assert(mm_hook_content_type_ok("application/vnd.3gpp.mcptt-info+xml"));
+	assert(!mm_hook_content_type_ok(""));
+	assert(!mm_hook_content_type_ok(NULL));
+	assert(!mm_hook_content_type_ok("noslash"));
+	assert(!mm_hook_content_type_ok("/leading"));
+	assert(!mm_hook_content_type_ok("trailing/"));
+	assert(!mm_hook_content_type_ok("two/slashes/here"));
+	assert(!mm_hook_content_type_ok("has space/plain"));
+	assert(!mm_hook_content_type_ok("bad\r\n/plain"));
+	printf("ok content_type_grammar\n");
+}
+
+/* The tap token becomes part of a filesystem path. Traversal and separators
+ * must be impossible by construction, not filtered after the fact. */
+static void test_media_tap_token_grammar(void)
+{
+	assert(mm_hook_media_tap_token_ok("tap1"));
+	assert(mm_hook_media_tap_token_ok("W2-recording_01"));
+	assert(!mm_hook_media_tap_token_ok(""));
+	assert(!mm_hook_media_tap_token_ok(NULL));
+	assert(!mm_hook_media_tap_token_ok("../../etc/passwd"));
+	assert(!mm_hook_media_tap_token_ok("has/slash"));
+	assert(!mm_hook_media_tap_token_ok("has\\backslash"));
+	assert(!mm_hook_media_tap_token_ok("has.dot"));
+	assert(!mm_hook_media_tap_token_ok("has space"));
+	assert(!mm_hook_media_tap_token_ok(
+		"0123456789012345678901234567890123456789012345678901234567890123456789"));  /* 70 > 64 */
+	printf("ok media_tap_token_grammar\n");
+}
+
+/* Both action types are now executable, so their required fields are load-
+ * bearing: a plan missing them must be refused, not silently half-applied. */
+static void test_body_actions_validate(void)
+{
+	{	mm_hook_plan_t p = {0};                  /* ADD_BODY_PART, no content type */
+		add(&p, MM_HOOK_ACT_ADD_BODY_PART);
+		strcpy(p.a[0].value, "<xml/>");
+		assert(mm_hook_plan_validate(&p) == MM_HOOK_ERR_MISSING_FIELD); }
+	{	mm_hook_plan_t p = {0};                  /* ADD_BODY_PART, no body */
+		add(&p, MM_HOOK_ACT_ADD_BODY_PART);
+		strcpy(p.a[0].name, "application/pidf+xml");
+		assert(mm_hook_plan_validate(&p) == MM_HOOK_ERR_MISSING_FIELD); }
+	{	mm_hook_plan_t p = {0};                  /* ADD_BODY_PART, bad content type */
+		add(&p, MM_HOOK_ACT_ADD_BODY_PART);
+		strcpy(p.a[0].name, "notacontenttype");
+		strcpy(p.a[0].value, "<xml/>");
+		assert(mm_hook_plan_validate(&p) == MM_HOOK_ERR_BAD_CONTENT_TYPE); }
+	{	mm_hook_plan_t p = {0};                  /* ADD_BODY_PART, valid */
+		add(&p, MM_HOOK_ACT_ADD_BODY_PART);
+		strcpy(p.a[0].name, "application/pidf+xml");
+		strcpy(p.a[0].value, "<presence/>");
+		assert(mm_hook_plan_validate(&p) == MM_HOOK_OK); }
+	{	mm_hook_plan_t p = {0};                  /* MODIFY_SDP, no target */
+		add(&p, MM_HOOK_ACT_MODIFY_SDP);
+		assert(mm_hook_plan_validate(&p) == MM_HOOK_ERR_MISSING_FIELD); }
+	{	mm_hook_plan_t p = {0};                  /* MODIFY_SDP, traversal attempt */
+		add(&p, MM_HOOK_ACT_MODIFY_SDP);
+		strcpy(p.a[0].target, "../../etc/passwd");
+		assert(mm_hook_plan_validate(&p) == MM_HOOK_ERR_UNSAFE_TARGET); }
+	{	mm_hook_plan_t p = {0};                  /* MODIFY_SDP, valid */
+		add(&p, MM_HOOK_ACT_MODIFY_SDP);
+		strcpy(p.a[0].target, "tap1");
+		assert(mm_hook_plan_validate(&p) == MM_HOOK_OK); }
+
+	/* Non-terminal: a plan may carry one of these AND a terminal action. */
+	{	mm_hook_plan_t p = {0};
+		add(&p, MM_HOOK_ACT_ADD_BODY_PART);
+		strcpy(p.a[0].name, "text/plain");
+		strcpy(p.a[0].value, "hello");
+		add(&p, MM_HOOK_ACT_CONTINUE);
+		assert(mm_hook_plan_validate(&p) == MM_HOOK_OK);
+		assert(mm_hook_plan_terminal_index(&p) == 1); }
+	assert(!mm_hook_act_is_terminal(MM_HOOK_ACT_ADD_BODY_PART));
+	assert(!mm_hook_act_is_terminal(MM_HOOK_ACT_MODIFY_SDP));
+	printf("ok body_actions_validate\n");
 }
 
 int main(void)
@@ -224,7 +305,9 @@ int main(void)
 	test_unknown_type_rejected();
 	test_too_many_actions();
 	test_legality_mask();
-	test_reserved_body_actions_validate();
+	test_content_type_grammar();
+	test_media_tap_token_grammar();
+	test_body_actions_validate();
 	printf("ALL PASS\n");
 	return 0;
 }

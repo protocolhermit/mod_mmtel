@@ -67,7 +67,9 @@ typedef enum {
 	MM_HOOK_ERR_CRLF,
 	MM_HOOK_ERR_RESERVED_VAR,
 	MM_HOOK_ERR_BAD_CODE,
-	MM_HOOK_ERR_MISSING_FIELD
+	MM_HOOK_ERR_MISSING_FIELD,
+	MM_HOOK_ERR_BAD_CONTENT_TYPE,
+	MM_HOOK_ERR_UNSAFE_TARGET
 } mm_hook_err_t;
 
 const char     *mm_hook_err_str(mm_hook_err_t e);
@@ -80,6 +82,14 @@ int             mm_hook_act_legal_at(mm_hook_act_t a, mm_hook_point_t p);
 int             mm_hook_header_name_ok(const char *n);  /* RFC 3261 token */
 int             mm_hook_value_ok(const char *v);        /* no CR, no LF */
 int             mm_hook_var_key_ok(const char *k);      /* mmtel_* reserved */
+/* ADD_BODY_PART's content type: token "/" token. Spliced into a
+ * sip_mp_<content-type> channel-variable name, so it is validated, not
+ * sanitised. */
+int             mm_hook_content_type_ok(const char *s);
+/* MODIFY_SDP's sink token: alnum/'-'/'_' only, max 64. Becomes part of a
+ * filesystem path, so '/', '\' and '.' are refused -- ".." traversal is
+ * impossible by construction rather than filtered after the fact. */
+int             mm_hook_media_tap_token_ok(const char *s);
 
 /* Validates the whole plan. MM_HOOK_OK means every action is safe to execute. */
 mm_hook_err_t   mm_hook_plan_validate(const mm_hook_plan_t *p);

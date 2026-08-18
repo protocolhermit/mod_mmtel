@@ -84,7 +84,12 @@ int mm_hook_act_legal_at(mm_hook_act_t a, mm_hook_point_t p)
 
 	case MM_HOOK_ACT_ADD_BODY_PART:
 	case MM_HOOK_ACT_MODIFY_SDP:
-		return 0;                                  /* reserved, spec 4.4 */
+		/* FreeSWITCH supports multipart on the outbound INVITE only, never on
+		 * a response; and the anchor decision that MODIFY_SDP depends on is
+		 * taken once, right after PRE_ROUTING (mod_mmtel.c). Both event-bound
+		 * points run after that window has closed. */
+		return p == MM_HOOK_ON_INVITE || p == MM_HOOK_PRE_ROUTING ||
+		       p == MM_HOOK_PRE_ANSWER;
 
 	default:
 		return 0;
@@ -119,6 +124,41 @@ int mm_hook_var_key_ok(const char *k)
 	if (!strncmp(k, "mmtel_hook_", 11)) return 1;   /* carve-out */
 	if (!strncmp(k, "mmtel_", 6)) return 0;         /* pipeline-owned */
 	return mm_hook_value_ok(k) && !strchr(k, '=');
+}
+
+int mm_hook_content_type_ok(const char *s)
+{
+	const unsigned char *p = (const unsigned char *)s;
+	int slashes = 0, before = 0, after = 0;
+
+	if (!s || !*s) return 0;
+	for (; *p; p++) {
+		if (*p == '/') {
+			if (++slashes > 1) return 0;
+			continue;
+		}
+		if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+		      (*p >= '0' && *p <= '9') ||
+		      *p == '-' || *p == '.' || *p == '+'))
+			return 0;
+		if (slashes) after++; else before++;
+	}
+	return slashes == 1 && before > 0 && after > 0;
+}
+
+int mm_hook_media_tap_token_ok(const char *s)
+{
+	const unsigned char *p = (const unsigned char *)s;
+	size_t n = 0;
+
+	if (!s || !*s) return 0;
+	for (; *p; p++, n++) {
+		if (n >= 64) return 0;
+		if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+		      (*p >= '0' && *p <= '9') || *p == '-' || *p == '_'))
+			return 0;
+	}
+	return 1;
 }
 
 static mm_hook_err_t validate_one(const mm_hook_action_t *a)
@@ -174,8 +214,19 @@ static mm_hook_err_t validate_one(const mm_hook_action_t *a)
 		if (!*a->target) return MM_HOOK_ERR_MISSING_FIELD;
 		break;
 
+	case MM_HOOK_ACT_ADD_BODY_PART:
+		if (!*a->name)  return MM_HOOK_ERR_MISSING_FIELD;
+		if (!mm_hook_content_type_ok(a->name)) return MM_HOOK_ERR_BAD_CONTENT_TYPE;
+		if (!*a->value) return MM_HOOK_ERR_MISSING_FIELD;
+		break;
+
+	case MM_HOOK_ACT_MODIFY_SDP:
+		if (!*a->target) return MM_HOOK_ERR_MISSING_FIELD;
+		if (!mm_hook_media_tap_token_ok(a->target)) return MM_HOOK_ERR_UNSAFE_TARGET;
+		break;
+
 	default:
-		break;   /* CONTINUE, DROP, and the reserved body actions carry no fields */
+		break;   /* CONTINUE and DROP carry no fields */
 	}
 	return MM_HOOK_OK;
 }
@@ -217,6 +268,8 @@ const char *mm_hook_err_str(mm_hook_err_t e)
 	case MM_HOOK_ERR_RESERVED_VAR:     return "reserved-variable-key";
 	case MM_HOOK_ERR_BAD_CODE:         return "bad-sip-code";
 	case MM_HOOK_ERR_MISSING_FIELD:    return "missing-required-field";
+	case MM_HOOK_ERR_BAD_CONTENT_TYPE: return "bad-content-type";
+	case MM_HOOK_ERR_UNSAFE_TARGET:    return "unsafe-target";
 	}
 	return "unknown";
 }
