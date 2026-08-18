@@ -2304,14 +2304,16 @@ scenario_hook_fail_closed() {
 # entirely -- also never fires above.
 #
 # NOTE: mm_hook_init() seeds each point's breaker from mm_config_acquire() at module-load time
-# (src/mm_hook.c), but mod_mmtel_load() calls mm_hook_init() *before* the first
-# mm_config_load_and_swap() -- so that acquire always returns NULL and the breaker always gets
-# the hardcoded fallback (threshold=5, cooldown=30s), never whatever is sitting in cfg_hook.
-# Confirmed empirically: pointing this row at threshold=3/cooldown=3 and reloading still took
-# exactly 5 consecutive failures to trip. This is on top of the already-documented limitation
-# that a later reload can't retune a running breaker either. Since src/*.c is out of scope for
-# this fix, the scenario below asserts against the real fixed values (5, 30s) instead of trying
-# to override them.
+# (src/mm_hook.c). mod_mmtel_load() used to call mm_hook_init() *before* the first
+# mm_config_load_and_swap(), so that acquire always returned NULL and the breaker always got
+# the hardcoded fallback (threshold=5, cooldown=30s), never whatever was sitting in cfg_hook --
+# confirmed empirically: pointing this row at threshold=3/cooldown=3 and reloading still took
+# exactly 5 consecutive failures to trip. Fixed by moving mm_hook_init() to after the first
+# config load. cfg_hook_extra.sql now seeds PRE_ROUTING with breaker_threshold=3,
+# breaker_cooldown_secs=3 (deliberately not 5/30) specifically so this scenario proves the
+# *configured* values are honored at boot, not the fallback. This is on top of the
+# already-documented, still-real limitation that a later reload can't retune a running
+# breaker either.
 scenario_hook_breaker_trips_and_recovers() {
 	gen_dnfile
 	start_redis; start_peer normal; start_fs
@@ -2319,14 +2321,15 @@ scenario_hook_breaker_trips_and_recovers() {
 	sqlite3 "$CFG_DB" "UPDATE cfg_hook SET url='http://127.0.0.1:1/dead', fail_policy='closed', fail_code=486 WHERE point='PRE_ROUTING';"
 	expect_api "mmtel reload" "\+OK reloaded" "breaker config for PRE_ROUTING reloaded"
 
-	# 5 consecutive real (failing) network attempts trip the breaker closed -> open (hardcoded
-	# fallback threshold -- see NOTE above).
+	# 3 consecutive real (failing) network attempts trip the breaker closed -> open -- the
+	# configured threshold (breaker_threshold=3 in cfg_hook_extra.sql), not the hardcoded
+	# fallback of 5.
 	local i
-	for i in 1 2 3 4 5; do
+	for i in 1 2 3; do
 		run_uac "+911140445001" "+911140445007" 0 term uac_expect_486.xml
 		expect_rc $? "breaker warm-up call $i: fail-closed 486 while breaker still closed"
 	done
-	expect_log "MM_HOOK point=PRE_ROUTING breaker closed -> open" "breaker trips open after 5 consecutive failures"
+	expect_log "MM_HOOK point=PRE_ROUTING breaker closed -> open" "breaker trips open after 3 consecutive failures (configured threshold, not the hardcoded 5)"
 
 	# Load-bearing: once open, mm_hook_invoke() must never reach the driver. mm_hook_http_post's
 	# own curl failure log only fires on an actual attempt, so its count must NOT grow across a
@@ -2344,10 +2347,11 @@ scenario_hook_breaker_trips_and_recovers() {
 		FAIL=$((FAIL+1)); echo "FAIL: breaker-open call still attempted the network ($before_attempts -> $after_attempts)"
 	fi
 
-	# Past the (hardcoded 30s) cooldown the breaker admits one probe (OPEN -> HALF_OPEN); the
-	# probe still fails against the dead address, so the call resolves via fail-closed without
-	# crashing or hanging.
-	sleep 31
+	# Past the configured cooldown (breaker_cooldown_secs=3 in cfg_hook_extra.sql, not the
+	# hardcoded 30s fallback) the breaker admits one probe (OPEN -> HALF_OPEN); the probe still
+	# fails against the dead address, so the call resolves via fail-closed without crashing or
+	# hanging.
+	sleep 4
 	run_uac "+911140445001" "+911140445007" 0 term uac_expect_486.xml
 	expect_rc $? "post-cooldown probe call: still resolves via fail-closed"
 	expect_log "MM_HOOK point=PRE_ROUTING breaker open -> half-open" "cooldown elapsed: breaker admits a probe"

@@ -8,5 +8,8 @@ INSERT INTO cfg_param (section, name, value) VALUES
   ('hook', 'pool-size',      '16'),
   ('hook', 'worker-threads', '4'),
   ('hook', 'queue-depth',    '1024');
-INSERT INTO cfg_hook (point, enabled, url, vendor, timeout_ms) VALUES
-  ('PRE_ROUTING', 0, 'http://127.0.0.1:8088/hook', 'HUAWEI', 50);
+-- breaker_threshold/breaker_cooldown_secs deliberately differ from the schema's hardcoded
+-- fallback (5/30, see cfg_schema.sql) so scenario_hook_breaker_trips_and_recovers can prove
+-- mm_hook_init() actually seeds the breaker from this row instead of the fallback.
+INSERT INTO cfg_hook (point, enabled, url, vendor, timeout_ms, breaker_threshold, breaker_cooldown_secs) VALUES
+  ('PRE_ROUTING', 0, 'http://127.0.0.1:8088/hook', 'HUAWEI', 50, 3, 3);

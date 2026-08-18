@@ -927,7 +927,6 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load)
 		}
 		mm_redis_init(pool, host, rport, rtmo, rpool, prefix, &ha);
 	}
-	mm_hook_init();
 	{
 		char err[256];
 		if (mm_config_load_and_swap(1, err, sizeof(err)) != SWITCH_STATUS_SUCCESS) {
@@ -935,6 +934,7 @@ SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load)
 			return SWITCH_STATUS_GENERR;
 		}
 	}
+	mm_hook_init();
 	mm_sync_start(pool);
 
 	SWITCH_ADD_APP(app_interface, "mmtel_inbound", "MMTel AS inbound call pipeline",

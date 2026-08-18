@@ -107,9 +107,11 @@ switch_status_t mm_hook_init(void)
 	switch_mutex_init(&G.share_lock, SWITCH_MUTEX_NESTED, G.pool);
 	switch_mutex_init(&G.stats_lock, SWITCH_MUTEX_NESTED, G.pool);
 
-	/* One breaker per hook point, seeded from whatever config generation is
-	 * live at init time. A later config reload does not retune an
-	 * already-running breaker's threshold/cooldown -- reconfiguring live
+	/* One breaker per hook point, seeded from the config generation that is
+	 * live at init time (mm_hook_init() runs after the first
+	 * mm_config_load_and_swap(), so this is the real, DB-loaded config, not
+	 * an empty bootstrap generation). A later config reload does not retune
+	 * an already-running breaker's threshold/cooldown -- reconfiguring live
 	 * breaker state is out of scope here (no task in this plan wires hook
 	 * reload back into mm_hook.c yet). */
 	for (p = 0; p < MM_HOOK_POINT_MAX; p++) {
