@@ -245,6 +245,13 @@ static void test_media_tap_token_grammar(void)
 	assert(!mm_hook_media_tap_token_ok("has space"));
 	assert(!mm_hook_media_tap_token_ok(
 		"0123456789012345678901234567890123456789012345678901234567890123456789"));  /* 70 > 64 */
+	{	/* pin the exact boundary: 64 chars accepted, 65 rejected */
+		char exact64[65], over65[66];
+		memset(exact64, 'a', 64); exact64[64] = '\0';
+		memset(over65, 'a', 65); over65[65] = '\0';
+		assert(mm_hook_media_tap_token_ok(exact64));
+		assert(!mm_hook_media_tap_token_ok(over65));
+	}
 	printf("ok media_tap_token_grammar\n");
 }
 

@@ -423,6 +423,8 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 			}
 			if (liw.scope == MM_LI_IRI_CC)
 				mm_li_cc_attach(session, gen, &liw);   /* X3: fork media on the anchored leg */
+			/* Independent of the LI tap above: different sink dir + name prefix, so
+			 * FreeSWITCH's per-path "already recording" guard lets both coexist. */
 			if (!zstr(media_tap))
 				mm_hook_media_tap_attach(session, gen, media_tap);   /* MODIFY_SDP tap */
 		}

@@ -692,6 +692,17 @@ switch_status_t mm_hook_media_tap_attach(switch_core_session_t *session,
 			token);
 		return SWITCH_STATUS_FALSE;
 	}
+	/* Re-validated here, not just at MODIFY_SDP's validate_one(): SET_VARIABLE
+	 * can also set mmtel_hook_media_tap (it's in the mmtel_hook_* carve-out,
+	 * mm_hook_var_key_ok()), with only a CRLF check on the value -- no
+	 * filename-safety check. Since this function is the one place every path
+	 * to a tap converges, re-checking here closes that reopened gap
+	 * regardless of which action type set the variable. */
+	if (!mm_hook_media_tap_token_ok(token)) {
+		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_WARNING,
+			"MM_HOOK media tap token=%s failed re-validation, skipped\n", token);
+		return SWITCH_STATUS_FALSE;
+	}
 	switch_snprintf(path, sizeof(path), "%s/%s-%s.wav", gen->hook.media_sink_dir,
 		token, switch_core_session_get_uuid(session));
 	if (switch_ivr_record_session(session, path, 0, NULL) != SWITCH_STATUS_SUCCESS) {

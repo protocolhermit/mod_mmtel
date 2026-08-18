@@ -2297,6 +2297,38 @@ scenario_hook_media_tap() {
 	stop_fs; stop_hook_peer; stop_peer; stop_redis
 }
 
+# SET_VARIABLE shares the mmtel_hook_ carve-out with MODIFY_SDP's target, so a
+# handler can set mmtel_hook_media_tap directly with a path-traversal value,
+# skipping mm_hook_media_tap_token_ok() entirely at validation time. Proves
+# mm_hook_media_tap_attach() re-validates the token itself and refuses to
+# open anything outside the configured sink dir.
+scenario_hook_tap_traversal() {
+	gen_dnfile
+	mkdir -p /tmp/mm_fs/hook/tap
+	rm -f /tmp/mm_fs/hook/tap/*.wav
+	rm -f /tmp/mm_fs_traversal_probe*
+	start_redis; start_peer normal; start_hook_peer tap_traversal; start_fs
+	enable_hook PRE_ROUTING
+	run_uac "+911140445001" "+911140445007" 4000 term
+	expect_rc $? "tap_traversal plan: call completes despite the traversal attempt"
+	api "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2
+	expect_log "MM_HOOK media tap token=.*failed re-validation" \
+		"attach-time re-validation rejected the traversal token"
+	if find /tmp/mm_fs -name '*traversal_probe*' 2>/dev/null | grep -q .; then
+		FAIL=$((FAIL+1)); echo "FAIL: traversal probe file found under /tmp/mm_fs"
+	else
+		PASS=$((PASS+1)); echo "PASS: no traversal probe file written anywhere under /tmp/mm_fs"
+	fi
+	if compgen -G "/tmp/mm_fs_traversal_probe*" >/dev/null; then
+		FAIL=$((FAIL+1)); echo "FAIL: traversal probe escaped the sandbox to /tmp"
+	else
+		PASS=$((PASS+1)); echo "PASS: no traversal probe file escaped to /tmp"
+	fi
+	expect_log "MM_CALLEE got=\+911140445001" "call still reached its original callee"
+	disable_hooks
+	stop_fs; stop_hook_peer; stop_peer; stop_redis
+}
+
 scenario_hook_malformed_applies_nothing() {
 	gen_dnfile
 	start_redis; start_peer normal; start_hook_peer malformed_crlf; start_fs
@@ -2706,7 +2738,7 @@ scenario_ics_i2_ect() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile profile_envelope hold hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject mps_charging_exempt_initial mps_charging_exempt_update mps_charging_4012_not_bypassed supp_profile cw_busy cw conf_config conf ics_i2_conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc srvcc_multislot srvcc_held_single srvcc_multi_handover srvcc_reverse srvcc_alerting srvcc_video srvcc_emergency srvcc_emergency_off tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork fa mcid cat cug ccbs_trigger ccbs_recall anchor_fork cfnrc tads hook_disabled_is_inert hook_pre_routing_context hook_applies_mutations hook_reject hook_forward_overrides_cdiv hook_body_part hook_media_tap hook_malformed_applies_nothing hook_response_size_cap hook_fail_closed hook_fail_closed_rejected_on_event_bound_point hook_breaker_trips_and_recovers hook_on_invite_no_userdata hook_on_invite_reject_skips_hss hook_pre_answer_has_userdata hook_multiple_points_ordered hook_post_dial_fires hook_on_response_fires hook_async_never_blocks_event_thread hook_async_survives_vanished_channel ics_i2 ics_i2_ect stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config ics_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription cluster_roundtrip cluster_moved cluster_nodedown cluster_single_regression cluster_dr_failover cluster_failback cluster_failback_scan cluster_failopen"
+ALL="load redis config analyze_dnset location plans profile profile_envelope hold hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject mps_charging_exempt_initial mps_charging_exempt_update mps_charging_4012_not_bypassed supp_profile cw_busy cw conf_config conf ics_i2_conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc srvcc_multislot srvcc_held_single srvcc_multi_handover srvcc_reverse srvcc_alerting srvcc_video srvcc_emergency srvcc_emergency_off tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork fa mcid cat cug ccbs_trigger ccbs_recall anchor_fork cfnrc tads hook_disabled_is_inert hook_pre_routing_context hook_applies_mutations hook_reject hook_forward_overrides_cdiv hook_body_part hook_media_tap hook_tap_traversal hook_malformed_applies_nothing hook_response_size_cap hook_fail_closed hook_fail_closed_rejected_on_event_bound_point hook_breaker_trips_and_recovers hook_on_invite_no_userdata hook_on_invite_reject_skips_hss hook_pre_answer_has_userdata hook_multiple_points_ordered hook_post_dial_fires hook_on_response_fires hook_async_never_blocks_event_thread hook_async_survives_vanished_channel ics_i2 ics_i2_ect stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config ics_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription cluster_roundtrip cluster_moved cluster_nodedown cluster_single_regression cluster_dr_failover cluster_failback cluster_failback_scan cluster_failopen"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

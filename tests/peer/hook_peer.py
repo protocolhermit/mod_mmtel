@@ -7,7 +7,7 @@ canned plan. A scenario that needs a different mode restarts the process
 (stop_hook_peer; start_hook_peer <newmode>), mirroring scenario_degraded's
 stop_peer/start_peer dance.
 
-Usage: hook_peer.py [continue|oir|reject|forward|body_part|media_tap|malformed_crlf|garbage|huge|hang]
+Usage: hook_peer.py [continue|oir|reject|forward|body_part|media_tap|tap_traversal|malformed_crlf|garbage|huge|hang]
 """
 import http.server
 import json
@@ -51,6 +51,16 @@ PLANS = {
     ]},
     "media_tap": {"actions": [
         {"type": "MODIFY_SDP", "body": "taptest"},
+        {"type": "CONTINUE"},
+    ]},
+    # SET_VARIABLE lets a handler set any mmtel_hook_-prefixed key (the
+    # carve-out in mm_hook_var_key_ok()) with only a CRLF check on the value --
+    # no filename-safety check. Sets mmtel_hook_media_tap directly, bypassing
+    # MODIFY_SDP's mm_hook_media_tap_token_ok() validation entirely, to prove
+    # mm_hook_media_tap_attach() re-validates the token itself.
+    "tap_traversal": {"actions": [
+        {"type": "SET_VARIABLE", "key": "mmtel_hook_media_tap",
+         "value": "../../../../tmp/mm_fs_traversal_probe"},
         {"type": "CONTINUE"},
     ]},
     "malformed_crlf": {"actions": [
