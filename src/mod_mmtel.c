@@ -22,6 +22,7 @@
 #include "mm_ics.h"
 #include "mm_identity.h"
 #include "mm_hook.h"
+#include "mm_hook_json.h"
 
 SWITCH_MODULE_LOAD_FUNCTION(mod_mmtel_load);
 SWITCH_MODULE_SHUTDOWN_FUNCTION(mod_mmtel_shutdown);
@@ -466,7 +467,7 @@ SWITCH_STANDARD_API(mmtel_api_function)
 	int argc;
 
 	if (zstr(cmd)) {
-		stream->write_function(stream, "-ERR usage: mmtel status|anchors|reload|na-sync|cfg-sync|flush_cache|analyze|mwi|register|unregister|reg|emerg|stir|roam|li|imssf|ha probe\n");
+		stream->write_function(stream, "-ERR usage: mmtel status|anchors|reload|na-sync|cfg-sync|flush_cache|analyze|mwi|register|unregister|reg|emerg|stir|roam|li|imssf|hook test <point>|ha probe\n");
 		return SWITCH_STATUS_SUCCESS;
 	}
 	mydata = strdup(cmd);
@@ -581,6 +582,7 @@ SWITCH_STANDARD_API(mmtel_api_function)
 					zstr(gen->ics.msc_server_trunk) ? "-" : gen->ics.msc_server_trunk,
 					tc, tp, i2h);
 			}
+			mm_hook_status(stream, gen);
 			mm_config_release(gen);
 		} else {
 			stream->write_function(stream, "config: none\n");
@@ -886,6 +888,51 @@ SWITCH_STANDARD_API(mmtel_api_function)
 		} else {
 			stream->write_function(stream, "-ERR usage: mmtel imssf test <impu> [dp=setup|answer|disconnect|ss]\n");
 			mm_config_release(gen);
+		}
+	} else if (!strcasecmp(argv[0], "hook")) {
+		if (argc >= 3 && !strcasecmp(argv[1], "test")) {
+			mm_hook_point_t pt = mm_hook_point_from_str(argv[2]);
+			mm_cfg_gen_t *gen = mm_config_acquire();
+			if (!gen) {
+				stream->write_function(stream, "-ERR no config\n");
+			} else if (pt == MM_HOOK_POINT_MAX) {
+				stream->write_function(stream, "-ERR unknown hook point %s\n", argv[2]);
+				mm_config_release(gen);
+			} else {
+				const mm_hook_point_cfg_t *c = &gen->hook.entries[pt];
+				if (!c->enabled) {
+					stream->write_function(stream, "-ERR %s not enabled\n", argv[2]);
+				} else {
+					/* Calls mm_hook_http_post() directly rather than going through
+					 * mm_hook_invoke() -- this is a manual diagnostic, so it must not
+					 * touch the breaker or the live call/failure counters that
+					 * mm_hook_status() reports. */
+					char *resp = malloc((size_t)c->max_response_bytes + 1);
+					const char *req =
+						"{\"hook_point\":\"__TEST__\",\"hook_version\":1,"
+						"\"call_context\":{\"session_uuid\":\"cli-test\"}}";
+					if (!resp) {
+						stream->write_function(stream, "-ERR alloc failed\n");
+					} else {
+						switch_status_t st = mm_hook_http_post(c, req, resp,
+							(size_t)c->max_response_bytes);
+						stream->write_function(stream, "url: %s\nrequest: %s\nresult: %s\nresponse: %s\n",
+							c->url, req,
+							st == SWITCH_STATUS_SUCCESS ? "ok" : "failed",
+							st == SWITCH_STATUS_SUCCESS ? resp : "-");
+						if (st == SWITCH_STATUS_SUCCESS) {
+							mm_hook_plan_t plan;
+							mm_hook_err_t e = mm_hook_json_parse_plan(resp, &plan);
+							stream->write_function(stream, "plan: %s (%d actions)\n",
+								mm_hook_err_str(e), plan.n);
+						}
+						switch_safe_free(resp);
+					}
+				}
+				mm_config_release(gen);
+			}
+		} else {
+			stream->write_function(stream, "-ERR usage: mmtel hook test <point>\n");
 		}
 	} else if (!strcasecmp(argv[0], "ha")) {
 		if (argc >= 2 && !strcasecmp(argv[1], "probe")) {

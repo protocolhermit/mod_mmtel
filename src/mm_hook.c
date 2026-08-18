@@ -760,3 +760,38 @@ mm_hook_term_t mm_hook_run(switch_core_session_t *session, mm_cfg_gen_t *gen,
 	}
 	return mm_hook_apply(session, point, &plan);
 }
+
+/* Observability (Task 11). Average latency is over successful calls only
+ * (calls - failures, which also excludes timeouts since a timed-out call is
+ * always counted as a failure above) -- folding timeouts into the average
+ * would make the figure useless for judging whether the same-rack
+ * keepalive-warm latency budget is actually being met. */
+void mm_hook_status(switch_stream_handle_t *stream, mm_cfg_gen_t *gen)
+{
+	int p;
+	if (!gen || !gen->hook.configured) {
+		stream->write_function(stream, "hook: not configured\n");
+		return;
+	}
+	/* W.queued/W.dropped are updated under G.stats_lock too (see
+	 * mm_hook_dispatch_async()), so they must be read under the same lock --
+	 * not just the per-point stats[] below. */
+	switch_mutex_lock(G.stats_lock);
+	stream->write_function(stream, "hook: pool=%d workers=%d queued=%u dropped=%u\n",
+		gen->hook.pool_size, gen->hook.worker_threads, W.queued, W.dropped);
+	for (p = 0; p < MM_HOOK_POINT_MAX; p++) {
+		const mm_hook_point_cfg_t *c = &gen->hook.entries[p];
+		mm_hook_stats_t *s = &G.stats[p];
+		unsigned ok = s->calls > s->failures ? s->calls - s->failures : 0;
+		stream->write_function(stream,
+			"  %-12s enabled=%d driver=%s breaker=%s trips=%u calls=%u fail=%u "
+			"timeout=%u rejected=%u avg_ms=%.1f max_ms=%.1f\n",
+			mm_hook_point_name((mm_hook_point_t)p), c->enabled,
+			zstr(c->driver) ? "-" : c->driver,
+			mm_hook_breaker_state_name(s->brk.state), s->brk.trips,
+			s->calls, s->failures, s->timeouts, s->rejected_plans,
+			ok ? (double)s->total_us / (double)ok / 1000.0 : 0.0,
+			(double)s->max_us / 1000.0);
+	}
+	switch_mutex_unlock(G.stats_lock);
+}
