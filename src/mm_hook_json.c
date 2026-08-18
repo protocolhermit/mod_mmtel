@@ -156,12 +156,21 @@ mm_hook_err_t mm_hook_json_parse_plan(const char *body, mm_hook_plan_t *out)
 		 * wire uses "key" for variables, so accept either. */
 		str_field(it, "name", a->name, sizeof(a->name));
 		if (!*a->name) str_field(it, "key", a->name, sizeof(a->name));
+		/* ADD_BODY_PART carries the content type in the proto's field name. */
+		if (!*a->name) str_field(it, "content_type", a->name, sizeof(a->name));
 		str_field(it, "value",   a->value,   sizeof(a->value));
 		if (!*a->value) str_field(it, "reason", a->value, sizeof(a->value));
+		/* ADD_BODY_PART's payload, likewise. */
+		if (!*a->value) str_field(it, "body", a->value, sizeof(a->value));
 		str_field(it, "regex",   a->regex,   sizeof(a->regex));
 		str_field(it, "replace", a->replace, sizeof(a->replace));
 		str_field(it, "target",  a->target,  sizeof(a->target));
 		if (!*a->target) str_field(it, "media", a->target, sizeof(a->target));
+		/* MODIFY_SDP's sink token rides in the proto's `body` field. Gated on
+		 * the type: ungated, ADD_BODY_PART's payload would land in `target`
+		 * too, since both fields are still empty here. */
+		if (a->type == MM_HOOK_ACT_MODIFY_SDP && !*a->target)
+			str_field(it, "body", a->target, sizeof(a->target));
 
 		code = cJSON_GetObjectItem(it, "code");
 		if (code && code->type == cJSON_Number) a->code = code->valueint;

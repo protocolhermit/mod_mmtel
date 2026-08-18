@@ -381,13 +381,17 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 		 * parsed verbatim on it with no extra check), so this header needs no separate trust
 		 * gate. See mm_anchor_needs() for the narrow suppression this drives. */
 		int atcf_anchored = switch_true(switch_channel_get_variable(channel, "sip_h_X-ATCF-Anchor"));
+		/* MODIFY_SDP: a tap needs FS to own the media, so a tap request is an
+		 * anchor trigger in its own right, exactly like an iri+cc warrant. */
+		const char *media_tap = switch_channel_get_variable(channel, "mmtel_hook_media_tap");
 		if (atcf_anchored) {
 			switch_channel_set_variable(channel, "mmtel_atcf_anchor", "1");
 			if (profile.srvcc_eligible)
 				switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
 				                  "MM_ATCF_DEFER impu=%s reason=srvcc-owned-by-atcf\n", impu);
 		}
-		if (!i2 && (mm_anchor_needs(&profile, atcf_anchored) || roam.needs_anchor || liw.scope == MM_LI_IRI_CC || emerg_anchor)) {
+		if (!i2 && (mm_anchor_needs(&profile, atcf_anchored) || roam.needs_anchor ||
+		            liw.scope == MM_LI_IRI_CC || emerg_anchor || !zstr(media_tap))) {
 			switch_channel_set_variable(channel, "mmtel_anchor", "1");
 			switch_channel_set_variable(channel, "mmtel_node_id", gen->st.node_id);
 			if (emerg_anchor) switch_channel_set_variable(channel, "mmtel_emerg_anchor", "1");
@@ -419,6 +423,8 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 			}
 			if (liw.scope == MM_LI_IRI_CC)
 				mm_li_cc_attach(session, gen, &liw);   /* X3: fork media on the anchored leg */
+			if (!zstr(media_tap))
+				mm_hook_media_tap_attach(session, gen, media_tap);   /* MODIFY_SDP tap */
 		}
 	}
 

@@ -653,9 +653,55 @@ static void apply_one(switch_core_session_t *session, const mm_hook_action_t *a)
 		switch_channel_export_variable(ch, a->name, a->value, SWITCH_EXPORT_VARS_VARIABLE);
 		break;
 
+	case MM_HOOK_ACT_ADD_BODY_PART:
+		/* FreeSWITCH's documented multipart idiom: sip_multipart turns the
+		 * outbound INVITE into multipart/mixed, and one sip_mp_<content-type>
+		 * variable supplies each part -- the body-level analogue of the
+		 * sip_h_<name> trick ADD_HEADER uses above. */
+		switch_channel_set_variable(ch, "sip_multipart", "true");
+		switch_snprintf(var, sizeof(var), "sip_mp_%s", a->name);
+		switch_channel_set_variable(ch, var, a->value);
+		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_DEBUG,
+			"MM_HOOK body-part ct=%s\n", a->name);
+		break;
+
+	case MM_HOOK_ACT_MODIFY_SDP:
+		/* Only records the request. mod_mmtel.c reads this variable in the
+		 * anchor-decision block (the tap needs the leg anchored first) and
+		 * calls mm_hook_media_tap_attach() once that is settled. */
+		switch_channel_set_variable(ch, "mmtel_hook_media_tap", a->target);
+		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_DEBUG,
+			"MM_HOOK media tap requested token=%s\n", a->target);
+		break;
+
 	default:
 		break;   /* terminals handled by the caller; reserved types ignored */
 	}
+}
+
+switch_status_t mm_hook_media_tap_attach(switch_core_session_t *session,
+                                         mm_cfg_gen_t *gen, const char *token)
+{
+	char path[600];
+
+	if (zstr(gen->hook.media_sink_dir)) {
+		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_WARNING,
+			"MM_HOOK media tap token=%s requested but no media-sink-dir configured, skipped\n",
+			token);
+		return SWITCH_STATUS_FALSE;
+	}
+	switch_snprintf(path, sizeof(path), "%s/%s-%s.wav", gen->hook.media_sink_dir,
+		token, switch_core_session_get_uuid(session));
+	if (switch_ivr_record_session(session, path, 0, NULL) != SWITCH_STATUS_SUCCESS) {
+		/* Never fails the call: the tap gap is surfaced, the call completes.
+		 * Same contract as mm_li_cc_attach(). */
+		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_WARNING,
+			"MM_HOOK media tap record start failed (%s) — call unaffected\n", path);
+		return SWITCH_STATUS_FALSE;
+	}
+	switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_DEBUG,
+		"MM_HOOK media tap token=%s sink=%s\n", token, path);
+	return SWITCH_STATUS_SUCCESS;
 }
 
 mm_hook_term_t mm_hook_apply(switch_core_session_t *session, mm_hook_point_t point,

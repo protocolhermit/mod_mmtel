@@ -54,6 +54,13 @@ void            mm_hook_dispatch_async(const char *session_uuid, mm_hook_point_t
 void            mm_hook_on_progress(switch_event_t *event);
 void            mm_hook_on_hangup(switch_event_t *event);
 
+/* MODIFY_SDP: starts a media tap on the (already anchored) leg, writing to
+ * <media-sink-dir>/<token>-<uuid>.wav. Generalises mm_li_cc_attach()'s X3
+ * pattern. Never fails the call -- an unconfigured sink or a failed recorder
+ * logs the gap and returns SWITCH_STATUS_FALSE. */
+switch_status_t mm_hook_media_tap_attach(switch_core_session_t *session,
+                                         mm_cfg_gen_t *gen, const char *token);
+
 /* Observability (Task 11). */
 void            mm_hook_status(switch_stream_handle_t *stream, mm_cfg_gen_t *gen);
 
