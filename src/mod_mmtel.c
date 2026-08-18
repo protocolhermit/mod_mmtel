@@ -137,6 +137,14 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 		}
 	}
 
+	/* ON_INVITE: earliest useful point. The served IMPU is known but the Sh
+	 * dip has not happened, so user_data is absent -- a handler that rejects
+	 * here saves the HSS round trip entirely. */
+	if (mm_hook_run(session, gen, MM_HOOK_ON_INVITE, NULL) == MM_HOOK_TERM_STOP) {
+		mm_config_release(gen);
+		return;
+	}
+
 	if (mm_profile_get(session, gen, impu, &profile) != SWITCH_STATUS_SUCCESS) {
 		mm_config_release(gen);
 		switch_channel_hangup(channel, SWITCH_CAUSE_NORMAL_TEMPORARY_FAILURE);
@@ -436,6 +444,18 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 	}
 
 	mm_imssf_fire(session, gen, MM_IMSSF_DP_SETUP, "pre-route");
+
+	/* PRE_ANSWER: the last synchronous moment before hand-off to routing.
+	 * Not a pre-200-OK gate -- FreeSWITCH event handlers are notifications,
+	 * not interceptors, so once the far leg is bridged the module cannot
+	 * hold its SIP response. */
+	if (mm_hook_run(session, gen, MM_HOOK_PRE_ANSWER,
+	                switch_channel_get_variable(channel, "diameter_avp_User-Data"))
+	    == MM_HOOK_TERM_STOP) {
+		mm_config_release(gen);
+		return;
+	}
+
 	mm_services_route(session, gen, &profile, &callee_res, term);
 	mm_config_release(gen);
 }

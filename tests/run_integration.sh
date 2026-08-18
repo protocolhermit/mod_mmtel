@@ -2361,6 +2361,75 @@ scenario_hook_breaker_trips_and_recovers() {
 	stop_fs; stop_peer; stop_redis
 }
 
+# ON_INVITE and PRE_ANSWER (Task 9). cfg_hook_extra.sql only seeds a PRE_ROUTING row, so these
+# scenarios INSERT OR REPLACE their own row at runtime -- same idiom enable_hook uses via UPDATE,
+# just extended to a point that has no seeded row yet. disable_hooks (enabled=0 for every point)
+# still leaves the sandbox inert for later scenarios.
+scenario_hook_on_invite_no_userdata() {
+	gen_dnfile
+	start_redis; start_peer normal; start_hook_peer continue; start_fs
+	sqlite3 "$CFG_DB" "INSERT OR REPLACE INTO cfg_hook (point, enabled, url, vendor) VALUES ('ON_INVITE', 1, 'http://127.0.0.1:8088/hook', 'HUAWEI');"
+	expect_api "mmtel reload" "\+OK reloaded" "ON_INVITE hook config reloaded"
+	run_uac "+911140445001" "+911140445007" 3000 term
+	expect_rc $? "ON_INVITE enabled: call still completes (CONTINUE plan)"
+	expect_hook '"hook_point":"ON_INVITE"' "request carries the firing hook point"
+	if grep -q '"user_data"' "$HOOK_LOG"; then
+		FAIL=$((FAIL+1)); echo "FAIL: user_data present at ON_INVITE (Sh dip has not happened yet)"
+	else
+		PASS=$((PASS+1)); echo "PASS: no user_data at ON_INVITE (fires before the Sh dip)"
+	fi
+	disable_hooks
+	stop_fs; stop_hook_peer; stop_peer; stop_redis
+}
+
+scenario_hook_on_invite_reject_skips_hss() {
+	gen_dnfile
+	start_redis; start_peer normal; start_hook_peer reject; start_fs
+	sqlite3 "$CFG_DB" "INSERT OR REPLACE INTO cfg_hook (point, enabled, url, vendor) VALUES ('ON_INVITE', 1, 'http://127.0.0.1:8088/hook', 'HUAWEI');"
+	expect_api "mmtel reload" "\+OK reloaded" "ON_INVITE hook config reloaded"
+	run_uac "+911140445001" "+911140445007" 0 term uac_expect_486.xml
+	expect_rc $? "ON_INVITE REJECT: caller sees the handler's 486"
+	# PEER_LOG is mmtel_peer.py (the Sh/HSS stub), started fresh by start_peer above; a genuine
+	# "Sh UDR" line would only appear if mm_profile_get() ran. Proves the HSS round trip itself
+	# was skipped, not merely that the call was rejected (scenario_hook_reject, Task 8, already
+	# proved that at PRE_ROUTING, after the Sh dip has happened).
+	expect_peer_count "Sh UDR" 0 "Sh dip never ran -- ON_INVITE reject short-circuited before mm_profile_get"
+	disable_hooks
+	stop_fs; stop_hook_peer; stop_peer; stop_redis
+}
+
+scenario_hook_pre_answer_has_userdata() {
+	gen_dnfile
+	start_redis; start_peer normal; start_hook_peer continue; start_fs
+	sqlite3 "$CFG_DB" "INSERT OR REPLACE INTO cfg_hook (point, enabled, url, vendor) VALUES ('PRE_ANSWER', 1, 'http://127.0.0.1:8088/hook', 'HUAWEI');"
+	expect_api "mmtel reload" "\+OK reloaded" "PRE_ANSWER hook config reloaded"
+	run_uac "+911140445001" "+911140445007" 3000 term
+	expect_rc $? "PRE_ANSWER enabled: call still completes (CONTINUE plan)"
+	expect_hook '"hook_point":"PRE_ANSWER"' "request carries the firing hook point"
+	expect_hook '"user_data"' "user_data present -- the Sh dip already happened by PRE_ANSWER"
+	expect_hook '"vendor":"HUAWEI"' "user_data carries the configured vendor"
+	disable_hooks
+	stop_fs; stop_hook_peer; stop_peer; stop_redis
+}
+
+scenario_hook_multiple_points_ordered() {
+	gen_dnfile
+	start_redis; start_peer normal; start_hook_peer continue; start_fs
+	sqlite3 "$CFG_DB" "INSERT OR REPLACE INTO cfg_hook (point, enabled, url, vendor) VALUES ('ON_INVITE', 1, 'http://127.0.0.1:8088/hook', 'HUAWEI');"
+	sqlite3 "$CFG_DB" "INSERT OR REPLACE INTO cfg_hook (point, enabled, url, vendor) VALUES ('PRE_ANSWER', 1, 'http://127.0.0.1:8088/hook', 'HUAWEI');"
+	enable_hook PRE_ROUTING
+	run_uac "+911140445001" "+911140445007" 3000 term
+	expect_rc $? "all three points enabled: call still completes (CONTINUE plan)"
+	got=$(grep -o '"hook_point":"[A-Z_]*"' "$HOOK_LOG" | sed 's/.*:"//;s/"//' | tr '\n' ',')
+	if [ "$got" = "ON_INVITE,PRE_ROUTING,PRE_ANSWER," ]; then
+		PASS=$((PASS+1)); echo "PASS: hook points fired in pipeline order ($got)"
+	else
+		FAIL=$((FAIL+1)); echo "FAIL: hook points fired out of order (got: $got)"
+	fi
+	disable_hooks
+	stop_fs; stop_hook_peer; stop_peer; stop_redis
+}
+
 scenario_ics_i2() {
 	gen_dnfile
 	start_redis; start_peer normal; start_fs
@@ -2403,7 +2472,7 @@ scenario_ics_i2_ect() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile profile_envelope hold hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject mps_charging_exempt_initial mps_charging_exempt_update mps_charging_4012_not_bypassed supp_profile cw_busy cw conf_config conf ics_i2_conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc srvcc_multislot srvcc_held_single srvcc_multi_handover srvcc_reverse srvcc_alerting srvcc_video srvcc_emergency srvcc_emergency_off tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork fa mcid cat cug ccbs_trigger ccbs_recall anchor_fork cfnrc tads hook_disabled_is_inert hook_pre_routing_context hook_applies_mutations hook_reject hook_forward_overrides_cdiv hook_malformed_applies_nothing hook_response_size_cap hook_fail_closed hook_breaker_trips_and_recovers ics_i2 ics_i2_ect stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config ics_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription cluster_roundtrip cluster_moved cluster_nodedown cluster_single_regression cluster_dr_failover cluster_failback cluster_failback_scan cluster_failopen"
+ALL="load redis config analyze_dnset location plans profile profile_envelope hold hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject mps_charging_exempt_initial mps_charging_exempt_update mps_charging_4012_not_bypassed supp_profile cw_busy cw conf_config conf ics_i2_conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc srvcc_multislot srvcc_held_single srvcc_multi_handover srvcc_reverse srvcc_alerting srvcc_video srvcc_emergency srvcc_emergency_off tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork fa mcid cat cug ccbs_trigger ccbs_recall anchor_fork cfnrc tads hook_disabled_is_inert hook_pre_routing_context hook_applies_mutations hook_reject hook_forward_overrides_cdiv hook_malformed_applies_nothing hook_response_size_cap hook_fail_closed hook_breaker_trips_and_recovers hook_on_invite_no_userdata hook_on_invite_reject_skips_hss hook_pre_answer_has_userdata hook_multiple_points_ordered ics_i2 ics_i2_ect stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config ics_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription cluster_roundtrip cluster_moved cluster_nodedown cluster_single_regression cluster_dr_failover cluster_failback cluster_failback_scan cluster_failopen"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done
