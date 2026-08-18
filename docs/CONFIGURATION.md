@@ -59,7 +59,7 @@ Key behaviours implemented in [`mm_config.c`](../src/mm_config.c):
 | **Redis last-good cache** | After a successful DB load the row-set is cached at `<prefix>:config:rows`. Used at startup when the config database is unreachable. |
 | **Required parameter** | `scscf-gateway` is mandatory. |
 | **Live update** | `cfg_config.revision` is polled every `poll-interval`; a publish to `channel` cuts the latency. `mmtel reload` still forces an unconditional rebuild. |
-| **Restart required** | Only the `redis-*` params and the `<ha>` block. Everything else is hot. |
+| **Restart required** | The `redis-*` params, the `<ha>` block, and four hook scalars (`breaker_threshold`, `breaker_cooldown_secs`, `pool-size`, `worker-threads` — see §2.15). Everything else is hot. |
 
 If the configuration database cannot be opened at all (bad DSN, permissions),
 the error is `cannot open config dsn '<dsn>'`; if `<config>` itself is missing
@@ -657,6 +657,15 @@ an example of the full legacy XML format this tool consumes.
 dedicated `cfg_hook` table — one row per interception point, keyed by
 `point`. There is no XML equivalent to migrate from: this feature landed
 after the DB-config split, so it is DB-native from day one.
+
+Not all of this repoints live. Per-point fields (`url`, `enabled`,
+`timeout_ms`, `connect_timeout_ms`, `fail_policy`, `fail_code`,
+`header_allowlist`, `vendor`, `max_response_bytes`) repoint live via `mmtel
+reload` — they are read fresh from the generation on every hook invocation.
+Module-wide `breaker_threshold`, `breaker_cooldown_secs`, `pool-size`, and
+`worker-threads` are read once at module load and require restarting the
+module (`unload mod_mmtel` / `load mod_mmtel`, or a FreeSWITCH restart) to
+change.
 
 **Module-wide scalars** (`cfg_param`, `section='hook'`):
 

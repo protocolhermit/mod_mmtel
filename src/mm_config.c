@@ -592,6 +592,20 @@ static switch_status_t load_hook(mm_cfg_gen_t *g, const mm_cfg_rows_t *r,
 
 		if (!e->enabled) continue;
 
+		/* apply_fail_policy()'s FAIL_CLOSED branch hangs up the channel --
+		 * correct for the three synchronous points (the pipeline is mid-setup),
+		 * meaningless or actively harmful for the two event-bound points, where
+		 * the call may already be ringing or fully connected by the time the
+		 * async worker runs. Reject at load rather than let a misconfiguration
+		 * tear down live calls the first time the handler has a bad day. */
+		if (!e->fail_open && (pt == MM_HOOK_ON_RESPONSE || pt == MM_HOOK_POST_DIAL)) {
+			switch_snprintf(errbuf, errlen,
+				"cfg_hook %s: fail_policy=closed is not supported at this hook point "
+				"(event-bound points cannot gate a call already in progress) -- use fail_policy=open",
+				mm_hook_point_name(pt));
+			return SWITCH_STATUS_FALSE;
+		}
+
 		/* Global constraint: a total cap below the connect cap means any call
 		 * needing a fresh connection can never succeed. Fail the generation
 		 * rather than ship a config that works only while the pool is warm. */

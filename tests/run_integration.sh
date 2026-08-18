@@ -2300,6 +2300,29 @@ scenario_hook_fail_closed() {
 	stop_fs; stop_peer; stop_redis
 }
 
+# Final-whole-branch-review finding: apply_fail_policy()'s FAIL_CLOSED branch hangs up the
+# channel, which is correct for the three synchronous points (mid-setup) but wrong for the two
+# event-bound points (ON_RESPONSE/POST_DIAL) -- by the time their async worker runs, the call may
+# already be ringing or fully connected, and the design's own action-legality table already says
+# REJECT/DROP aren't legal terminal actions there. load_hook() (src/mm_config.c) now rejects
+# fail_policy='closed' on those two points at config-load time rather than letting a
+# misconfiguration tear down a live call. Proves the rejection, not just that it compiles: set
+# fail_policy='closed' on ON_RESPONSE and confirm `mmtel reload` refuses the generation with the
+# same "-ERR reload failed (...)" shape scenario_config already asserts for a broken XML reload,
+# and that the previous (ON_RESPONSE still disabled) generation keeps serving.
+scenario_hook_fail_closed_rejected_on_event_bound_point() {
+	gen_dnfile
+	start_redis; start_peer normal; start_fs
+	sqlite3 "$CFG_DB" "INSERT OR REPLACE INTO cfg_hook (point, enabled, url, vendor, fail_policy) VALUES ('ON_RESPONSE', 1, 'http://127.0.0.1:8088/hook', 'HUAWEI', 'closed');"
+	expect_api "mmtel reload" \
+		"\-ERR reload failed \(cfg_hook ON_RESPONSE: fail_policy=closed is not supported at this hook point" \
+		"fail_policy=closed on ON_RESPONSE is rejected at load, not silently accepted"
+	expect_api "mmtel status" "ON_RESPONSE  enabled=0" \
+		"rejected generation discarded -- ON_RESPONSE stays disabled in the still-serving old config"
+	sqlite3 "$CFG_DB" "DELETE FROM cfg_hook WHERE point='ON_RESPONSE';"
+	stop_fs; stop_peer; stop_redis
+}
+
 # The circuit breaker's session-level behaviour -- an open breaker skipping the network call
 # entirely -- also never fires above.
 #
@@ -2640,7 +2663,7 @@ scenario_ics_i2_ect() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile profile_envelope hold hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject mps_charging_exempt_initial mps_charging_exempt_update mps_charging_4012_not_bypassed supp_profile cw_busy cw conf_config conf ics_i2_conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc srvcc_multislot srvcc_held_single srvcc_multi_handover srvcc_reverse srvcc_alerting srvcc_video srvcc_emergency srvcc_emergency_off tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork fa mcid cat cug ccbs_trigger ccbs_recall anchor_fork cfnrc tads hook_disabled_is_inert hook_pre_routing_context hook_applies_mutations hook_reject hook_forward_overrides_cdiv hook_malformed_applies_nothing hook_response_size_cap hook_fail_closed hook_breaker_trips_and_recovers hook_on_invite_no_userdata hook_on_invite_reject_skips_hss hook_pre_answer_has_userdata hook_multiple_points_ordered hook_post_dial_fires hook_on_response_fires hook_async_never_blocks_event_thread hook_async_survives_vanished_channel ics_i2 ics_i2_ect stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config ics_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription cluster_roundtrip cluster_moved cluster_nodedown cluster_single_regression cluster_dr_failover cluster_failback cluster_failback_scan cluster_failopen"
+ALL="load redis config analyze_dnset location plans profile profile_envelope hold hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject mps_charging_exempt_initial mps_charging_exempt_update mps_charging_4012_not_bypassed supp_profile cw_busy cw conf_config conf ics_i2_conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc srvcc_multislot srvcc_held_single srvcc_multi_handover srvcc_reverse srvcc_alerting srvcc_video srvcc_emergency srvcc_emergency_off tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork fa mcid cat cug ccbs_trigger ccbs_recall anchor_fork cfnrc tads hook_disabled_is_inert hook_pre_routing_context hook_applies_mutations hook_reject hook_forward_overrides_cdiv hook_malformed_applies_nothing hook_response_size_cap hook_fail_closed hook_fail_closed_rejected_on_event_bound_point hook_breaker_trips_and_recovers hook_on_invite_no_userdata hook_on_invite_reject_skips_hss hook_pre_answer_has_userdata hook_multiple_points_ordered hook_post_dial_fires hook_on_response_fires hook_async_never_blocks_event_thread hook_async_survives_vanished_channel ics_i2 ics_i2_ect stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config ics_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription cluster_roundtrip cluster_moved cluster_nodedown cluster_single_regression cluster_dr_failover cluster_failback cluster_failback_scan cluster_failopen"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done

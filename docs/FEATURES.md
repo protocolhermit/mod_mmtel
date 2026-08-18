@@ -1498,12 +1498,21 @@ manual diagnostic never perturbs `mmtel status`. `mmtel status` gains a
 the warm-path latency the config note above describes) — plus pool-wide
 `queued`/`dropped` counters for the async worker pool.
 
-**Accepted limitation:** reference handlers (Go/Python, under
+**Accepted limitations:** reference handlers (Go/Python, under
 `contrib/hook-handlers/`) are a separate follow-on plan, written after this
 one landed — this plan delivers the C-side engine and the JSON contract
 only. `tests/peer/hook_peer.py` is a canned-response stub for integration
 testing, not a starting point for a reference handler: it deliberately does
-no XML parsing.
+no XML parsing. `breaker_threshold`, `breaker_cooldown_secs`, `pool-size`,
+and `worker-threads` are read once at module load and are not retuned by a
+live `mmtel reload` — see [CONFIGURATION.md
+§2.15](CONFIGURATION.md#215-hook--external-policy-hook). In practice,
+`POST_DIAL`'s async job frequently finds the channel already torn down by
+the time a worker thread processes it (a normal race, not an error — see
+the `MM_HOOK point=POST_DIAL worker: channel ... already gone, dropping`
+log) and no-ops without ever contacting the handler; operators relying on `POST_DIAL` for
+reliable post-call notification should be aware most invocations will not
+actually fire.
 
 ---
 
