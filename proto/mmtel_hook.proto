@@ -44,7 +44,10 @@
 // "MODIFY_HEADER", "EXPORT_VARIABLE", "REJECT") rather than a nested
 // oneof — that flattened shape reads better hand-written, which is what
 // handler authors actually do. See mm_hook_json.c / mm_hook_plan.c for the
-// C-side parse/build and docs/FEATURES.md §3.24 for the full JSON example.
+// C-side parse/build. FEATURES.md §3.24 covers configuration; the full
+// request/response JSON example lives in the design spec,
+// docs/superpowers/specs/2026-08-15-mmtel-external-policy-hook-design.md
+// §4.1-4.2.
 
 syntax = "proto3";
 package mmtel.hook.v1;
