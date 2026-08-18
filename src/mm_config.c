@@ -543,6 +543,8 @@ static switch_status_t load_hook(mm_cfg_gen_t *g, const mm_cfg_rows_t *r,
 	h->pool_size      = mm_cfg_int(r, "hook", "pool-size", 16);
 	h->worker_threads = mm_cfg_int(r, "hook", "worker-threads", 4);
 	h->queue_depth    = mm_cfg_int(r, "hook", "queue-depth", 1024);
+	switch_copy_string(h->media_sink_dir, mm_cfg_str(r, "hook", "media-sink-dir", ""),
+	                   sizeof(h->media_sink_dir));
 
 	if (mm_cfg_list_cap(r, MM_CFG_LIST_HOOK, MM_HOOK_POINT_MAX, errbuf, errlen)
 	    != SWITCH_STATUS_SUCCESS)

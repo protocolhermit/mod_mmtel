@@ -163,6 +163,11 @@ typedef struct mm_hook_cfg {
 	int pool_size;
 	int worker_threads;
 	int queue_depth;
+	/* MODIFY_SDP tap sink directory. Empty (the default) leaves the tap inert:
+	 * the action still validates and still forces the anchor, but no recording
+	 * starts -- same "marker-only, gap logged" convention mm_li_cc_attach()
+	 * uses for an unconfigured cc-sink. */
+	char media_sink_dir[256];
 	mm_hook_point_cfg_t entries[MM_HOOK_POINT_MAX];
 } mm_hook_cfg_t;
 
