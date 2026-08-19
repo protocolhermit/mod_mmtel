@@ -1,3 +1,4 @@
+// Tests for xcap.go's namespace-aware XML traversal.
 package main
 
 import (

@@ -1,3 +1,5 @@
+// Package main implements namespace-aware XML parsing for the SOAP-wrapped
+// Huawei ATS9900 MMTelServices payload.
 package main
 
 import (
