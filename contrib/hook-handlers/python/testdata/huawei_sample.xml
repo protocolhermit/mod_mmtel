@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/"
+                   xmlns:ats="http://www.huawei.com/ATS">
+  <soapenv:Body>
+    <ats:UserDataResponse>
+      <ats:UserData>
+        <xcap:MMTelServices xmlns:xcap="http://uri.etsi.org/ngn/params/xml/simservs/xcap"
+                             xmlns:urn="urn:ietf:params:xml:ns:common-policy"
+                             xmlns:ext="http://www.huawei.com/IMS/ATS9900/extension">
+
+          <xcap:complete-originating-identity-restriction>
+            <xcap:originating-identity-presentation-restriction active="true">
+              <xcap:default-behaviour>presentation-restricted</xcap:default-behaviour>
+            </xcap:originating-identity-presentation-restriction>
+          </xcap:complete-originating-identity-restriction>
+
+          <xcap:MMTel-extension>
+            <xcap:basic-part>
+              <xcap:charge-source-code>?</xcap:charge-source-code>
+              <xcap:first-level-bill-group>VIP</xcap:first-level-bill-group>
+              <xcap:second-level-bill-group>GOLD</xcap:second-level-bill-group>
+              <xcap:call-source-code>CS01</xcap:call-source-code>
+            </xcap:basic-part>
+          </xcap:MMTel-extension>
+
+          <ext:complete-distinctive-ringing>
+            <ext:distinctive-ringing active="true">
+              <urn:ruleset>
+                <urn:rule id="vip-caller">
+                  <urn:conditions>
+                    <urn:identity>
+                      <urn:one id="sip:+919876543210@ims.example"/>
+                    </urn:identity>
+                  </urn:conditions>
+                  <urn:actions>
+                    <ext:ringing-pattern>vip-tone</ext:ringing-pattern>
+                  </urn:actions>
+                </urn:rule>
+                <urn:rule id="default">
+                  <urn:conditions>
+                    <urn:identity>
+                      <urn:many/>
+                    </urn:identity>
+                  </urn:conditions>
+                  <urn:actions>
+                    <ext:ringing-pattern>default-tone</ext:ringing-pattern>
+                  </urn:actions>
+                </urn:rule>
+              </urn:ruleset>
+            </ext:distinctive-ringing>
+          </ext:complete-distinctive-ringing>
+
+        </xcap:MMTelServices>
+      </ats:UserData>
+    </ats:UserDataResponse>
+  </soapenv:Body>
+</soapenv:Envelope>
