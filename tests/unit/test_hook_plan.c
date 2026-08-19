@@ -142,6 +142,14 @@ static void test_missing_required_fields(void)
 	{	mm_hook_plan_t p = {0};
 		add(&p, MM_HOOK_ACT_FORWARD);            /* no target */
 		assert(mm_hook_plan_validate(&p) == MM_HOOK_ERR_MISSING_FIELD); }
+	{	mm_hook_plan_t p = {0};                  /* FORWARD, leg-injection attempt */
+		add(&p, MM_HOOK_ACT_FORWARD);
+		strcpy(p.a[0].target, "1000,{execute_on_answer=system(rm)}sofia/gw/x");
+		assert(mm_hook_plan_validate(&p) == MM_HOOK_ERR_UNSAFE_TARGET); }
+	{	mm_hook_plan_t p = {0};                  /* FORWARD, valid */
+		add(&p, MM_HOOK_ACT_FORWARD);
+		strcpy(p.a[0].target, "sip:+911140445070");
+		assert(mm_hook_plan_validate(&p) == MM_HOOK_OK); }
 	{	mm_hook_plan_t p = {0};
 		add(&p, MM_HOOK_ACT_REMOVE_HEADER);      /* no name */
 		assert(mm_hook_plan_validate(&p) == MM_HOOK_ERR_MISSING_FIELD); }
@@ -255,6 +263,27 @@ static void test_media_tap_token_grammar(void)
 	printf("ok media_tap_token_grammar\n");
 }
 
+/* The target becomes a raw fragment of the gateway dial-string
+ * mm_services_route() builds. Leg separators and channel-var block
+ * delimiters must be impossible by construction, not filtered after
+ * the fact -- same reasoning as the media-tap token. */
+static void test_forward_target_grammar(void)
+{
+	assert(mm_hook_forward_target_ok("sip:+911140445070"));
+	assert(mm_hook_forward_target_ok("+15551234567"));
+	assert(mm_hook_forward_target_ok("alice@example.com"));
+	assert(!mm_hook_forward_target_ok(""));
+	assert(!mm_hook_forward_target_ok(NULL));
+	assert(!mm_hook_forward_target_ok("1000,{execute_on_answer=system(rm)}sofia/gw/x")); /* leg injection */
+	assert(!mm_hook_forward_target_ok("1000,sofia/gateway/evil/2000"));                  /* extra leg */
+	assert(!mm_hook_forward_target_ok("{ignore_early_media=false}1000"));                /* var block */
+	assert(!mm_hook_forward_target_ok("has space"));
+	assert(!mm_hook_forward_target_ok("bad\r\ninjected"));
+	assert(!mm_hook_forward_target_ok("pipe|here"));
+	assert(!mm_hook_forward_target_ok("quote'here"));
+	printf("ok forward_target_grammar\n");
+}
+
 /* Both action types are now executable, so their required fields are load-
  * bearing: a plan missing them must be refused, not silently half-applied. */
 static void test_body_actions_validate(void)
@@ -319,6 +348,7 @@ int main(void)
 	test_legality_mask();
 	test_content_type_grammar();
 	test_media_tap_token_grammar();
+	test_forward_target_grammar();
 	test_body_actions_validate();
 	printf("ALL PASS\n");
 	return 0;

@@ -7,7 +7,7 @@ canned plan. A scenario that needs a different mode restarts the process
 (stop_hook_peer; start_hook_peer <newmode>), mirroring scenario_degraded's
 stop_peer/start_peer dance.
 
-Usage: hook_peer.py [continue|oir|reject|forward|body_part|media_tap|tap_traversal|malformed_crlf|garbage|huge|hang]
+Usage: hook_peer.py [continue|oir|reject|forward|forward_bypass|body_part|media_tap|tap_traversal|malformed_crlf|garbage|huge|hang]
 """
 import http.server
 import json
@@ -61,6 +61,15 @@ PLANS = {
     "tap_traversal": {"actions": [
         {"type": "SET_VARIABLE", "key": "mmtel_hook_media_tap",
          "value": "../../../../tmp/mm_fs_traversal_probe"},
+        {"type": "CONTINUE"},
+    ]},
+    # Same carve-out, applied to mmtel_hook_forward: SET_VARIABLE sets it directly
+    # with a dial-string leg-injection payload, bypassing FORWARD's own
+    # mm_hook_forward_target_ok() validation entirely, to prove mm_services_route()
+    # re-validates the value itself before dialing it.
+    "forward_bypass": {"actions": [
+        {"type": "SET_VARIABLE", "key": "mmtel_hook_forward",
+         "value": "+911140445002,{ignore_early_media=false}sofia/gateway/scscf/+911140445099"},
         {"type": "CONTINUE"},
     ]},
     "malformed_crlf": {"actions": [

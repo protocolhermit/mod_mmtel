@@ -8,6 +8,7 @@
 #include "mm_ics.h"
 #include "mm_ccbs.h"
 #include "mm_identity.h"
+#include "mm_hook_plan.h"
 
 int mm_services_caller_anonymous(switch_channel_t *channel)
 {
@@ -241,6 +242,18 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 		 * subscriber did not. Scheme is stripped for the same reason as the ENUM
 		 * branch above -- the gateway dial-string wants a bare addr-spec. */
 		const char *hook_fwd = switch_channel_get_variable(channel, "mmtel_hook_forward");
+		/* Re-validated here, not just at FORWARD's own validate_one(): SET_VARIABLE
+		 * can also set mmtel_hook_forward (it's in the mmtel_hook_* carve-out,
+		 * mm_hook_var_key_ok()), with only a CRLF check on the value -- no
+		 * dial-string-metacharacter check. Since this is the one place every path
+		 * to a forward override converges, re-checking here closes that reopened
+		 * gap regardless of which action type set the variable (same pattern as
+		 * mm_hook_media_tap_attach()'s re-validation of the tap token). */
+		if (!zstr(hook_fwd) && !mm_hook_forward_target_ok(hook_fwd)) {
+			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_WARNING,
+			                  "MM_HOOK forward target failed re-validation, ignored: %s\n", hook_fwd);
+			hook_fwd = NULL;
+		}
 		if (!zstr(hook_fwd)) {
 			const char *addr = hook_fwd;
 			if (!strncasecmp(addr, "sips:", 5)) addr += 5;

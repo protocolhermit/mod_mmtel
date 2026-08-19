@@ -169,6 +169,20 @@ int mm_hook_media_tap_token_ok(const char *s)
 	return 1;
 }
 
+/* FORWARD's target reaches mm_services_route() as a raw fragment of the gateway
+ * dial-string it builds (scheme optional -- mm_services.c strips sip:/sips:/tel:
+ * if present, else dials the value as-is, same as a CDIV target). Denies the
+ * characters that would let it break out of that fragment: ',' starts another
+ * dial-string leg, '{'/'}' open or close a leg's channel-var block, the rest are
+ * quoting/redirection metacharacters with no legitimate use in a SIP addr-spec
+ * or E.164 number. Mirrors mm_resolve.c's uri_safe() denylist, minus the
+ * mandatory scheme -- FORWARD targets are dial-strings, not only URIs. */
+int mm_hook_forward_target_ok(const char *s)
+{
+	if (!s || !*s) return 0;
+	return s[strcspn(s, ",|{}[]<>\\'\" \t\r\n")] == '\0';
+}
+
 static mm_hook_err_t validate_one(const mm_hook_action_t *a)
 {
 	if (a->type <= MM_HOOK_ACT_NONE || a->type >= MM_HOOK_ACT_MAX)
@@ -216,6 +230,7 @@ static mm_hook_err_t validate_one(const mm_hook_action_t *a)
 
 	case MM_HOOK_ACT_FORWARD:
 		if (!*a->target) return MM_HOOK_ERR_MISSING_FIELD;
+		if (!mm_hook_forward_target_ok(a->target)) return MM_HOOK_ERR_UNSAFE_TARGET;
 		break;
 
 	case MM_HOOK_ACT_PLAY_MEDIA_THEN_CONTINUE:

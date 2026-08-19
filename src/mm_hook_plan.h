@@ -92,6 +92,9 @@ int             mm_hook_content_type_ok(const char *s);
  * filesystem path, so '/', '\' and '.' are refused -- ".." traversal is
  * impossible by construction rather than filtered after the fact. */
 int             mm_hook_media_tap_token_ok(const char *s);
+/* FORWARD's target: no dial-string leg/quoting metacharacters. Scheme
+ * (sip:/sips:/tel:) is optional -- mm_services_route() accepts bare dialstrings. */
+int             mm_hook_forward_target_ok(const char *s);
 
 /* Validates the whole plan. MM_HOOK_OK means every action is safe to execute. */
 mm_hook_err_t   mm_hook_plan_validate(const mm_hook_plan_t *p);
