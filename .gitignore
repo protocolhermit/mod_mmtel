@@ -12,3 +12,6 @@ tests/unit/test_na_plan
 *.fuse_hidden*
 *_errors.log
 (null)_*
+# Python bytecode cache (contrib/hook-handlers/python)
+__pycache__/
+*.pyc
