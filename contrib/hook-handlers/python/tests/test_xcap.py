@@ -40,3 +40,19 @@ def test_findall_returns_every_rule():
     assert len(rules) == 2
     assert xcap.attr(rules[0], "id") == "vip-caller"
     assert xcap.attr(rules[1], "id") == "default"
+
+
+def test_find_locates_element_nested_deeper_than_direct_child():
+    doc = '''<xcap:MMTelServices xmlns:xcap="http://uri.etsi.org/ngn/params/xml/simservs/xcap">
+  <xcap:wrapper>
+    <xcap:complete-originating-identity-restriction>
+      <xcap:originating-identity-presentation-restriction active="true"/>
+    </xcap:complete-originating-identity-restriction>
+  </xcap:wrapper>
+</xcap:MMTelServices>'''
+    root = xcap.parse(doc)
+    restrict = xcap.find(root, "xcap:complete-originating-identity-restriction")
+    assert restrict is not None
+    oir = xcap.find(restrict, "xcap:originating-identity-presentation-restriction")
+    assert oir is not None
+    assert xcap.attr(oir, "active") == "true"

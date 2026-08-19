@@ -26,6 +26,8 @@ def find(node, path):
     """First xpath match anywhere under node (module NS map), or None."""
     if node is None:
         return None
+    if not path.startswith("."):
+        path = ".//" + path
     r = node.xpath(path, namespaces=NS)
     return r[0] if r else None
 
@@ -34,6 +36,8 @@ def findall(node, path):
     """All xpath matches under node (module NS map)."""
     if node is None:
         return []
+    if not path.startswith("."):
+        path = ".//" + path
     return node.xpath(path, namespaces=NS)
 
 

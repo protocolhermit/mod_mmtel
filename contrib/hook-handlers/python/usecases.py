@@ -18,9 +18,11 @@ def caller_sip_uri(ctx: CallContext) -> str:
     forwarded (it is allow-listed, not guaranteed present)."""
     pai = ctx.headers.get("P-Asserted-Identity", "")
     if pai:
-        start, end = pai.find("<"), pai.find(">")
-        if start != -1 and end != -1 and end > start:
-            return pai[start + 1:end]
+        start = pai.find("<")
+        if start != -1:
+            end = pai.find(">", start)
+            if end != -1:
+                return pai[start + 1:end]
     domain = ctx.served_impu.split("@", 1)[1] if "@" in ctx.served_impu else "ims.example"
     return f"sip:{ctx.caller_e164}@{domain}"
 

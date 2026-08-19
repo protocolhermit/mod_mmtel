@@ -23,6 +23,15 @@ def test_caller_sip_uri_default_domain_when_served_impu_has_no_at():
     assert caller_sip_uri(ctx) == "sip:+10@ims.example"
 
 
+def test_caller_sip_uri_handles_malformed_pai_with_nested_brackets():
+    ctx = CallContext(
+        caller_e164="+919876543210",
+        served_impu="sip:+911123456789@ims.example",
+        headers={"P-Asserted-Identity": ">quirk<sip:+919876543210@ims.example>"},
+    )
+    assert caller_sip_uri(ctx) == "sip:+919876543210@ims.example"
+
+
 def test_build_oir_actions_on_fixture():
     services = fixture_services()
     ctx = CallContext(
