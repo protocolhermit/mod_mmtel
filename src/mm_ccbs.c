@@ -52,15 +52,28 @@ static void *SWITCH_THREAD_FUNC ccbs_recall_run(switch_thread_t *thread, void *o
 		switch_core_session_t *a_leg = NULL, *b_leg = NULL;
 		switch_call_cause_t cause = SWITCH_CAUSE_NONE;
 		char a_dialstr[512];
+		char a_user[256];
 		char pcv[192];
 		const char *ruri = !zstr(ct[0].gruu) ? ct[0].gruu : ct[0].contact;
+		const char *at;
+
+		/* Registered contacts are stored as full "sip:user@host" URIs (mm_reg_on_register).
+		 * The gateway dial-string wants a bare addr-spec: passed through whole, mod_sofia
+		 * treats the embedded "@host" as a real destination and tries to resolve it instead
+		 * of routing via the gateway's configured proxy, hanging the origination. Strip
+		 * scheme and host the same way mm_ccbs.c's own b-leg dial string does below. */
+		if (!strncasecmp(ruri, "sips:", 5)) ruri += 5;
+		else if (!strncasecmp(ruri, "sip:", 4)) ruri += 4;
+		else if (!strncasecmp(ruri, "tel:", 4)) ruri += 4;
+		switch_copy_string(a_user, ruri, sizeof(a_user));
+		if ((at = strchr(a_user, '@'))) a_user[at - a_user] = '\0';
 
 		/* CCBS recall: mmtel originates both legs itself (no CSCF in between for either hop),
 		 * so it owns orig-ioi on each -- distinct icid per leg, they're separate dialogs. */
 		mm_pcv_orig_value(gen, pcv, sizeof(pcv));
 		switch_snprintf(a_dialstr, sizeof(a_dialstr),
 		                "{origination_caller_id_number=recall,sip_h_P-Charging-Vector='%s'}sofia/gateway/%s/%s",
-		                pcv, gen->st.scscf_gateway, ruri);
+		                pcv, gen->st.scscf_gateway, a_user);
 		if (switch_ivr_originate(NULL, &a_leg, &cause, a_dialstr, (uint32_t)gen->st.no_reply_timer,
 		                         NULL, NULL, NULL, NULL, NULL, SOF_NONE, NULL, NULL) == SWITCH_STATUS_SUCCESS && a_leg) {
 			char b_dialstr[350];
