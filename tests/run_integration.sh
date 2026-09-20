@@ -306,6 +306,15 @@ scenario_routed() {
 	expect_log "MM_PIPE dir=term impu=sip:\+911140445001@ims.test .*loc=delhi-lte set=delhi" "PANI from real SIP header drove location"
 	expect_log "MM_ROUTE target=\+911140445001 category=local" "route target from analysis"
 	expect_log "MM_CALLEE got=\+911140445001" "egress INVITE reached callee"
+	# A plain, undiverted terminating call still routes back out through the scscf_gateway to
+	# the same S-CSCF that sent the INVITE in -- that hop's P-Charging-Vector belongs to the
+	# S-CSCF, not mmtel, so no orig-ioi should be stamped here (only real diversions/forwards
+	# make mmtel the origination point -- see scenario_cdiv).
+	if grep -qE "MM_CALLEE got=\+911140445001 .*pcv=icid-value" "$LOG"; then
+		FAIL=$((FAIL+1)); echo "FAIL: plain terminating call got a mmtel-stamped P-Charging-Vector"
+	else
+		PASS=$((PASS+1)); echo "PASS: plain terminating call carries no mmtel-stamped P-Charging-Vector"
+	fi
 	stop_fs; stop_peer; stop_redis
 }
 
@@ -336,15 +345,36 @@ scenario_cdiv() {
 	run_uac "+911140445002" "+911140445007" 2000 term
 	expect_rc $? "CFU call completes via forward target"
 	expect_log "MM_CALLEE got=\+911140445050 hi=.*cause=302" "CFU: forward target INVITE has History-Info cause=302"
+	expect_log "MM_CALLEE got=\+911140445050 .*pcv=icid-value=[^;]+;orig-ioi=ims\.test" \
+		"CFU: forward target INVITE carries P-Charging-Vector with mmtel's own orig-ioi"
 	# CFB: carol's leg answers 486, diverts to 5051
 	run_uac "+911140445003" "+911140445007" 2000 term
 	expect_rc $? "CFB call completes"
 	expect_log "MM_CALLEE got=\+911140445003" "first leg hit the busy callee"
+	if grep -qE "MM_CALLEE got=\+911140445003 .*pcv=icid-value" "$LOG"; then
+		FAIL=$((FAIL+1)); echo "FAIL: undiverted first leg (still owned by the S-CSCF hop) got a mmtel-stamped P-Charging-Vector"
+	else
+		PASS=$((PASS+1)); echo "PASS: undiverted first leg carries no mmtel-stamped P-Charging-Vector"
+	fi
 	expect_log "MM_CALLEE got=\+911140445051 hi=.*cause=486" "CFB: diverted after 486 with cause=486"
+	expect_log "MM_CALLEE got=\+911140445051 .*pcv=icid-value=[^;]+;orig-ioi=ims\.test" \
+		"CFB: diverted target INVITE carries P-Charging-Vector with mmtel's own orig-ioi"
 	# CFNR: frank rings 6s (profile timer), diverts to 5052
 	run_uac "+911140445006" "+911140445007" 2000 term
 	expect_rc $? "CFNR call completes"
 	expect_log "MM_CALLEE got=\+911140445052 hi=.*cause=408" "CFNR: diverted after ring timeout with cause=408"
+	expect_log "MM_CALLEE got=\+911140445052 .*pcv=icid-value=[^;]+;orig-ioi=ims\.test" \
+		"CFNR: diverted target INVITE carries P-Charging-Vector with mmtel's own orig-ioi"
+	# Two diversions in the same call (CFU then CFB target itself busy, say) must each get a
+	# DISTINCT icid-value -- they are separate dialogs, not the same one relayed twice.
+	local icid_cfu icid_cfb
+	icid_cfu=$(grep -oE "MM_CALLEE got=\+911140445050 .*pcv=icid-value=[^;]+" "$LOG" | tail -1 | grep -oE "icid-value=[^;]+")
+	icid_cfb=$(grep -oE "MM_CALLEE got=\+911140445051 .*pcv=icid-value=[^;]+" "$LOG" | tail -1 | grep -oE "icid-value=[^;]+")
+	if [ -n "$icid_cfu" ] && [ -n "$icid_cfb" ] && [ "$icid_cfu" != "$icid_cfb" ]; then
+		PASS=$((PASS+1)); echo "PASS: CFU and CFB diversions got distinct icid-values"
+	else
+		FAIL=$((FAIL+1)); echo "FAIL: expected distinct icid-values, got cfu=$icid_cfu cfb=$icid_cfb"
+	fi
 	stop_fs; stop_peer; stop_redis
 }
 
@@ -1571,6 +1601,11 @@ scenario_ccbs_trigger() {
 	rcli DEL mmtel:ccbs:sip:+911140445122@ims.test:sip:+911140445120@ims.test >/dev/null
 	run_uac "+911140445122" "+911140445120" 2000 term
 	expect_log "MM_CALLEE got=\+911140445122" "original call still reaches the busy callee normally"
+	if grep -qE "MM_CALLEE got=\+911140445122 .*pcv=icid-value" "$LOG"; then
+		FAIL=$((FAIL+1)); echo "FAIL: plain (non-CCBS-recall) call to the busy callee got a mmtel-stamped P-Charging-Vector"
+	else
+		PASS=$((PASS+1)); echo "PASS: plain call to the busy callee carries no mmtel-stamped P-Charging-Vector"
+	fi
 	expect_log "MM_CCBS register caller=sip:\+911140445120@ims.test callee=sip:\+911140445122@ims.test target=\+911140445122" "CCBS trigger writes a pending recall record"
 	local rec; rec=$(rcli GET mmtel:ccbs:sip:+911140445122@ims.test:sip:+911140445120@ims.test)
 	if echo "$rec" | grep -qE "^sip:\+911140445120@ims\.test"; then
@@ -1583,6 +1618,10 @@ scenario_ccbs_recall() {
 	gen_dnfile
 	start_redis; start_peer normal; start_fs
 	rcli DEL mmtel:ccbs:sip:+911140445122@ims.test:sip:+911140445120@ims.test >/dev/null
+	# Caller registers with a full-URI contact (sip:user@host, same shape mm_reg_on_register
+	# normalizes real sofia::register contacts into) so the a-leg recall exercises
+	# mm_reg_lookup with a genuinely reachable contact, not just a bare number.
+	api "mmtel register sip:+911140445120@ims.test contact=sip:+911140445198@ims.test expires=3600" >/dev/null
 	run_uac "+911140445122" "+911140445120" 2000 term
 	expect_log "MM_CCBS register caller=sip:\+911140445120@ims.test callee=sip:\+911140445122@ims.test" "pending recall record written after busy"
 	# Simulate the busy callee (+911140445122) becoming reachable again -- this is what
@@ -1593,6 +1632,15 @@ scenario_ccbs_recall() {
 	api "mmtel register sip:+911140445122@ims.test contact=sip:callee_back@ims.test expires=3600" >/dev/null
 	sleep 1
 	expect_log "MM_CCBS recall caller=sip:\+911140445120@ims.test target=\+911140445122" "registration triggers the recall attempt"
+	# a-leg dials the caller's registered contact (+911140445198) via the gateway; it must
+	# actually connect (mm_ccbs.c strips scheme+host from the full contact URI first) rather
+	# than hang, so the sandbox's generic answer_all extension picks it up.
+	expect_log "MM_CALLEE got=\+911140445198" "a-leg recall connects to the caller's registered contact"
+	# b-leg (the now-reachable original callee) is CCBS's second self-originated leg -- mmtel
+	# owns orig-ioi on it, unlike the plain call in scenario_ccbs_trigger which hits the same
+	# extension without ever going through mm_ccbs.c.
+	expect_log "MM_CALLEE got=\+911140445122 .*pcv=icid-value=[^;]+;orig-ioi=ims\.test" \
+		"CCBS recall b-leg INVITE carries P-Charging-Vector with mmtel's own orig-ioi"
 	local rec; rec=$(rcli GET mmtel:ccbs:sip:+911140445122@ims.test:sip:+911140445120@ims.test)
 	if [ -z "$rec" ]; then PASS=$((PASS+1)); echo "PASS: recall record deleted (single-shot, not re-armed)";
 	else FAIL=$((FAIL+1)); echo "FAIL: recall record deleted (single-shot, not re-armed) (still present: '$rec')"; fi
@@ -2281,6 +2329,8 @@ scenario_hook_forward_overrides_cdiv() {
 	expect_log "MM_HOOK route target overridden by hook: sip:\+911140445070" \
 		"hook FORWARD target chosen over the resolved route"
 	expect_log "MM_CALLEE got=\+911140445070" "egress INVITE reached the hook's target, not bob's own device"
+	expect_log "MM_CALLEE got=\+911140445070 .*pcv=icid-value=[^;]+;orig-ioi=ims\.test" \
+		"hook FORWARD target INVITE carries P-Charging-Vector with mmtel's own orig-ioi"
 	if grep -qE "MM_CALLEE got=\+911140445050" "$LOG"; then
 		FAIL=$((FAIL+1)); echo "FAIL: call was routed to bob's CFU target instead of the hook FORWARD"
 	else
