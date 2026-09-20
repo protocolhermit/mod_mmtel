@@ -170,6 +170,7 @@ static void resolve_location(mm_na_index_t *ix, const char *cs, const char *pani
 	const mm_na_locrule_t *locs;
 	uint32_t n, i;
 	int ovec[30];
+	int have_token = 0;    /* a PANI rule actually fired, as opposed to token=="" meaning no PANI */
 
 	out[0] = '\0';
 
@@ -193,6 +194,7 @@ static void resolve_location(mm_na_index_t *ix, const char *cs, const char *pani
 		if (rc > 0)
 			expand_captures(panis[i].token_tpl, val, ovec, rc, token, sizeof(token));
 		/* rc == 0: matched but no usable captures; token stays empty, still break */
+		have_token = 1;
 		break;                                /* highest-priority match wins */
 	}
 
@@ -202,6 +204,11 @@ static void resolve_location(mm_na_index_t *ix, const char *cs, const char *pani
 		 * Rule: use < 0 (i.e. continue only on definite no-match or error). */
 		if (locs[i].has_cs_re &&
 		    mm_na_re_exec(&locs[i].call_source_re, cs ? cs : "", ovec, 30) < 0) continue;
+		/* A token_re="*"/NULL rule (has_token_re==0) is a PANI-present catch-all,
+		 * not a call-source-only fallback -- that's the "Spec-mandated fallback"
+		 * below. Without a PANI header at all, or an unrecognized access-type
+		 * (both leave token=="" with have_token==0), this rule must not fire. */
+		if (!locs[i].has_token_re && !have_token) continue;
 		if (locs[i].has_token_re &&
 		    mm_na_re_exec(&locs[i].token_re, token, ovec, 30) < 0) continue;
 		switch_snprintf(out, outlen, "%s", locs[i].location);
