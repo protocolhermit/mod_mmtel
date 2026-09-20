@@ -1,6 +1,7 @@
 #include "mm_ccbs.h"
 #include "mm_redis.h"
 #include "mm_reg.h"
+#include "mm_charging.h"
 
 static void ccbs_key(const char *callee_impu, const char *caller_impu, char *buf, size_t len)
 {
@@ -51,19 +52,25 @@ static void *SWITCH_THREAD_FUNC ccbs_recall_run(switch_thread_t *thread, void *o
 		switch_core_session_t *a_leg = NULL, *b_leg = NULL;
 		switch_call_cause_t cause = SWITCH_CAUSE_NONE;
 		char a_dialstr[512];
+		char pcv[192];
 		const char *ruri = !zstr(ct[0].gruu) ? ct[0].gruu : ct[0].contact;
 
+		/* CCBS recall: mmtel originates both legs itself (no CSCF in between for either hop),
+		 * so it owns orig-ioi on each -- distinct icid per leg, they're separate dialogs. */
+		mm_pcv_orig_value(gen, pcv, sizeof(pcv));
 		switch_snprintf(a_dialstr, sizeof(a_dialstr),
-		                "{origination_caller_id_number=recall}sofia/gateway/%s/%s",
-		                gen->st.scscf_gateway, ruri);
+		                "{origination_caller_id_number=recall,sip_h_P-Charging-Vector='%s'}sofia/gateway/%s/%s",
+		                pcv, gen->st.scscf_gateway, ruri);
 		if (switch_ivr_originate(NULL, &a_leg, &cause, a_dialstr, (uint32_t)gen->st.no_reply_timer,
 		                         NULL, NULL, NULL, NULL, NULL, SOF_NONE, NULL, NULL) == SWITCH_STATUS_SUCCESS && a_leg) {
-			char b_dialstr[300];
+			char b_dialstr[350];
 			const char *addr = ctx->target;
 			if (!strncasecmp(addr, "sips:", 5)) addr += 5;
 			else if (!strncasecmp(addr, "sip:", 4)) addr += 4;
 			else if (!strncasecmp(addr, "tel:", 4)) addr += 4;
-			switch_snprintf(b_dialstr, sizeof(b_dialstr), "sofia/gateway/%s/%s", gen->st.scscf_gateway, addr);
+			mm_pcv_orig_value(gen, pcv, sizeof(pcv));
+			switch_snprintf(b_dialstr, sizeof(b_dialstr), "{sip_h_P-Charging-Vector='%s'}sofia/gateway/%s/%s",
+			                pcv, gen->st.scscf_gateway, addr);
 			if (switch_ivr_originate(NULL, &b_leg, &cause, b_dialstr, (uint32_t)gen->st.no_reply_timer,
 			                         NULL, NULL, NULL, NULL, NULL, SOF_NONE, NULL, NULL) == SWITCH_STATUS_SUCCESS && b_leg) {
 				switch_ivr_multi_threaded_bridge(a_leg, b_leg, NULL, NULL, NULL);

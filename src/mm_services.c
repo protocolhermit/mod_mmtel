@@ -356,9 +356,15 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 			char id_frag[2100] = "";
 			if (!zstr(idh))
 				switch_snprintf(id_frag, sizeof(id_frag), ",sip_h_Identity=%s", idh);
-			/* format: 10 × %s = 10 args (anchored, caller_num, oir, cw, hi-open, hi-val, hi-close, rp_frag, id_frag, endpoints) */
+			/* mmtel is the one putting this leg's INVITE on the wire (no CSCF in between for this
+			 * hop, whether it's a plain terminating attempt or a CFU/CFB/CFNR(c)/hook/ENUM-forward
+			 * retry after mm_divert) -- so it owns orig-ioi for this leg. */
+			char pcv_val[192], pcv_frag[220];
+			mm_pcv_orig_value(gen, pcv_val, sizeof(pcv_val));
+			switch_snprintf(pcv_frag, sizeof(pcv_frag), ",sip_h_P-Charging-Vector='%s'", pcv_val);
+			/* format: 11 × %s = 11 args (anchored, caller_num, oir, cw, hi-open, hi-val, hi-close, rp_frag, id_frag, pcv_frag, endpoints) */
 			switch_snprintf(dialstr, sizeof(dialstr),
-				"{%signore_early_media=false,origination_caller_id_number=%s%s%s%s%s%s%s%s}%s",
+				"{%signore_early_media=false,origination_caller_id_number=%s%s%s%s%s%s%s%s%s}%s",
 				anchored ? "proxy_media=false," : "",
 				zstr(caller_num) ? "anonymous" : caller_num,
 				!zstr(oir) ? ",origination_caller_id_name=Anonymous,sip_h_Privacy=id" : "",
@@ -368,6 +374,7 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 				history[0] ? "'" : "",
 				rp_frag,
 				id_frag,
+				pcv_frag,
 				endpoints);
 		}
 		{
