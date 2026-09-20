@@ -4,17 +4,22 @@ FS_CFLAGS := $(shell $(PKGCONF) --cflags freeswitch)
 MODDIR := $(shell $(PKGCONF) --variable=modulesdir freeswitch)
 CFLAGS += -fPIC -g -O2 -Wall $(FS_CFLAGS)
 LDLIBS := -lhiredis -lpthread -lcrypto -lpcre -lcurl
+LIBTOOL := libtool --quiet --tag=CC
 SRCS := $(wildcard src/*.c)
 HDRS := $(wildcard src/*.h)
+OBJS := $(SRCS:.c=.lo)
 
-mod_mmtel.so: $(SRCS) $(HDRS)
-	$(CC) -shared $(CFLAGS) -o $@ $(SRCS) $(LDLIBS)
+mod_mmtel.la: $(OBJS)
+	$(LIBTOOL) --mode=link $(CC) $(CFLAGS) -o $@ $(OBJS) $(LDLIBS) -rpath $(MODDIR) -module -avoid-version -shared
 
-install: mod_mmtel.so
-	cp mod_mmtel.so $(MODDIR)/
+src/%.lo: src/%.c $(HDRS)
+	$(LIBTOOL) --mode=compile $(CC) $(CFLAGS) -c $< -o $@
+
+install: mod_mmtel.la
+	$(LIBTOOL) --mode=install install -c mod_mmtel.la $(MODDIR)/
 
 clean:
-	rm -f mod_mmtel.so
+	$(LIBTOOL) --mode=clean rm -f mod_mmtel.la $(OBJS)
 
 test-unit: tests/unit/test_crc16 tests/unit/test_identity tests/unit/test_na_order \
            tests/unit/test_na_trie tests/unit/test_na_ranges tests/unit/test_na_plan \

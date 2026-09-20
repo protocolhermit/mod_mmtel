@@ -4,7 +4,7 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$DIR/../.." && pwd)"
 BASE=/tmp/mm_fs
 CONF="${1:-$DIR/conf}"
-mkdir -p $BASE/log $BASE/db $BASE/run $BASE/certs
+mkdir -p $BASE/log $BASE/db $BASE/run $BASE/certs $BASE/li/iri $BASE/li/cc
 [ -f $BASE/certs/cert.pem ] || "$DIR/gen_certs.sh"
 cp "$DIR/freeDiameter.conf" $BASE/
 export MMTEL_REDIS_PORT=6390
@@ -45,10 +45,50 @@ sqlite3 "$CFG_DB" < "$REPO/sql/cfg_schema.sql"
 sqlite3 "$CFG_DB" < "$REPO/sql/cfg_sample.sql"
 sqlite3 "$CFG_DB" \
 	"UPDATE cfg_param SET value='scscf' WHERE section='settings' AND name='scscf-gateway';"
+# cfg_sample.sql hardcodes bypass-charging-deny=true, but the code's actual
+# default when the row is absent is off (mm_config.c: mm_cfg_bool(..., 0)).
+# The MPS-charging-exemption scenarios need the sandbox to start at that real
+# default (off) so their "flag off" baseline is meaningful; enable_mps_charging_bypass
+# flips it to true for the tests that specifically exercise the opt-in.
+sqlite3 "$CFG_DB" \
+	"UPDATE cfg_param SET value='false' WHERE section='priority' AND name='bypass-charging-deny';"
+# cfg_sample.sql hardcodes eatf=false, but the SRVCC-emergency (EATF) scenarios
+# were written assuming the sandbox's old XML default was eatf=true (see the
+# eatf sed in scenario_srvcc_emergency_off, which flips true->false live) --
+# without this, mod_mmtel.c's E-STN-SR trigger stays gated off entirely.
+sqlite3 "$CFG_DB" \
+	"UPDATE cfg_param SET value='true' WHERE section='settings' AND name='eatf';"
+# cfg_sample.sql's STIR rows point at /etc/mmtel/stir/*, a production path that
+# doesn't exist on a dev/CI box. The stir_* integration scenarios generate their
+# own AS/VS fixtures under $STIR_DIR (default $BASE/stir, see gen_stir_fixtures
+# in run_integration.sh) — repoint the DB rows there so the module actually
+# loads a signing key and trusts the right CA.
+sqlite3 "$CFG_DB" \
+	"UPDATE cfg_param SET value='${STIR_DIR:-$BASE/stir}/leaf.key' WHERE section='stir' AND name='as.signing-key';
+	 UPDATE cfg_param SET value='${STIR_DIR:-$BASE/stir}/ca_dir'  WHERE section='stir' AND name='vs.trust-store';
+	 UPDATE cfg_stir_cert SET file='${STIR_DIR:-$BASE/stir}/leaf.pem' WHERE x5u='https://cert.operator.net/leaf.pem';"
+# Same story for lawful-intercept's iri-sink/cc-sink: cfg_sample.sql points at
+# /var/lib/mmtel/li/{iri,cc}, a production path not writable on a dev/CI box.
+sqlite3 "$CFG_DB" \
+	"UPDATE cfg_param SET value='$BASE/li/iri' WHERE section='lawful-intercept' AND name='iri-sink';
+	 UPDATE cfg_param SET value='$BASE/li/cc'  WHERE section='lawful-intercept' AND name='cc-sink';"
+# cfg_sample.sql's reverse-stn/e-stn-sr values (+99RSTN/+99ESTN) don't match
+# the sandbox dialplan's hardcoded reverse_stn/e_stn_sr trigger extensions
+# (+99RSRVCC/+99ESRVCC, see conf/freeswitch.xml) or the srvcc_reverse/
+# srvcc_estnsr sipp fixtures that dial them -- the dialplan just routes the
+# call into mmtel_inbound, which then checks the *live cfg* value to decide
+# whether to actually treat it as a handover trigger. Align the two.
+sqlite3 "$CFG_DB" \
+	"UPDATE cfg_param SET value='sip:+99RSRVCC@ims.test' WHERE section='settings' AND name='reverse-stn';
+	 UPDATE cfg_param SET value='sip:+99ESRVCC@ims.test' WHERE section='settings' AND name='e-stn-sr';"
 # Sandbox-only: cfg_sample.sql ships ICS disabled (it mirrors the ICS-less legacy
 # XML fixture). The ics_i2* integration scenarios need it on with a trunk name.
 sqlite3 "$CFG_DB" < "$REPO/tests/fs_sandbox/cfg_ics_extra.sql"
 sqlite3 "$CFG_DB" < "$REPO/tests/fs_sandbox/cfg_hook_extra.sql"
+# Escape hatch for scenarios that need a config value live at module boot
+# (e.g. resolve/roaming mode=external) -- there's no hook between seeding and
+# exec'ing FreeSWITCH otherwise, since this script always reseeds from scratch.
+[ -n "${MM_CFG_OVERRIDE_SQL:-}" ] && sqlite3 "$CFG_DB" "$MM_CFG_OVERRIDE_SQL"
 
 exec /usr/local/freeswitch/bin/freeswitch -nc -nonat \
   -conf "$CONF" -log $BASE/log -db $BASE/db -run $BASE/run

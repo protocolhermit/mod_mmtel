@@ -10,6 +10,10 @@ STIR_DIR="${STIR_DIR:-/tmp/mm_fs/stir}"
 VENV="$DIR/../../mod_diameter/tests/peer/venv"
 REDIS_PORT=6390
 CFG_DB="${CFG_DB:-/tmp/mm_fs/db/mmtel_cfg.db}"
+NA_DB="${NA_DB:-/tmp/mm_fs/db/mmtel_na.db}"
+# Bumps na_config.revision so the sync thread/na-sync notices a change; the
+# actual data mutation is a separate statement run first by the caller.
+na_bump_revision() { sqlite3 "$NA_DB" "UPDATE na_config SET revision = revision + 1 WHERE id = 1;"; }
 PASS=0; FAIL=0; PEER_PID=""; REDIS_PID=""; HOOK_PID=""
 
 start_peer() { pkill -f mmtel_peer.py 2>/dev/null; sleep 1; "$VENV/bin/python" "$DIR/peer/mmtel_peer.py" "$1" >"$PEER_LOG" 2>&1 & PEER_PID=$!; sleep 2; }
@@ -89,13 +93,15 @@ seed_both_clusters() {
 	redis-cli -c -p $CL_DR_BASE  set "mmtel:prof:$impu" "$val" >/dev/null 2>&1
 }
 restore_conf() { local F="$DIR/fs_sandbox/conf/freeswitch.xml"; [ -f "$F.hasave" ] && mv "$F.hasave" "$F"; }
-# Live-toggle bypass-charging-deny="true" onto the sandbox's <priority> element, reusing
-# restore_conf's .hasave backup convention so the same revert call works for both.
+# Live-toggle bypass-charging-deny in the cfg db (moved out of freeswitch.xml's
+# <priority> element along with the rest of the business config -- see
+# sql/cfg_schema.sql). disable_mps_charging_bypass reverts it.
 enable_mps_charging_bypass() {
-	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
-	cp "$F" "$F.hasave"
-	sed -i 's/<priority bypass-barring="true">/<priority bypass-barring="true" bypass-charging-deny="true">/' "$F"
-	api "reloadxml" >/dev/null
+	sqlite3 "$CFG_DB" "UPDATE cfg_param SET value='true' WHERE section='priority' AND name='bypass-charging-deny';"
+	api "mmtel reload" >/dev/null
+}
+disable_mps_charging_bypass() {
+	sqlite3 "$CFG_DB" "UPDATE cfg_param SET value='false' WHERE section='priority' AND name='bypass-charging-deny';"
 	api "mmtel reload" >/dev/null
 }
 start_fs()   { $FS_CLI -x "fsctl shutdown now" >/dev/null 2>&1; rm -rf /tmp/mm_fs/log; "$DIR/fs_sandbox/start_fs.sh" "${1:-}"; local i;
@@ -141,25 +147,34 @@ scenario_redis() {
 }
 
 scenario_config() {
+	# Module configuration (scscf-gateway et al.) moved from freeswitch.xml to
+	# the cfg DB a while back (see sql/cfg_schema.sql) -- mm_config.c reports
+	# source=db (freshly loaded) or source=redis (DB unreachable at boot,
+	# served from the Redis cache), never source=xml. mmtel.conf itself still
+	# holds only the bootstrap block (redis conn + db dsn).
 	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
 	start_redis; start_fs
-	expect_api "mmtel status" "config: source=xml scscf-gateway=scscf" "settings parsed from xml"
-	if [ -n "$(rcli GET mmtel:config:xml)" ]; then PASS=$((PASS+1)); echo "PASS: config cached in redis";
+	expect_api "mmtel status" "config: source=db scscf-gateway=scscf" "settings parsed from the cfg db"
+	if [ -n "$(rcli GET mmtel:config:rows)" ]; then PASS=$((PASS+1)); echo "PASS: config cached in redis";
 	else FAIL=$((FAIL+1)); echo "FAIL: config cached in redis"; fi
 	expect_api "mmtel reload" "\+OK reloaded" "reload with good config"
 	# broken config (empty scscf-gateway) must be rejected, old config kept
-	cp "$F" "$F.bak"
-	sed -i 's/name="scscf-gateway" value="scscf"/name="scscf-gateway" value=""/' "$F"
-	api "reloadxml" >/dev/null
+	sqlite3 "$CFG_DB" "UPDATE cfg_param SET value='' WHERE section='settings' AND name='scscf-gateway';"
 	expect_api "mmtel reload" "\-ERR reload failed" "broken reload rejected"
 	expect_api "mmtel status" "scscf-gateway=scscf" "old config still serving after broken reload"
-	mv "$F.bak" "$F"; api "reloadxml" >/dev/null
-	# boot-from-redis fallback: conf variant whose mmtel.conf section is missing
+	sqlite3 "$CFG_DB" "UPDATE cfg_param SET value='scscf' WHERE section='settings' AND name='scscf-gateway';"
+	# boot-from-redis fallback: point the bootstrap <db dsn> at a cfg DB that
+	# was never seeded, so mm_cfg_db_load fails at boot and the module falls
+	# back to the blob start_fs's earlier run cached in Redis above. Renaming
+	# away the whole <configuration name="mmtel.conf"> block (the old approach)
+	# no longer works: without it the module can't find *any* db dsn to try,
+	# so it can't even attempt the DB read that triggers the redis fallback --
+	# it just refuses to load.
 	stop_fs
-	mkdir -p /tmp/mm_fs/conf_nommtel
-	sed 's/configuration name="mmtel.conf"/configuration name="mmtel-absent.conf"/' "$F" \
-		> /tmp/mm_fs/conf_nommtel/freeswitch.xml
-	start_fs /tmp/mm_fs/conf_nommtel
+	mkdir -p /tmp/mm_fs/conf_dbdown
+	sed 's|sqlite:///tmp/mm_fs/db/mmtel_cfg.db|sqlite:///tmp/mm_fs/db/mmtel_cfg_missing.db|' "$F" \
+		> /tmp/mm_fs/conf_dbdown/freeswitch.xml
+	start_fs /tmp/mm_fs/conf_dbdown
 	expect_api "mmtel status" "config: source=redis scscf-gateway=scscf" "boot falls back to redis config cache"
 	stop_fs; stop_redis
 }
@@ -169,7 +184,7 @@ gen_dnfile() { mkdir -p /tmp/mm_fs; seq 0 99999 | awk '{printf "+91115%07d\n", $
 scenario_analyze_dnset() {
 	gen_dnfile
 	start_redis; start_fs
-	expect_api "mmtel status" "dn-set delhi: 100003 entries \(plan local\)" "100k+3 entry DN set loaded"
+	expect_api "mmtel status" "dn-set delhi: 100003 entries \(plan local, built@rev [0-9]+\)" "100k+3 entry DN set loaded"
 	expect_api "mmtel analyze +911150042042 called call-source=csDelhi" "dn_set=delhi member=1" "exact DN from 100k file (O(1) hash)"
 	expect_api "mmtel analyze +911140445050 called call-source=csDelhi" "dn_set=delhi member=1" "prefix DN match"
 	expect_api "mmtel analyze +911140445250 called call-source=csDelhi" "dn_set=delhi member=1" "range DN match"
@@ -212,15 +227,20 @@ scenario_plans() {
 	expect_api "mmtel analyze tel:+911140440000;rn=+911150042042;npdi=yes called call-source=csDelhi" \
 		"digits=\+911140440000 lrn=\+911150042042 npdi=1 .* member=1 plan=local rule=0 normalized=\+911150042042 category=local" \
 		"LRN drives analysis; original DN preserved"
-	# bad regex must be rejected atomically at reload
-	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
-	cp "$F" "$F.bak"
-	sed -i 's|<rule direction="called" match="[^"]*" category="helpline"/>|<rule direction="called" match="([" category="helpline"/>|' "$F"
-	api "reloadxml" >/dev/null
-	expect_api "mmtel reload" "\-ERR reload failed \(bad regex" "bad regex rejected at reload"
+	# bad regex must be rejected atomically at na-sync (not "mmtel reload",
+	# which only touches the module cfg db -- number-analysis plan rules live
+	# in their own db, na_legacy.xml is a one-shot boot seed with no live
+	# reload path of its own, see sql/na_schema.sql + mm_sync.c). Mutate the
+	# row directly and bump na_config.revision so the sync thread notices.
+	local orig_match_expr
+	orig_match_expr=$(sqlite3 "$NA_DB" "SELECT match_expr FROM na_plan_rule WHERE category='helpline';")
+	sqlite3 "$NA_DB" "UPDATE na_plan_rule SET match_expr='(' WHERE category='helpline';"
+	na_bump_revision
+	expect_api "mmtel na-sync" "\-ERR sync failed \(bad regex" "bad regex rejected at na-sync"
 	expect_api "mmtel analyze 11611 called call-source=csDelhi" "category=helpline" "old plans still serving"
-	mv "$F.bak" "$F"; api "reloadxml" >/dev/null
-	expect_api "mmtel reload" "\+OK reloaded" "reload recovers with fixed config"
+	sqlite3 "$NA_DB" "UPDATE na_plan_rule SET match_expr='$orig_match_expr' WHERE category='helpline';"
+	na_bump_revision
+	expect_api "mmtel na-sync" "\+OK synced" "na-sync recovers with fixed data"
 	stop_fs; stop_redis
 }
 
@@ -385,21 +405,24 @@ scenario_ocs_cutoff() {
 scenario_reload_live() {
 	gen_dnfile
 	start_redis; start_peer normal; start_fs
-	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
 	run_uac "+911140445001" "+911140445007" 12000 term &
 	local UACPID=$!
 	sleep 4                                        # call is up, mid-bridge
-	cp "$F" "$F.bak"
-	sed -i 's|category="helpline"|category="hotline"|' "$F"
-	api "reloadxml" >/dev/null
 	expect_api "mmtel reload" "\+OK reloaded" "reload succeeds under live traffic"
+	# NA plan-rule category changes need na-sync, not "mmtel reload" (which
+	# only touches the module cfg db -- see scenario_plans for why).
+	sqlite3 "$NA_DB" "UPDATE na_plan_rule SET category='hotline' WHERE category='helpline';"
+	na_bump_revision
+	expect_api "mmtel na-sync" "\+OK synced" "na-sync succeeds under live traffic"
 	expect_api "mmtel analyze 11611 called call-source=csDelhi" "category=hotline" "new rules active immediately for next call"
 	wait $UACPID
 	expect_rc $? "in-flight call survived reload and completed"
 	# hupall forces genuine CHANNEL_HANGUP_COMPLETE -> CCR-T (sipp BYE does not tear down the loopback bridge)
 	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2
 	expect_peer "Ro CCR type=3" "in-flight call charged normally (CCR-T after reload)"
-	mv "$F.bak" "$F"; api "reloadxml" >/dev/null; api "mmtel reload" >/dev/null
+	sqlite3 "$NA_DB" "UPDATE na_plan_rule SET category='helpline' WHERE category='hotline';"
+	na_bump_revision
+	api "mmtel na-sync" >/dev/null
 	stop_fs; stop_peer; stop_redis
 }
 
@@ -421,16 +444,15 @@ scenario_degraded() {
 }
 
 scenario_identity_config() {
-	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
 	start_redis; start_fs
 	expect_api "mmtel status" "resolve: mode=local lnp=1\(2\) enum=1\(1\) wildcards=1" "identity block parsed, status reports counts"
-	# bad wildcard regex must be rejected atomically at reload, old config kept
-	cp "$F" "$F.bak"
-	sed -i 's|<wildcard match="[^"]*"|<wildcard match="([" |' "$F"
-	api "reloadxml" >/dev/null
+	# bad wildcard regex must be rejected atomically at reload, old config kept.
+	# cfg_wildcard moved out of freeswitch.xml's <wildcard> element into the cfg
+	# db (sql/cfg_schema.sql); mutate the row directly.
+	sqlite3 "$CFG_DB" "UPDATE cfg_wildcard SET match_expr='(';"
 	expect_api "mmtel reload" "\-ERR reload failed \(bad regex" "bad wildcard regex rejected at reload"
 	expect_api "mmtel status" "resolve: mode=local.*wildcards=1" "old identity config still serving after broken reload"
-	mv "$F.bak" "$F"; api "reloadxml" >/dev/null
+	sqlite3 "$CFG_DB" "UPDATE cfg_wildcard SET match_expr='^sip:\+91119\d{4}@';"
 	expect_api "mmtel reload" "\+OK reloaded" "reload recovers with fixed config"
 	stop_fs; stop_redis
 }
@@ -582,12 +604,12 @@ scenario_stir_verify() {
 scenario_stir_no_trust_store() {
 	gen_stir_fixtures "$STIR_DIR"
 	start_redis; start_fs
-	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
-	cp "$F" "$F.bak"
-	# strip the trust-store attribute AND the operator-pinned <cert> -> no chain anchor, no static map
-	sed -i 's| trust-store="/tmp/mm_fs/stir/ca_dir"||' "$F"
-	sed -i '/<cert x5u=/d' "$F"
-	api "reloadxml" >/dev/null
+	# <vs trust-store> and the operator-pinned <cert> map moved from XML to the
+	# cfg DB a while back (see sql/cfg_schema.sql) -- strip the chain anchor and
+	# static map there, not in freeswitch.xml, which no longer holds either.
+	sqlite3 "$CFG_DB" \
+		"UPDATE cfg_param SET value='' WHERE section='stir' AND name='vs.trust-store';
+		 DELETE FROM cfg_stir_cert;"
 	expect_api "mmtel reload" "\+OK reloaded" "reload with no-trust-store <vs> succeeds"
 	expect_log "MM_STIR vs .*no trust-store" "config load warns that VS has no trust anchor"
 	# sign an Identity (AS still enabled); its x5u cert exists ONLY in the Redis cache, not the static map
@@ -595,7 +617,10 @@ scenario_stir_no_trust_store() {
 	redis-cli -p $REDIS_PORT -x SET "mmtel:stir:cert:https://cert.test/leaf.pem" < "$STIR_DIR/leaf.pem" >/dev/null
 	# with no trust anchor, the Redis-cached cert must NOT be trusted -> verification fails no-cert
 	expect_api "mmtel stir verify $IDH +911140445001" "reason=no-cert" "Redis-cached cert not trusted without a trust-store"
-	mv "$F.bak" "$F"; api "reloadxml" >/dev/null; api "mmtel reload" >/dev/null
+	sqlite3 "$CFG_DB" \
+		"UPDATE cfg_param SET value='${STIR_DIR}/ca_dir' WHERE section='stir' AND name='vs.trust-store';
+		 INSERT INTO cfg_stir_cert (seq, x5u, file) VALUES (1, 'https://cert.operator.net/leaf.pem', '${STIR_DIR}/leaf.pem');"
+	api "mmtel reload" >/dev/null
 	stop_fs; stop_redis
 }
 
@@ -693,7 +718,7 @@ scenario_mps_charging_exempt_initial() {
 	C=$(grep -c "CALL_REJECTED" "$LOG")
 	if [ "$C" -eq "$C0" ]; then PASS=$((PASS+1)); echo "PASS: MPS call proceeded with flag on (not rejected)";
 	else FAIL=$((FAIL+1)); echo "FAIL: MPS call still rejected with flag on (CALL_REJECTED count=$C, baseline=$C0)"; fi
-	restore_conf; api "reloadxml" >/dev/null; api "mmtel reload" >/dev/null
+	disable_mps_charging_bypass
 	stop_fs; stop_peer; stop_redis
 }
 
@@ -733,7 +758,7 @@ scenario_mps_charging_exempt_update() {
 	C2=$(grep -c "ALLOTTED_TIMEOUT" "$LOG")
 	if [ "$C2" -gt "$C1" ]; then PASS=$((PASS+1)); echo "PASS: exemption did not apply to non-MPS call";
 	else FAIL=$((FAIL+1)); echo "FAIL: unexpected ALLOTTED_TIMEOUT count for non-MPS control (no new cutoff: $C1 -> $C2)"; fi
-	restore_conf; api "reloadxml" >/dev/null; api "mmtel reload" >/dev/null
+	disable_mps_charging_bypass
 	stop_fs; stop_peer; stop_redis
 }
 
@@ -745,7 +770,7 @@ scenario_mps_charging_4012_not_bypassed() {
 	expect_log "MM_CHARGING deny 4012 at ccr-i" "explicit 4012 still denies MPS call at CCR-I despite flag on"
 	if grep -q "MM_MPS charging-exempt" "$LOG"; then FAIL=$((FAIL+1)); echo "FAIL: exemption incorrectly fired for explicit 4012 (CCR-I)";
 	else PASS=$((PASS+1)); echo "PASS: no exemption for explicit 4012 (CCR-I)"; fi
-	restore_conf; api "reloadxml" >/dev/null; api "mmtel reload" >/dev/null
+	disable_mps_charging_bypass
 	stop_fs; stop_peer; stop_redis
 
 	gen_dnfile
@@ -760,16 +785,19 @@ scenario_mps_charging_4012_not_bypassed() {
 	expect_log "ALLOTTED_TIMEOUT" "hangup cause is allotted timeout (explicit 4012, flag on)"
 	if grep -q "MM_MPS charging-exempt" "$LOG"; then FAIL=$((FAIL+1)); echo "FAIL: exemption incorrectly fired for explicit 4012 (CCR-U)";
 	else PASS=$((PASS+1)); echo "PASS: no exemption for explicit 4012 (CCR-U)"; fi
-	restore_conf; api "reloadxml" >/dev/null; api "mmtel reload" >/dev/null
+	disable_mps_charging_bypass
 	stop_fs; stop_peer; stop_redis
 }
 
 scenario_identity_seam() {
-	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
 	gen_dnfile
-	cp "$F" "$F.bak"
-	sed -i 's/<resolve mode="local">/<resolve mode="external">/' "$F"
-	start_redis; start_fs
+	start_redis
+	# identity.resolve.mode moved out of freeswitch.xml's <resolve mode=""> into
+	# the cfg db; needs to be live at module boot, so use start_fs.sh's
+	# MM_CFG_OVERRIDE_SQL hook rather than a live reload.
+	export MM_CFG_OVERRIDE_SQL="UPDATE cfg_param SET value='external' WHERE section='identity' AND name='resolve.mode';"
+	start_fs
+	unset MM_CFG_OVERRIDE_SQL
 	expect_api "mmtel status" "resolve: mode=external" "status reports external mode"
 	# external is a stub: it logs and falls back to the local table, so the dip still resolves
 	# 09876543210 -> +919876543210 is a non-member of every DN-set, so it categorizes as
@@ -778,7 +806,6 @@ scenario_identity_seam() {
 		"rn=\+911150042042 .* hit=lnp" "external LNP falls back to local table"
 	expect_log "MM_RESOLVE lnp mode=external not-configured" "external stub logged the fallback"
 	stop_fs; stop_redis
-	mv "$F.bak" "$F"
 }
 
 scenario_conf_config() {
@@ -1213,7 +1240,6 @@ scenario_srvcc_emergency_off() {
 	# lone_emergency_impu()'s correlation fallback adopt it and log "MM_SRVCC eatf" -- so
 	# the absence of that marker here is attributable to the gate, not to a missing anchor.
 	gen_dnfile
-	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
 	start_redis; start_peer normal; start_fs
 	run_uac "+911140445020" "+911140445001" 12000 term uac_call_emerg.xml &
 	local uac_bg=$! i anchored=0
@@ -1223,10 +1249,10 @@ scenario_srvcc_emergency_off() {
 	done
 	[ "$anchored" -eq 1 ] && { PASS=$((PASS+1)); echo "PASS: emergency call anchored under eatf=true (pre-flip)"; } \
 	                      || { FAIL=$((FAIL+1)); echo "FAIL: emergency call not anchored before eatf flip"; }
-	# Flip eatf off LIVE: reloadxml re-reads the on-disk XML tree, "mmtel reload" atomically
-	# swaps the config generation. The anchor above is untouched by either step.
-	sed -i 's#<param name="eatf" value="true"/>#<param name="eatf" value="false"/>#' "$F"
-	api "reloadxml" >/dev/null
+	# Flip eatf off LIVE via the cfg db (settings.eatf moved out of freeswitch.xml's
+	# <param name="eatf">); "mmtel reload" atomically swaps the config generation.
+	# The anchor above is untouched by either step.
+	sqlite3 "$CFG_DB" "UPDATE cfg_param SET value='false' WHERE section='settings' AND name='eatf';"
 	expect_api "mmtel reload" "\+OK reloaded" "live eatf=false reload succeeds"
 	expect_api "mmtel anchors" "911140445020" "emergency anchor survives the live reload"
 	run_uac "" "" 0 term uac_srvcc_estnsr.xml 5062
@@ -1235,8 +1261,8 @@ scenario_srvcc_emergency_off() {
 	expect_api "mmtel anchors" "911140445020" "anchor still present -- gate blocked dispatch, no swap/eviction occurred"
 	$FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 1
 	kill "$uac_bg" 2>/dev/null; wait "$uac_bg" 2>/dev/null
-	sed -i 's#<param name="eatf" value="false"/>#<param name="eatf" value="true"/>#' "$F"
-	api "reloadxml" >/dev/null; api "mmtel reload" >/dev/null
+	sqlite3 "$CFG_DB" "UPDATE cfg_param SET value='true' WHERE section='settings' AND name='eatf';"
+	api "mmtel reload" >/dev/null
 	stop_fs; stop_peer; stop_redis
 }
 
@@ -1702,16 +1728,18 @@ scenario_roam_trf() {
 }
 
 scenario_roam_seam() {
-	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
-	cp "$F" "$F.bak"
-	sed -i 's/<roaming mode="local"/<roaming mode="external"/' "$F"
-	start_redis; start_fs
+	start_redis
+	# roaming.mode moved out of freeswitch.xml's <roaming mode=""> into the cfg
+	# db; needs to be live at module boot, so use start_fs.sh's
+	# MM_CFG_OVERRIDE_SQL hook rather than a live reload.
+	export MM_CFG_OVERRIDE_SQL="UPDATE cfg_param SET value='external' WHERE section='roaming' AND name='mode';"
+	start_fs
+	unset MM_CFG_OVERRIDE_SQL
 	expect_api "mmtel status" "roaming: mode=external" "status reports external mode"
 	call 9160 2
 	expect_log "MM_ROAM mode=external not-configured" "external stub logs the fallback"
 	expect_log "MM_ROAM vplmn=visitedplmn-a.example policy=lbo" "external falls through to the local table"
 	stop_fs; stop_redis
-	mv "$F.bak" "$F"
 }
 
 scenario_li_x1() {
@@ -1764,10 +1792,11 @@ scenario_li_status() {
 
 scenario_li_inert() {
     # no <lawful-intercept> block -> feature fully inert: no li: status line, no MM_LI marker.
-    local F="$DIR/fs_sandbox/conf/freeswitch.xml"
-    cp "$F" "$F.bak"
-    sed -i '/<lawful-intercept /,/<\/lawful-intercept>/d' "$F"
+    # "block absent" now means cfg_section.enabled=0 (see sql/cfg_schema.sql's
+    # cfg_section comment: it's the DB's stand-in for an omitted XML element).
     start_redis; start_fs
+    sqlite3 "$CFG_DB" "UPDATE cfg_section SET enabled=0 WHERE section='lawful-intercept';"
+    api "mmtel reload" >/dev/null
     local out; out=$(api "mmtel status")
     if echo "$out" | grep -q "^li:"; then FAIL=$((FAIL+1)); echo "FAIL: li status line present when block absent";
     else PASS=$((PASS+1)); echo "PASS: no li status line when <lawful-intercept> absent (inert)"; fi
@@ -1775,7 +1804,6 @@ scenario_li_inert() {
     if grep -q "MM_LI" "$LOG"; then FAIL=$((FAIL+1)); echo "FAIL: MM_LI marker emitted when block absent";
     else PASS=$((PASS+1)); echo "PASS: no MM_LI marker when <lawful-intercept> absent (inert)"; fi
     stop_fs; stop_redis
-    mv "$F.bak" "$F"
 }
 
 scenario_li_iri() {
@@ -1803,10 +1831,11 @@ scenario_li_iri() {
 scenario_roam_inert() {
 	# finding #1 regression: with NO <roaming> block the classifier must be fully inert —
 	# no MM_ROAM marker and no roaming: status line (byte-identical to SP1-8 deployments).
-	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
-	cp "$F" "$F.bak"
-	sed -i '/<roaming /,/<\/roaming>/d' "$F"
+	# "block absent" now means cfg_section.enabled=0 (see sql/cfg_schema.sql's
+	# cfg_section comment: it's the DB's stand-in for an omitted XML element).
 	start_redis; start_fs
+	sqlite3 "$CFG_DB" "UPDATE cfg_section SET enabled=0 WHERE section='roaming';"
+	api "mmtel reload" >/dev/null
 	local out; out=$(api "mmtel status")
 	if echo "$out" | grep -q "^roaming:"; then FAIL=$((FAIL+1)); echo "FAIL: no roaming status line when <roaming> absent (got one)";
 	else PASS=$((PASS+1)); echo "PASS: no roaming status line when <roaming> absent"; fi
@@ -1814,7 +1843,6 @@ scenario_roam_inert() {
 	if grep -q "MM_ROAM" "$LOG"; then FAIL=$((FAIL+1)); echo "FAIL: no MM_ROAM marker when <roaming> absent (classifier not inert)";
 	else PASS=$((PASS+1)); echo "PASS: no MM_ROAM marker when <roaming> absent (classifier inert)"; fi
 	stop_fs; stop_redis
-	mv "$F.bak" "$F"
 }
 
 scenario_li_supp() {
@@ -1881,13 +1909,16 @@ scenario_li_noalert() {
 }
 
 scenario_li_seam() {
-    local F="$DIR/fs_sandbox/conf/freeswitch.xml"
     gen_dnfile
     mkdir -p /tmp/mm_fs/li/iri
     rm -f /tmp/mm_fs/li/iri/*.iri
-    cp "$F" "$F.bak"
-    sed -i 's/<lawful-intercept mode="local"/<lawful-intercept mode="external"/' "$F"
-    start_redis; start_peer normal; start_fs
+    start_redis; start_peer normal
+    # lawful-intercept.mode moved out of freeswitch.xml's <lawful-intercept
+    # mode=""> into the cfg db; needs to be live at module boot, so use
+    # start_fs.sh's MM_CFG_OVERRIDE_SQL hook rather than a live reload.
+    export MM_CFG_OVERRIDE_SQL="UPDATE cfg_param SET value='external' WHERE section='lawful-intercept' AND name='mode';"
+    start_fs
+    unset MM_CFG_OVERRIDE_SQL
     api "mmtel li add sip:+911140445001@ims.test liid=W1 scope=iri" >/dev/null
     run_uac "+911140445001" "+911140445007" 3000 term
     sleep 1
@@ -1895,7 +1926,6 @@ scenario_li_seam() {
     if grep -q "event=setup" /tmp/mm_fs/li/iri/W1.iri 2>/dev/null; then PASS=$((PASS+1)); echo "PASS: external mode still falls through to the local sink";
     else FAIL=$((FAIL+1)); echo "FAIL: external mode lost the sink artifact"; fi
     stop_fs; stop_peer; stop_redis
-    mv "$F.bak" "$F"
 }
 
 scenario_imssf_status() {
@@ -1916,10 +1946,11 @@ scenario_imssf_test() {
 
 scenario_imssf_inert() {
 	# no <im-ssf> block -> feature fully inert: no imssf: status line, no MM_IMSSF marker.
-	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
-	cp "$F" "$F.bak"
-	sed -i '/<im-ssf /,/<\/im-ssf>/d' "$F"
+	# "block absent" now means cfg_section.enabled=0 (see sql/cfg_schema.sql's
+	# cfg_section comment: it's the DB's stand-in for an omitted XML element).
 	start_redis; start_fs
+	sqlite3 "$CFG_DB" "UPDATE cfg_section SET enabled=0 WHERE section='im-ssf';"
+	api "mmtel reload" >/dev/null
 	local out; out=$(api "mmtel status")
 	if echo "$out" | grep -q "^imssf:"; then FAIL=$((FAIL+1)); echo "FAIL: imssf status line present when block absent";
 	else PASS=$((PASS+1)); echo "PASS: no imssf status line when <im-ssf> absent (inert)"; fi
@@ -1927,17 +1958,16 @@ scenario_imssf_inert() {
 	if grep -q "MM_IMSSF" "$LOG"; then FAIL=$((FAIL+1)); echo "FAIL: MM_IMSSF marker emitted when block absent";
 	else PASS=$((PASS+1)); echo "PASS: no MM_IMSSF marker when <im-ssf> absent (inert)"; fi
 	stop_fs; stop_redis
-	mv "$F.bak" "$F"
 }
 
 # Arm ONLY the setup DP -> a call fires exactly a setup event and no answer/disconnect.
 scenario_imssf_arming() {
 	gen_dnfile
-	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
-	cp "$F" "$F.bak"
-	# drop the answer/disconnect/ss triggers, keep setup
-	sed -i '/<trigger dp="answer"\/>/d;/<trigger dp="disconnect"\/>/d;/<trigger dp="ss"\/>/d' "$F"
 	start_redis; start_peer normal; start_fs
+	# drop the answer/disconnect/ss triggers, keep setup. cfg_imssf_trigger moved
+	# out of freeswitch.xml's <trigger dp=""/> rows into the cfg db.
+	sqlite3 "$CFG_DB" "DELETE FROM cfg_imssf_trigger WHERE dp IN ('answer','disconnect','ss');"
+	api "mmtel reload" >/dev/null
 	run_uac "+911140445001" "+911140445007" 3000 term
 	api "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2
 	if grep -q "MM_IMSSF dp=setup" "$LOG"; then PASS=$((PASS+1)); echo "PASS: setup DP fired";
@@ -1945,7 +1975,6 @@ scenario_imssf_arming() {
 	if grep -qE "MM_IMSSF dp=(answer|disconnect)" "$LOG"; then FAIL=$((FAIL+1)); echo "FAIL: disarmed DP fired";
 	else PASS=$((PASS+1)); echo "PASS: disarmed answer/disconnect DPs silent"; fi
 	stop_fs; stop_peer; stop_redis
-	mv "$F.bak" "$F"
 }
 
 # All core DPs armed -> a completed call fires setup, answer, disconnect with the served impu.
@@ -1987,10 +2016,14 @@ scenario_imssf_ss() {
 # require-subscription="true": a CAMEL subscriber fires (with service-key), a plain one does not.
 scenario_imssf_subscription() {
 	gen_dnfile
-	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
-	cp "$F" "$F.bak"
-	sed -i 's/name="require-subscription" value="false"/name="require-subscription" value="true"/' "$F"
-	start_redis; start_peer normal; start_fs
+	start_redis; start_peer normal
+	# im-ssf.require-subscription moved out of freeswitch.xml's <param
+	# name="require-subscription"> into the cfg db. This scenario restarts FS
+	# mid-way (start_fs.sh always reseeds fresh from cfg_sample.sql), so a live
+	# "mmtel reload" mutation wouldn't survive the restart -- use the boot-time
+	# MM_CFG_OVERRIDE_SQL hook instead, for the whole scenario's duration.
+	export MM_CFG_OVERRIDE_SQL="UPDATE cfg_param SET value='true' WHERE section='im-ssf' AND name='require-subscription';"
+	start_fs
 	# CAMEL subscriber -> fires, and the setup event carries service-key=101
 	run_uac "+911140445070" "+911140445007" 2500 term
 	sleep 1
@@ -1999,12 +2032,12 @@ scenario_imssf_subscription() {
 	expect_api "mmtel imssf test sip:+911140445070@ims.test dp=setup" "would-fire" "imssf test still would-fire for armed DP"
 	# plain subscriber -> no events, on a fresh log
 	stop_fs; start_fs
+	unset MM_CFG_OVERRIDE_SQL
 	run_uac "+911140445071" "+911140445007" 2500 term
 	sleep 1
 	if grep -q "MM_IMSSF dp=setup served=sip:+911140445071@ims.test" "$LOG"; then FAIL=$((FAIL+1)); echo "FAIL: non-CAMEL subscriber fired under require-subscription";
 	else PASS=$((PASS+1)); echo "PASS: non-CAMEL subscriber suppressed under require-subscription"; fi
 	stop_fs; stop_peer; stop_redis
-	mv "$F.bak" "$F"
 }
 
 scenario_cluster_roundtrip() {
@@ -2168,10 +2201,14 @@ scenario_cluster_failopen() {
 
 scenario_tads() {
 	gen_dnfile
-	local F="$DIR/fs_sandbox/conf/freeswitch.xml"
-	cp "$F" "$F.bak"
-	sed -i 's#<param name="scscf-gateway" value="scscf"/>#<param name="scscf-gateway" value="scscf"/>\n        <param name="cs-gateway" value="cs-brk"/>#' "$F"
-	start_redis; start_peer normal; start_fs
+	start_redis; start_peer normal
+	# settings.cs-gateway moved out of freeswitch.xml's <param name="cs-gateway">
+	# into the cfg db, and isn't seeded by cfg_sample.sql at all (empty/unconfigured
+	# is the real default) -- needs to be live at module boot for T-ADS routing,
+	# so use start_fs.sh's MM_CFG_OVERRIDE_SQL hook.
+	export MM_CFG_OVERRIDE_SQL="INSERT INTO cfg_param (section, name, value) VALUES ('settings', 'cs-gateway', 'cs-brk');"
+	start_fs
+	unset MM_CFG_OVERRIDE_SQL
 	# PS: served user registered -> stays on PS even with cs-gateway configured
 	api "mmtel register sip:+911140445061@ims.test contact=sip:x@10.0.0.9 expires=3600" >/dev/null
 	run_uac "+911140445061" "+911140445005" 2000 term
@@ -2183,7 +2220,6 @@ scenario_tads() {
 	expect_log "MM_TADS impu=.*911140445062.*domain=cs reason=unknown" "T-ADS routes an unreachable served user to CS"
 	expect_log "MM_TADS egress gateway=cs-brk target=\\+911140445062" "CS breakout dials the raw E.164 via cs-gateway"
 	stop_fs; stop_peer; stop_redis
-	mv "$F.bak" "$F"
 }
 
 # External policy hook (PRE_ROUTING). cfg_hook_extra.sql seeds a PRE_ROUTING row pointed at
