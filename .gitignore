@@ -16,6 +16,7 @@ tests/unit/test_na_scope
 tests/unit/test_cfg_blob
 tests/unit/test_hook_plan
 tests/unit/test_hook_breaker
+tests/unit/test_pcv
 # sipp/FUSE transient artifacts
 *.fuse_hidden*
 *_errors.log

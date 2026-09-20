@@ -1,4 +1,5 @@
 #include "mm_charging.h"
+#include "mm_pcv.h"
 
 /* All quota supervision tasks share one scheduler group so mm_charging_shutdown() can cancel
  * every pending mm_quota_fire before the module unloads (a pending task firing after unload
@@ -261,6 +262,13 @@ void mm_charging_on_hangup(switch_event_t *event)
 					   used < 0 ? 0 : used);
 }
 
+
+void mm_pcv_orig_value(mm_cfg_gen_t *gen, char *out, size_t len)
+{
+	char uuid[SWITCH_UUID_FORMATTED_LENGTH + 1];
+	switch_uuid_str(uuid, sizeof(uuid));
+	mm_pcv_format(uuid, gen->st.default_domain, out, len);
+}
 
 switch_status_t mm_charging_start(switch_core_session_t *session, mm_cfg_gen_t *gen)
 {

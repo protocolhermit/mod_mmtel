@@ -203,11 +203,19 @@ void mm_transfer_on_refer(switch_event_t *event)
 		 * History-Info (cause=302, indicating a transfer) on the target INVITE. */
 		{
 			switch_stream_handle_t s = { 0 };
-			char args[512];
+			char args[512], pcv[192], hi_val[256];
 			SWITCH_STANDARD_STREAM(s);
-			switch_snprintf(args, sizeof(args),
-			    "%s sip_h_History-Info=<sip:%s@%s;cause=302>;index=1.1",
-			    remote_uuid, tgt.number, gen->st.default_domain);
+			switch_snprintf(hi_val, sizeof(hi_val),
+			    "<sip:%s@%s;cause=302>;index=1.1", tgt.number, gen->st.default_domain);
+			switch_snprintf(args, sizeof(args), "%s sip_h_History-Info %s", remote_uuid, hi_val);
+			switch_api_execute("uuid_setvar", args, NULL, &s);
+			switch_safe_free(s.data);
+
+			/* mmtel retargets this leg itself (uuid_transfer re-INVITEs it directly, no CSCF
+			 * hop in between), so it owns orig-ioi here. */
+			mm_pcv_orig_value(gen, pcv, sizeof(pcv));
+			SWITCH_STANDARD_STREAM(s);
+			switch_snprintf(args, sizeof(args), "%s sip_h_P-Charging-Vector %s", remote_uuid, pcv);
 			switch_api_execute("uuid_setvar", args, NULL, &s);
 			switch_safe_free(s.data);
 
@@ -251,11 +259,17 @@ void mm_transfer_on_refer(switch_event_t *event)
 		{
 			/* Append History-Info on the consultation peer leg before FS bridges it. */
 			switch_stream_handle_t s = { 0 };
-			char args[512];
+			char args[512], pcv[192], hi_val[256];
 			SWITCH_STANDARD_STREAM(s);
-			switch_snprintf(args, sizeof(args),
-			    "%s sip_h_History-Info=<sip:%s@%s;cause=302>;index=1.1",
-			    remote_uuid, tgt.number, gen->st.default_domain);
+			switch_snprintf(hi_val, sizeof(hi_val),
+			    "<sip:%s@%s;cause=302>;index=1.1", tgt.number, gen->st.default_domain);
+			switch_snprintf(args, sizeof(args), "%s sip_h_History-Info %s", remote_uuid, hi_val);
+			switch_api_execute("uuid_setvar", args, NULL, &s);
+			switch_safe_free(s.data);
+
+			mm_pcv_orig_value(gen, pcv, sizeof(pcv));
+			SWITCH_STANDARD_STREAM(s);
+			switch_snprintf(args, sizeof(args), "%s sip_h_P-Charging-Vector %s", remote_uuid, pcv);
 			switch_api_execute("uuid_setvar", args, NULL, &s);
 			switch_safe_free(s.data);
 
