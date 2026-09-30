@@ -7,4 +7,8 @@
  * No FreeSWITCH dependency — pure string logic. */
 void mm_wrap_identity_uri(const char *raw, const char *domain, char *out, size_t outlen);
 
+/* Format the ATIS/3GPP outbound R-URI splice: <dialled-DN>;rn=<rn>;npdi.
+ * No FreeSWITCH dependency — pure string logic. */
+void mm_resolve_splice_ruri(const char *dialed_dn, const char *rn, char *out, size_t outlen);
+
 #endif
