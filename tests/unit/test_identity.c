@@ -31,6 +31,12 @@ int main(void)
 	mm_wrap_identity_uri("sips:1234@otherhost", "ims.test", out, sizeof(out));
 	assert(!strcmp(out, "sips:1234@otherhost"));
 
+	mm_resolve_splice_ruri("+919876543210", "+911150042042", out, sizeof(out));
+	assert(!strcmp(out, "+919876543210;rn=+911150042042;npdi"));
+
+	mm_resolve_splice_ruri("09876543210", "+911150042042", out, sizeof(out));
+	assert(!strcmp(out, "09876543210;rn=+911150042042;npdi"));
+
 	printf("test_identity: all assertions passed\n");
 	return 0;
 }

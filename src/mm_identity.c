@@ -16,3 +16,8 @@ void mm_wrap_identity_uri(const char *raw, const char *domain, char *out, size_t
 	else
 		snprintf(out, outlen, "sip:%s@%s", raw, domain);
 }
+
+void mm_resolve_splice_ruri(const char *dialed_dn, const char *rn, char *out, size_t outlen)
+{
+	snprintf(out, outlen, "%s;rn=%s;npdi", dialed_dn, rn);
+}
