@@ -213,6 +213,28 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 		}
 		if (!zstr(rr.routed_uri))
 			switch_channel_set_variable(channel, "mmtel_enum_target", rr.routed_uri);
+	} else if (gen->identity.orig_lnp_enabled) {
+		mm_resolve_result_t rr;
+		memset(&rr, 0, sizeof(rr));
+		mm_resolve_lnp(gen, &callee_res, gen->identity.orig_lnp_enabled,
+		              gen->identity.orig_lnp_trig_cat, gen->identity.orig_lnp_trig_prefix, &rr);
+		if (rr.hit_kind == MM_RESOLVE_LNP && !callee_res.npdi) {
+			char dialed[MM_NUM];
+			/* callee_res.number is already E.164-normalized by the first mm_analysis_run
+			 * pass (na-plan rewrite), same value mm_resolve_lnp used as the dip key --
+			 * capture it before re-analysis overwrites it with the RN. */
+			switch_copy_string(dialed, callee_res.number, sizeof(dialed));
+			mm_analysis_run(gen->analysis, rr.rn, 1, profile.call_source, pani, &callee_res);
+			switch_channel_set_variable(channel, "mmtel_callee_e164", callee_res.number);
+			switch_channel_set_variable(channel, "mmtel_call_category", callee_res.category);
+			switch_channel_set_variable(channel, "mmtel_lrn", rr.rn);
+			switch_channel_set_variable(channel, "mmtel_npdi", "yes");
+			if (gen->identity.orig_lnp_splice_ruri) {
+				char spliced[MM_NUM * 2 + 16];
+				mm_resolve_splice_ruri(dialed, rr.rn, spliced, sizeof(spliced));
+				switch_channel_set_variable(channel, "mmtel_orig_ruri", spliced);
+			}
+		}
 	}
 
 	mm_roam_result_t roam;
@@ -666,6 +688,7 @@ SWITCH_STANDARD_API(mmtel_api_function)
 		mm_cfg_gen_t *gen = mm_config_acquire();
 		const char *number = argv[1];
 		int is_called = 1;
+		int orig = 0;
 		const char *cs = "", *pani = "";
 		mm_analysis_result_t res;
 		mm_resolve_result_t rr;
@@ -675,10 +698,16 @@ SWITCH_STANDARD_API(mmtel_api_function)
 			else if (!strcasecmp(argv[i], "called")) is_called = 1;
 			else if (!strncasecmp(argv[i], "call-source=", 12)) cs = argv[i] + 12;
 			else if (!strncasecmp(argv[i], "pani=", 5)) pani = argv[i] + 5;
+			else if (!strcasecmp(argv[i], "direction=orig")) orig = 1;
 		}
 		if (!gen || !gen->analysis) { stream->write_function(stream, "-ERR no analysis config\n"); if (gen) mm_config_release(gen); return SWITCH_STATUS_SUCCESS; }
 		mm_analysis_run(gen->analysis, number, is_called, cs, pani, &res);
-		mm_resolve_run(gen, &res, &rr);
+		memset(&rr, 0, sizeof(rr));
+		if (orig)
+			mm_resolve_lnp(gen, &res, gen->identity.orig_lnp_enabled,
+			               gen->identity.orig_lnp_trig_cat, gen->identity.orig_lnp_trig_prefix, &rr);
+		else
+			mm_resolve_run(gen, &res, &rr);
 		stream->write_function(stream,
 			"mode=%s lnp rn=%s npdi=%d enum uri=%s hit=%s\n",
 			gen->identity.resolve_mode, rr.rn, rr.npdi, rr.routed_uri,
