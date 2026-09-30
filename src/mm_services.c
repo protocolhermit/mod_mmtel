@@ -224,6 +224,7 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 		 * the target is already the LRN when rn was present */
 		{
 			const char *enum_uri = switch_channel_get_variable(channel, "mmtel_enum_target");
+			const char *orig_ruri = switch_channel_get_variable(channel, "mmtel_orig_ruri");
 			if (!zstr(enum_uri)) {
 				const char *addr = enum_uri;
 				/* gateway dial-string wants the bare addr-spec; strip whichever scheme uri_safe admitted */
@@ -231,6 +232,8 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 				else if (!strncasecmp(addr, "sip:", 4)) addr += 4;
 				else if (!strncasecmp(addr, "tel:", 4)) addr += 4;
 				switch_snprintf(target, sizeof(target), "%s", addr);
+			} else if (!zstr(orig_ruri)) {
+				switch_snprintf(target, sizeof(target), "%s", orig_ruri);
 			} else {
 				switch_snprintf(target, sizeof(target), "%s%s", cur.number,
 					switch_true(switch_channel_get_variable(channel, "mmtel_npdi")) ? ";npdi=yes" : "");
@@ -383,7 +386,8 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 		}
 		{
 			const char *log_tgt = switch_channel_get_variable(channel, "mmtel_enum_target");
-			/* log what is actually dialed: the fork list when forked, else the ENUM URI, else the number */
+			if (zstr(log_tgt)) log_tgt = switch_channel_get_variable(channel, "mmtel_orig_ruri");
+			/* log what is actually dialed: the fork list when forked, else the ENUM/orig-splice target, else the number */
 			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
 							  "MM_ROUTE target=%s category=%s diversions=%d\n",
 							  forked ? endpoints : (!zstr(log_tgt) ? log_tgt : cur.number),
