@@ -51,7 +51,7 @@ INSERT INTO cfg_param (section, name, value) VALUES
 
   ('identity', 'resolve.mode',             'local'),
   ('identity', 'lnp.enabled',              'true'),
-  ('identity', 'lnp.trigger-categories',   'national'),
+  ('identity', 'lnp.trigger-prefix',       '+91'),
   ('identity', 'enum.enabled',             'true'),
   ('identity', 'enum.trigger-categories',  'international'),
   ('identity', 'lnp.orig-enabled',         'false'),
