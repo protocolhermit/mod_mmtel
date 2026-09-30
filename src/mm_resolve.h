@@ -16,6 +16,9 @@ typedef struct {
 	mm_resolve_kind_t hit_kind;
 } mm_resolve_result_t;
 
+switch_status_t mm_resolve_lnp(mm_cfg_gen_t *gen, const mm_analysis_result_t *callee,
+                               int enabled, const char *trig_cat, const char *trig_prefix,
+                               mm_resolve_result_t *out);
 switch_status_t mm_resolve_run(mm_cfg_gen_t *gen, const mm_analysis_result_t *callee,
                                mm_resolve_result_t *out);
 void mm_resolve_status(mm_cfg_gen_t *gen, switch_stream_handle_t *stream);
