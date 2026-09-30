@@ -81,6 +81,8 @@ typedef struct mm_identity {
 	char external_gateway[64];    /* parsed, unused by the local renderer */
 	int  lnp_enabled;  char lnp_trig_cat[128]; char lnp_trig_prefix[32];
 	mm_lnp_map_t  lnp_map[MM_RESOLVE_MAP_MAX];  int lnp_count;
+	int  orig_lnp_enabled; char orig_lnp_trig_cat[128]; char orig_lnp_trig_prefix[32];
+	int  orig_lnp_splice_ruri;
 	int  enum_enabled; char enum_trig_cat[128]; char enum_trig_prefix[32];
 	mm_enum_map_t enum_map[MM_RESOLVE_MAP_MAX]; int enum_count;
 } mm_identity_t;

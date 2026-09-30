@@ -54,6 +54,9 @@ INSERT INTO cfg_param (section, name, value) VALUES
   ('identity', 'lnp.trigger-categories',   'national'),
   ('identity', 'enum.enabled',             'true'),
   ('identity', 'enum.trigger-categories',  'international'),
+  ('identity', 'lnp.orig-enabled',         'false'),
+  ('identity', 'lnp.orig-trigger-prefix',  '+91'),
+  ('identity', 'lnp.orig-splice-ruri',     'false'),
 
   ('stir', 'mode',                 'local'),
   ('stir', 'cert-cache-ttl',       '3600'),
