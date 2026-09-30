@@ -530,6 +530,22 @@ scenario_identity_lnp_orig_config() {
 	stop_fs; stop_redis
 }
 
+scenario_identity_lnp_orig() {
+	gen_dnfile
+	start_redis; start_fs
+	# term's own trigger fires the whole time, unaffected by the orig flag being off
+	expect_api "mmtel resolve 09876543210 called call-source=csDelhi" \
+		"hit=lnp" "term dip fires independently of orig's flag"
+	# orig starts disabled -> no dip even though the same number is in the map
+	expect_api "mmtel resolve 09876543210 called call-source=csDelhi direction=orig" \
+		"hit=none" "orig LNP dip is off by default"
+	sqlite3 "$CFG_DB" "UPDATE cfg_param SET value='true' WHERE section='identity' AND name='lnp.orig-enabled';"
+	expect_api "mmtel reload" "\+OK reloaded" "orig-lnp enabled, reloaded"
+	expect_api "mmtel resolve 09876543210 called call-source=csDelhi direction=orig" \
+		"rn=\+911150042042 npdi=1 .* hit=lnp" "orig LNP dip resolves once enabled"
+	stop_fs; stop_redis
+}
+
 scenario_identity_wildcard() {
 	gen_dnfile
 	start_redis; start_peer hss_silent; start_fs
@@ -2862,7 +2878,7 @@ scenario_ics_i2_ect() {
 	stop_fs; stop_peer; stop_redis
 }
 
-ALL="load redis config analyze_dnset location plans profile profile_envelope hold hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_lnp_orig_config identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject mps_charging_exempt_initial mps_charging_exempt_update mps_charging_4012_not_bypassed supp_profile cw_busy cw conf_config conf ics_i2_conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc srvcc_multislot srvcc_held_single srvcc_multi_handover srvcc_reverse srvcc_alerting srvcc_video srvcc_emergency srvcc_emergency_off tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork fa mcid cat cug ccbs_trigger ccbs_recall anchor_fork cfnrc tads hook_disabled_is_inert hook_pre_routing_context hook_applies_mutations hook_reject hook_forward_overrides_cdiv hook_forward_bypass hook_body_part hook_media_tap hook_tap_traversal hook_malformed_applies_nothing hook_response_size_cap hook_fail_closed hook_fail_closed_rejected_on_event_bound_point hook_breaker_trips_and_recovers hook_on_invite_no_userdata hook_on_invite_reject_skips_hss hook_pre_answer_has_userdata hook_multiple_points_ordered hook_post_dial_fires hook_on_response_fires hook_async_never_blocks_event_thread hook_async_survives_vanished_channel ics_i2 ics_i2_ect stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config ics_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription cluster_roundtrip cluster_moved cluster_nodedown cluster_single_regression cluster_dr_failover cluster_failback cluster_failback_scan cluster_failopen"
+ALL="load redis config analyze_dnset location plans profile profile_envelope hold hss_failure services routed sip_services cdiv charging ocs_deny quota ocs_cutoff reload_live degraded identity_config identity_lnp identity_lnp_route identity_lnp_orig_config identity_lnp_orig identity_wildcard identity_enum identity_enum_route identity_seam emerg_config emerg_classify emerg_bypass emerg_nocharge emerg_egress emerg_rp_inject mps_charging_exempt_initial mps_charging_exempt_update mps_charging_4012_not_bypassed supp_profile cw_busy cw conf_config conf ics_i2_conf mwi mwi_contact aoc anchor_profile anchor_decision srvcc srvcc_multislot srvcc_held_single srvcc_multi_handover srvcc_reverse srvcc_alerting srvcc_video srvcc_emergency srvcc_emergency_off tiptir ect_blind ect_attended media_config media_anchor media_announce media_ringback media_prbt_inject media_conf reg_ingest reg_implicit dlg_count reg_fork fa mcid cat cug ccbs_trigger ccbs_recall anchor_fork cfnrc tads hook_disabled_is_inert hook_pre_routing_context hook_applies_mutations hook_reject hook_forward_overrides_cdiv hook_forward_bypass hook_body_part hook_media_tap hook_tap_traversal hook_malformed_applies_nothing hook_response_size_cap hook_fail_closed hook_fail_closed_rejected_on_event_bound_point hook_breaker_trips_and_recovers hook_on_invite_no_userdata hook_on_invite_reject_skips_hss hook_pre_answer_has_userdata hook_multiple_points_ordered hook_post_dial_fires hook_on_response_fires hook_async_never_blocks_event_thread hook_async_survives_vanished_channel ics_i2 ics_i2_ect stir_config stir_sign stir_verify stir_no_trust_store stir_as stir_vs stir_spam stir_spam_emerg roam_config ics_config roam_classify roam_pipe roam_route roam_trf roam_seam roam_inert li_status li_x1 li_admin li_check li_failopen li_iri li_supp li_cc li_noalert li_seam li_inert imssf_status imssf_test imssf_inert imssf_arming imssf_full imssf_correlation imssf_ss imssf_subscription cluster_roundtrip cluster_moved cluster_nodedown cluster_single_regression cluster_dr_failover cluster_failback cluster_failback_scan cluster_failopen"
 mkdir -p /tmp/mm_fs
 pkill -f mmtel_peer.py 2>/dev/null; sleep 1
 for s in ${*:-$ALL}; do "scenario_$s"; done
