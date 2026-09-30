@@ -127,9 +127,11 @@ switch_status_t mm_resolve_run(mm_cfg_gen_t *gen, const mm_analysis_result_t *ca
 void mm_resolve_status(mm_cfg_gen_t *gen, switch_stream_handle_t *stream)
 {
 	stream->write_function(stream,
-		"resolve: mode=%s lnp=%d(%d) enum=%d(%d) wildcards=%d hits lnp=%d enum=%d wild=%d\n",
+		"resolve: mode=%s lnp=%d(%d) enum=%d(%d) wildcards=%d orig-lnp=%d splice=%d hits lnp=%d enum=%d wild=%d\n",
 		gen->identity.resolve_mode,
 		gen->identity.lnp_enabled, gen->identity.lnp_count,
 		gen->identity.enum_enabled, gen->identity.enum_count,
-		gen->identity.wildcard_count, g_lnp, g_enum, g_wild);
+		gen->identity.wildcard_count,
+		gen->identity.orig_lnp_enabled, gen->identity.orig_lnp_splice_ruri,
+		g_lnp, g_enum, g_wild);
 }

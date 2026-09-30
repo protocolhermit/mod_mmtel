@@ -242,6 +242,15 @@ static switch_status_t load_identity(const mm_cfg_rows_t *r, mm_identity_t *id,
 		id->lnp_count++;
 	}
 
+	id->orig_lnp_enabled = mm_cfg_bool(r, "identity", "lnp.orig-enabled", 0);
+	switch_copy_string(id->orig_lnp_trig_cat,
+	                   mm_cfg_str(r, "identity", "lnp.orig-trigger-categories", ""),
+	                   sizeof(id->orig_lnp_trig_cat));
+	switch_copy_string(id->orig_lnp_trig_prefix,
+	                   mm_cfg_str(r, "identity", "lnp.orig-trigger-prefix", ""),
+	                   sizeof(id->orig_lnp_trig_prefix));
+	id->orig_lnp_splice_ruri = mm_cfg_bool(r, "identity", "lnp.orig-splice-ruri", 0);
+
 	id->enum_enabled = mm_cfg_bool(r, "identity", "enum.enabled", 0);
 	switch_copy_string(id->enum_trig_cat,
 	                   mm_cfg_str(r, "identity", "enum.trigger-categories", ""),
