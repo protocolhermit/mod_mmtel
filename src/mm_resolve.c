@@ -70,20 +70,18 @@ static int lnp_lookup(mm_cfg_gen_t *gen, const char *e164, char *rn, size_t rnle
 	return 0;
 }
 
-switch_status_t mm_resolve_run(mm_cfg_gen_t *gen, const mm_analysis_result_t *callee,
+switch_status_t mm_resolve_lnp(mm_cfg_gen_t *gen, const mm_analysis_result_t *callee,
+                               int enabled, const char *trig_cat, const char *trig_prefix,
                                mm_resolve_result_t *out)
 {
-	mm_identity_t *id = &gen->identity;
-	int external = !strcasecmp(id->resolve_mode, "external");
-
-	memset(out, 0, sizeof(*out));
+	int external = !strcasecmp(gen->identity.resolve_mode, "external");
 
 	/* LNP: honor an upstream dip (npdi already set), else dip when enabled + triggered */
 	if (callee->npdi) {
 		out->npdi = 1;
 		out->hit_kind = MM_RESOLVE_LNP;   /* carry: upstream dip IS an LNP result */
 		switch_snprintf(out->rn, sizeof(out->rn), "%s", callee->lrn);
-	} else if (id->lnp_enabled && triggered(id->lnp_trig_cat, id->lnp_trig_prefix, callee)) {
+	} else if (enabled && triggered(trig_cat, trig_prefix, callee)) {
 		char rn[MM_NUM], clean[MM_NUM];
 		if (external)
 			switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_INFO,
@@ -101,6 +99,19 @@ switch_status_t mm_resolve_run(mm_cfg_gen_t *gen, const mm_analysis_result_t *ca
 			}
 		}
 	}
+	return SWITCH_STATUS_SUCCESS;
+}
+
+switch_status_t mm_resolve_run(mm_cfg_gen_t *gen, const mm_analysis_result_t *callee,
+                               mm_resolve_result_t *out)
+{
+	mm_identity_t *id = &gen->identity;
+	int external = !strcasecmp(id->resolve_mode, "external");
+
+	memset(out, 0, sizeof(*out));
+
+	mm_resolve_lnp(gen, callee, id->lnp_enabled, id->lnp_trig_cat, id->lnp_trig_prefix, out);
+
 	/* ENUM: resolve the (possibly post-LNP) E.164 to a routable SIP URI */
 	if (id->enum_enabled && triggered(id->enum_trig_cat, id->enum_trig_prefix, callee)) {
 		const char *subj = out->rn[0] ? out->rn : callee->number;
