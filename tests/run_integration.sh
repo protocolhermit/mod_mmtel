@@ -490,12 +490,12 @@ scenario_identity_config() {
 scenario_identity_lnp() {
 	gen_dnfile
 	start_redis; start_fs
-	# national number in the LNP table + national trigger -> dipped to the RN
+	# national number in the LNP table + +91 prefix trigger -> dipped to the RN
 	expect_api "mmtel resolve 09876543210 called call-source=csDelhi" \
 		"mode=local lnp rn=\+911150042042 npdi=1 .* hit=lnp" "LNP dip resolves national number to RN"
-	# local number IS in the LNP map but category(local) not in trigger-categories(national) -> not dipped
+	# local number IS in the LNP map and also matches trigger-prefix(+91) -> dipped too
 	expect_api "mmtel resolve +911140445051 called call-source=csDelhi" \
-		"hit=none" "trigger gating: in-map local number excluded by category"
+		"rn=\+911150042099 .* hit=lnp" "trigger gating: in-map local number also matches +91 prefix"
 	# redis override wins over the static <map>
 	rcli SET "mmtel:lnp:+919876543210" "+919999999999" >/dev/null
 	expect_api "mmtel resolve 09876543210 called call-source=csDelhi" \
