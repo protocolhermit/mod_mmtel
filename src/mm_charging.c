@@ -1,5 +1,6 @@
 #include "mm_charging.h"
 #include "mm_pcv.h"
+#include "mm_ocs_result.h"
 
 /* All quota supervision tasks share one scheduler group so mm_charging_shutdown() can cancel
  * every pending mm_quota_fire before the module unloads (a pending task firing after unload
@@ -53,6 +54,7 @@ static void mm_quota_fire(switch_scheduler_task_t *task)
 		const char *policy = switch_channel_get_variable(channel, "mmtel_on_ocs_failure");
 		int seq = zstr(seq_s) ? 1 : atoi(seq_s);
 		int granted = 0, deny = 0;
+		mm_ocs_class_t uqclass;
 		long used = used_seconds(channel);   /* consumed in this interval, before advancing the window */
 		char *out;
 
@@ -65,11 +67,16 @@ static void mm_quota_fire(switch_scheduler_task_t *task)
 			switch_str_nil(sid), seq, used, switch_str_nil(caller));
 		switch_api_execute("diameter", args, NULL, &stream);
 		out = (char *)stream.data;
-		if (out && strstr(out, "+OK OK")) {
-			char *rc = strstr(out, "AVP-Result-Code: ");
+		{
+			/* API prints every decoded header; DM-Result-Code covers Result-Code and Experimental-Result */
+			char *rc = out ? strstr(out, "DM-Result-Code: ") : NULL;
+			uqclass = (out && strstr(out, "+OK OK")) ? mm_ocs_classify(rc ? atoi(rc + 16) : 0) : MM_OCS_FAIL;
+		}
+		if (uqclass != MM_OCS_FAIL) {
 			char *g = strstr(out, "AVP-Multiple-Services-Credit-Control_Granted-Service-Unit_CC-Time: ");
-			if (rc && atoi(rc + 17) == 4012) deny = 1;   /* explicit OCS deny: never bypassed, even for MPS */
+			if (uqclass == MM_OCS_DENY) deny = 1;        /* explicit OCS deny: never bypassed, even for MPS */
 			if (g) granted = atoi(g + strlen("AVP-Multiple-Services-Credit-Control_Granted-Service-Unit_CC-Time: "));
+			else if (uqclass == MM_OCS_NA) granted = 30; /* 4011: not charged, keep going */
 		} else {
 			int mps = !zstr(switch_channel_get_variable(channel, "mmtel_mps"));
 			int exempt_cfg = switch_true(switch_channel_get_variable(channel, "mmtel_mps_bypass_charging_deny"));
@@ -274,6 +281,7 @@ switch_status_t mm_charging_start(switch_core_session_t *session, mm_cfg_gen_t *
 {
 	switch_channel_t *channel = switch_core_session_get_channel(session);
 	const char *result, *code;
+	mm_ocs_class_t ocs_class;
 
 	if (switch_true(switch_channel_get_variable(channel, "mmtel_no_charge"))) {
 		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
@@ -293,11 +301,12 @@ switch_status_t mm_charging_start(switch_core_session_t *session, mm_cfg_gen_t *
 
 	result = switch_channel_get_variable(channel, "diameter_result");
 	code = switch_channel_get_variable(channel, "diameter_result_code");
-	if (zstr(result) || strcmp(result, "OK")) {
+	ocs_class = (!zstr(result) && !strcmp(result, "OK")) ? mm_ocs_classify(zstr(code) ? 0 : atoi(code)) : MM_OCS_FAIL;
+	if (ocs_class == MM_OCS_FAIL) {
 		int mps = !zstr(switch_channel_get_variable(channel, "mmtel_mps"));
 		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_WARNING,
-						  "MM_CHARGING ccr-i failed (result=%s), policy=%s\n",
-						  switch_str_nil(result), gen->st.on_ocs_failure);
+						  "MM_CHARGING ccr-i failed (result=%s code=%s), policy=%s\n",
+						  switch_str_nil(result), switch_str_nil(code), gen->st.on_ocs_failure);
 		if (mps && gen->emerg.mps_bypass_charging_deny) {
 			g_mps_charging_exempt++;
 			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
@@ -307,10 +316,15 @@ switch_status_t mm_charging_start(switch_core_session_t *session, mm_cfg_gen_t *
 		return strcasecmp(gen->st.on_ocs_failure, "continue")
 			   ? SWITCH_STATUS_FALSE : SWITCH_STATUS_SUCCESS;
 	}
-	if (!zstr(code) && atoi(code) == 4012) {
+	if (ocs_class == MM_OCS_DENY) {
 		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
-						  "MM_CHARGING deny 4012 at ccr-i\n");
+						  "MM_CHARGING deny %d at ccr-i\n", atoi(code));
 		return SWITCH_STATUS_FALSE;
+	}
+	if (ocs_class == MM_OCS_NA) {   /* 4011: OCS says charging does not apply; continue uncharged */
+		switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
+						  "MM_CHARGING ccr-i not-applicable (4011), continuing uncharged\n");
+		return SWITCH_STATUS_SUCCESS;
 	}
 	{
 		const char *sid = switch_channel_get_variable(channel, "diameter_avp_Session-Id");

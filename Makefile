@@ -24,7 +24,7 @@ clean:
 test-unit: tests/unit/test_crc16 tests/unit/test_identity tests/unit/test_na_order \
            tests/unit/test_na_trie tests/unit/test_na_ranges tests/unit/test_na_plan \
            tests/unit/test_na_scope tests/unit/test_cfg_blob tests/unit/test_hook_plan \
-           tests/unit/test_hook_breaker tests/unit/test_pcv
+           tests/unit/test_hook_breaker tests/unit/test_pcv tests/unit/test_ocs_result
 	./tests/unit/test_crc16
 	./tests/unit/test_identity
 	./tests/unit/test_na_order
@@ -36,6 +36,10 @@ test-unit: tests/unit/test_crc16 tests/unit/test_identity tests/unit/test_na_ord
 	./tests/unit/test_hook_plan
 	./tests/unit/test_hook_breaker
 	./tests/unit/test_pcv
+	./tests/unit/test_ocs_result
+
+tests/unit/test_ocs_result: tests/unit/test_ocs_result.c src/mm_ocs_result.h
+	$(CC) -g -O2 -Wall -o $@ tests/unit/test_ocs_result.c
 
 tests/unit/test_crc16: tests/unit/test_crc16.c src/mm_crc16.c src/mm_crc16.h
 	$(CC) -g -O2 -Wall -o $@ tests/unit/test_crc16.c src/mm_crc16.c
