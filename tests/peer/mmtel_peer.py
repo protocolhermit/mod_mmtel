@@ -1,7 +1,7 @@
 """Scripted HSS/OCS test peer for mod_mmtel integration tests.
 
 Usage: mmtel_peer.py [normal|short_grant|ocs_deny|ocs_deny_update|hss_silent|hss_error|
-                       ocs_silent_initial|ocs_silent_update]
+                       ocs_silent_initial|ocs_silent_update|ocs_5003|ocs_busy]
 """
 import logging
 import signal
@@ -214,6 +214,10 @@ def handle_ro(app, message):
           flush=True)
     if MODE == "ocs_deny" and rtype == 1:
         return app.generate_answer(message, result_code=4012)
+    if MODE == "ocs_5003" and rtype == 1:
+        return app.generate_answer(message, result_code=5003)   # AUTHORIZATION_REJECTED: explicit deny
+    if MODE == "ocs_busy" and rtype == 1:
+        return app.generate_answer(message, result_code=3004)   # TOO_BUSY: OCS did not really answer
     if MODE == "ocs_deny_update" and rtype == 2:
         return app.generate_answer(message, result_code=4012)
     if MODE == "ocs_silent_initial" and rtype == 1:
