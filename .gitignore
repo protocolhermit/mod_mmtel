@@ -24,3 +24,5 @@ tests/unit/test_pcv
 # Python bytecode cache (contrib/hook-handlers/python)
 __pycache__/
 *.pyc
+tests/unit/test_profile_user_data
+tests/unit/test_ocs_result

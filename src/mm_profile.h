@@ -44,6 +44,10 @@ typedef struct mmtel_session_profile {
 } mmtel_session_profile_t;
 
 void mm_profile_canonicalize_impu(const char *in, char *out, size_t outlen);
+/* Sh profile XML from the last diameter_request on this channel. A spec-compliant
+ * HSS sends it as code 702 (decoded name "User-Data-29.329"); the Cx name "User-Data"
+ * (606) is kept first for existing peers. NULL/empty if neither is set. */
+const char *mm_profile_user_data(switch_channel_t *channel);
 switch_status_t mm_profile_parse(const char *xml_str, mmtel_session_profile_t *out);
 /* Redis -> Sh UDR -> parse; applies on-hss-failure (channel var
  * mmtel_on_hss_failure overrides per call — test seam). Returns

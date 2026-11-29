@@ -11,4 +11,14 @@ void mm_wrap_identity_uri(const char *raw, const char *domain, char *out, size_t
  * No FreeSWITCH dependency — pure string logic. */
 void mm_resolve_splice_ruri(const char *dialed_dn, const char *rn, char *out, size_t outlen);
 
+/* Canonicalize an already-stripped-and-lowercased "sip:"/"sips:"/"tel:" (or bare) identity
+ * by E.164-normalizing its user-part when that user-part is tel-number-shaped (digits/+/
+ * formatting punctuation, no letters): strips punctuation, keeps a leading '+' (or promotes
+ * a leading "00" to one). A username-based identity (e.g. "sip:alice@domain") passes through
+ * byte-for-byte -- there are no digits to normalize and rewriting it would corrupt the IMPU.
+ * Used by mod_mmtel's mm_profile_canonicalize_impu so two captures of the same subscriber's
+ * C-MSISDN (differing only in spacing/dashes/"00" vs "+") hash to the same anchor-table key.
+ * No FreeSWITCH dependency — pure string logic. */
+void mm_identity_e164_normalize(const char *in, char *out, size_t outlen);
+
 #endif

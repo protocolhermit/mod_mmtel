@@ -1,4 +1,5 @@
 #include "mm_profile.h"
+#include "mm_identity.h"
 #include "mm_redis.h"
 #include "mm_resolve.h"
 #include <ctype.h>
@@ -41,7 +42,7 @@ static void fetch_profile(switch_core_session_t *session, mm_cfg_gen_t *gen,
 	{
 		const char *result = switch_channel_get_variable(channel, "diameter_result");
 		const char *code = switch_channel_get_variable(channel, "diameter_result_code");
-		const char *data = switch_channel_get_variable(channel, "diameter_avp_User-Data");
+		const char *data = mm_profile_user_data(channel);
 		if (!zstr(result) && !strcmp(result, "OK") && !zstr(code) && atoi(code) == 2001 && !zstr(data)) {
 			if (mm_profile_parse(data, out) == SWITCH_STATUS_SUCCESS) {
 				mm_redis_setex(key, gen->st.profile_cache_ttl, data);
@@ -58,9 +59,15 @@ static void fetch_profile(switch_core_session_t *session, mm_cfg_gen_t *gen,
 	memset(out, 0, sizeof(*out));   /* empty profile */
 }
 
+const char *mm_profile_user_data(switch_channel_t *channel)
+{
+	const char *d = switch_channel_get_variable(channel, "diameter_avp_User-Data");
+	return zstr(d) ? switch_channel_get_variable(channel, "diameter_avp_User-Data-29.329") : d;
+}
+
 void mm_profile_canonicalize_impu(const char *in, char *out, size_t outlen)
 {
-	char buf[256];
+	char buf[256], norm[256];
 	char *p, *start;
 
 	switch_snprintf(buf, sizeof(buf), "%s", in ? in : "");
@@ -69,7 +76,13 @@ void mm_profile_canonicalize_impu(const char *in, char *out, size_t outlen)
 	if ((p = strchr(start, '>'))) *p = '\0';
 	if ((p = strchr(start, ';'))) *p = '\0';
 	for (p = start; *p; p++) *p = (char)tolower((unsigned char)*p);
-	switch_snprintf(out, outlen, "%s", start);
+
+	/* A username-based IMPU (e.g. "sip:alice@domain") passes through mm_identity_e164_normalize
+	 * untouched -- only a tel-number-shaped user-part gets E.164-normalized, so two PAI
+	 * captures of the same subscriber's C-MSISDN (differing only in spacing/dashes/"00" vs
+	 * "+") hash to the same anchor-table key. */
+	mm_identity_e164_normalize(start, norm, sizeof(norm));
+	switch_snprintf(out, outlen, "%s", norm);
 }
 
 static void parse_one_rule_cond(switch_xml_t rule, mm_bar_rule_t *r)

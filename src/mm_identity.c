@@ -1,4 +1,5 @@
 #include "mm_identity.h"
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
@@ -20,4 +21,55 @@ void mm_wrap_identity_uri(const char *raw, const char *domain, char *out, size_t
 void mm_resolve_splice_ruri(const char *dialed_dn, const char *rn, char *out, size_t outlen)
 {
 	snprintf(out, outlen, "%s;rn=%s;npdi", dialed_dn, rn);
+}
+
+static void e164_digits(const char *raw, char *out, size_t len)
+{
+	const char *p = raw ? raw : "";
+	char digits[64];
+	size_t dn = 0;
+	int plus = 0;
+
+	if (len == 0) return;
+	if (*p == '+') { plus = 1; p++; }
+	for (; *p && dn < sizeof(digits) - 1; p++)
+		if (isdigit((unsigned char)*p)) digits[dn++] = (char)*p;
+	digits[dn] = '\0';
+
+	if (dn == 0) { snprintf(out, len, "%s", raw ? raw : ""); return; }
+
+	if (!plus && dn > 2 && digits[0] == '0' && digits[1] == '0') {
+		plus = 1;
+		memmove(digits, digits + 2, dn - 2 + 1);
+	}
+	snprintf(out, len, "%s%s", plus ? "+" : "", digits);
+}
+
+void mm_identity_e164_normalize(const char *in, char *out, size_t outlen)
+{
+	char buf[256], norm[128];
+	char *p, *user, *rest = NULL;
+	size_t schemelen = 0;
+	int numeric;
+
+	snprintf(buf, sizeof(buf), "%s", in ? in : "");
+
+	if (!strncmp(buf, "sip:", 4)) schemelen = 4;
+	else if (!strncmp(buf, "sips:", 5)) schemelen = 5;
+	else if (!strncmp(buf, "tel:", 4)) schemelen = 4;
+	user = buf + schemelen;
+	if ((p = strchr(user, '@'))) { rest = p; *p = '\0'; }
+
+	numeric = !!*user;
+	for (p = user; numeric && *p; p++)
+		if (!isdigit((unsigned char)*p) && *p != '+' && *p != ' ' && *p != '-' &&
+		    *p != '(' && *p != ')' && *p != '.')
+			numeric = 0;
+
+	if (numeric) e164_digits(user, norm, sizeof(norm));   /* user still '@'-truncated here */
+	if (rest) *rest = '@';
+	if (numeric)
+		snprintf(out, outlen, "%.*s%s%s", (int)schemelen, buf, norm, rest ? rest : "");
+	else
+		snprintf(out, outlen, "%s", buf);
 }
