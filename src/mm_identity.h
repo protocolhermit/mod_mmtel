@@ -15,7 +15,8 @@ void mm_resolve_splice_ruri(const char *dialed_dn, const char *rn, char *out, si
  * by E.164-normalizing its user-part when that user-part is tel-number-shaped (digits/+/
  * formatting punctuation, no letters): strips punctuation, keeps a leading '+' (or promotes
  * a leading "00" to one). A username-based identity (e.g. "sip:alice@domain") passes through
- * byte-for-byte -- there are no digits to normalize and rewriting it would corrupt the IMPU.
+ * byte-for-byte, as does a bare-digit "sip:" user-part with no '+' or punctuation (it may be a
+ * numeric username), and any number over 63 digits (never truncated) -- there are no digits to normalize and rewriting it would corrupt the IMPU.
  * Used by mod_mmtel's mm_profile_canonicalize_impu so two captures of the same subscriber's
  * C-MSISDN (differing only in spacing/dashes/"00" vs "+") hash to the same anchor-table key.
  * No FreeSWITCH dependency — pure string logic. */

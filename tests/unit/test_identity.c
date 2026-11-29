@@ -52,6 +52,27 @@ int main(void)
 	mm_identity_e164_normalize("911140445001", out, sizeof(out));
 	assert(!strcmp(out, "911140445001"));
 
+	/* edge cases */
+	mm_identity_e164_normalize("", out, sizeof(out));
+	assert(!strcmp(out, ""));
+	mm_identity_e164_normalize(NULL, out, sizeof(out));
+	assert(!strcmp(out, ""));
+	mm_identity_e164_normalize("sips:+91 11 4044 5001@ims.test", out, sizeof(out));
+	assert(!strcmp(out, "sips:+911140445001@ims.test"));
+	mm_identity_e164_normalize("tel:0091-11-4044-5001", out, sizeof(out));
+	assert(!strcmp(out, "tel:+911140445001"));
+	/* bare-digit sip username is not rewritten */
+	mm_identity_e164_normalize("sip:0012345@ims.test", out, sizeof(out));
+	assert(!strcmp(out, "sip:0012345@ims.test"));
+	/* over-long digit string passes through, not truncated */
+	{
+		char in2[210];
+		memset(in2, '7', 100); in2[100] = '\0';
+		memmove(in2 + 5, in2, 101); memcpy(in2, "tel:+", 5);
+		mm_identity_e164_normalize(in2, out, sizeof(out));
+		assert(!strcmp(out, in2));
+	}
+
 	printf("test_identity: all assertions passed\n");
 	return 0;
 }
