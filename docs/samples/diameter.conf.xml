@@ -28,7 +28,7 @@
     <define name="User-Identity"   code="700" vendor-id="10415" base-type="grouped"/>
     <define name="MSISDN"          code="701" vendor-id="10415" base-type="octetstring"/>
     <define name="User-Data"       code="606" vendor-id="10415" base-type="octetstring"/>
-    <define name="Sh-User-Data"    code="702" vendor-id="10415" base-type="octetstring"/>
+    <!-- Sh User-Data (702) is already "User-Data-29.329" in dict_dcca_3gpp; a define here would clash. -->
     <define name="Data-Reference"  code="703" vendor-id="10415" base-type="integer32"/>
     <define name="Public-Identity" code="601" vendor-id="10415" base-type="octetstring"/>
   </dictionary>
