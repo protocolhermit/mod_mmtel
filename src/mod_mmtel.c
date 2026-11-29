@@ -301,7 +301,7 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 	 * known -- profile, analysis, ENUM/LNP, roaming, STIR verstat -- and the
 	 * barring verdict and routing have not happened yet. */
 	if (mm_hook_run(session, gen, MM_HOOK_PRE_ROUTING,
-	                switch_channel_get_variable(channel, "diameter_avp_User-Data"))
+	                mm_profile_user_data(channel))
 	    == MM_HOOK_TERM_STOP) {
 		mm_config_release(gen);
 		return;
@@ -481,7 +481,7 @@ SWITCH_STANDARD_APP(mmtel_inbound_function)
 	 * not interceptors, so once the far leg is bridged the module cannot
 	 * hold its SIP response. */
 	if (mm_hook_run(session, gen, MM_HOOK_PRE_ANSWER,
-	                switch_channel_get_variable(channel, "diameter_avp_User-Data"))
+	                mm_profile_user_data(channel))
 	    == MM_HOOK_TERM_STOP) {
 		mm_config_release(gen);
 		return;

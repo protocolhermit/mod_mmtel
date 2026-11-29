@@ -37,6 +37,21 @@ int main(void)
 	mm_resolve_splice_ruri("09876543210", "+911150042042", out, sizeof(out));
 	assert(!strcmp(out, "09876543210;rn=+911150042042;npdi"));
 
+	mm_identity_e164_normalize("sip:+91 11-4044-5001@ims.test", out, sizeof(out));
+	assert(!strcmp(out, "sip:+911140445001@ims.test"));
+
+	mm_identity_e164_normalize("sip:0091 11 4044 5001@ims.test", out, sizeof(out));
+	assert(!strcmp(out, "sip:+911140445001@ims.test"));
+
+	mm_identity_e164_normalize("tel:+91 11 4044 5001", out, sizeof(out));
+	assert(!strcmp(out, "tel:+911140445001"));
+
+	mm_identity_e164_normalize("sip:alice@ims.mnc001.mcc001.3gppnetwork.org", out, sizeof(out));
+	assert(!strcmp(out, "sip:alice@ims.mnc001.mcc001.3gppnetwork.org"));
+
+	mm_identity_e164_normalize("911140445001", out, sizeof(out));
+	assert(!strcmp(out, "911140445001"));
+
 	printf("test_identity: all assertions passed\n");
 	return 0;
 }

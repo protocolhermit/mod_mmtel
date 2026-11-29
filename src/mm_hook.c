@@ -142,8 +142,8 @@ static void *SWITCH_THREAD_FUNC hook_worker(switch_thread_t *th, void *obj)
 				mm_cfg_gen_t *gen = mm_config_acquire();
 				if (gen) {
 					mm_hook_plan_t plan;
-					const char *xml = switch_channel_get_variable(
-						switch_core_session_get_channel(sess), "diameter_avp_User-Data");
+					const char *xml = mm_profile_user_data(
+						switch_core_session_get_channel(sess));
 					/* Fire-and-forget by design (see mm_hook.h): both points
 					 * have already let the pipeline move on by the time this
 					 * runs, so the plan can mutate/log but nothing here gates
