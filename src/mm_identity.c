@@ -32,8 +32,14 @@ static void e164_digits(const char *raw, char *out, size_t len)
 
 	if (len == 0) return;
 	if (*p == '+') { plus = 1; p++; }
-	for (; *p && dn < sizeof(digits) - 1; p++)
-		if (isdigit((unsigned char)*p)) digits[dn++] = (char)*p;
+	for (; *p; p++) {
+		if (!isdigit((unsigned char)*p)) continue;
+		if (dn == sizeof(digits) - 1) {   /* not a phone number: never truncate, pass through */
+			snprintf(out, len, "%s", raw);
+			return;
+		}
+		digits[dn++] = (char)*p;
+	}
 	digits[dn] = '\0';
 
 	if (dn == 0) { snprintf(out, len, "%s", raw ? raw : ""); return; }
@@ -47,10 +53,10 @@ static void e164_digits(const char *raw, char *out, size_t len)
 
 void mm_identity_e164_normalize(const char *in, char *out, size_t outlen)
 {
-	char buf[256], norm[128];
+	char buf[256], norm[256];
 	char *p, *user, *rest = NULL;
 	size_t schemelen = 0;
-	int numeric;
+	int numeric, formatted;
 
 	snprintf(buf, sizeof(buf), "%s", in ? in : "");
 
@@ -61,10 +67,17 @@ void mm_identity_e164_normalize(const char *in, char *out, size_t outlen)
 	if ((p = strchr(user, '@'))) { rest = p; *p = '\0'; }
 
 	numeric = !!*user;
-	for (p = user; numeric && *p; p++)
+	formatted = (schemelen == 4 && buf[0] == 't') || *user == '+';   /* tel: or explicit '+' */
+	for (p = user; numeric && *p; p++) {
 		if (!isdigit((unsigned char)*p) && *p != '+' && *p != ' ' && *p != '-' &&
 		    *p != '(' && *p != ')' && *p != '.')
 			numeric = 0;
+		else if (!isdigit((unsigned char)*p))
+			formatted = 1;
+	}
+	/* A bare-digit sip: user ("sip:0012345@d") may be a username; only rewrite it when
+	 * something marks it as a telephone number (tel:, '+', or formatting punctuation). */
+	if (!formatted) numeric = 0;
 
 	if (numeric) e164_digits(user, norm, sizeof(norm));   /* user still '@'-truncated here */
 	if (rest) *rest = '@';
