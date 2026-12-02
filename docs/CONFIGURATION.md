@@ -707,7 +707,7 @@ INSERT INTO cfg_hook (point, enabled, driver, url, vendor, timeout_ms,
                        connect_timeout_ms, fail_policy, fail_code,
                        header_allowlist, breaker_threshold,
                        breaker_cooldown_secs, max_response_bytes) VALUES
-  ('PRE_ROUTING', 1, 'http', 'http://127.0.0.1:8088/hook', 'HUAWEI',
+  ('PRE_ROUTING', 1, 'http', 'http://127.0.0.1:8088/hook', 'PROTOCOLHERMIT',
    50, 20, 'open', 500, 'From,To,P-Asserted-Identity,Privacy', 5, 30, 65536);
 INSERT INTO cfg_param (section, name, value) VALUES
   ('hook', 'pool-size',      '16'),

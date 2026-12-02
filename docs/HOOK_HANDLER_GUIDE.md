@@ -13,7 +13,6 @@ author]** or **[Operator]** where the audience matters; most of §§1–7 is
 useful to both.
 
 Companion documents (do not duplicate — cross-reference):
-- [`superpowers/specs/2026-08-15-mmtel-external-policy-hook-design.md`](superpowers/specs/2026-08-15-mmtel-external-policy-hook-design.md) — the normative design spec this guide explains.
 - [`HSS_UDA_MMTEL_XML.md`](HSS_UDA_MMTEL_XML.md) — exhaustive reference for every `<simservs>` XML element `mod_mmtel` parses natively.
 - [`FEATURES.md` §3.24](FEATURES.md#324-external-policy-hooks) — the feature catalogue entry (implementation files, action catalogue, security boundaries).
 - [`CONFIGURATION.md` §2.15](CONFIGURATION.md#215-hook--external-policy-hook) — the full `cfg_hook` parameter reference.
@@ -37,12 +36,12 @@ Companion documents (do not duplicate — cross-reference):
 
 ## 1. Overview
 
-The Huawei ATS9900 HSS, in this deployment, answers a Diameter Sh User-Data
+The ProtocolHermit HAS9900 HSS, in this deployment, answers a Diameter Sh User-Data
 request with far more than `mod_mmtel`'s C parser (`mm_profile.c`) knows how
 to read: a SOAP envelope carrying an XCAP `MMTelServices` tree, a
 `urn:ietf:params:xml:ns:common-policy` ruleset grammar, a CAMEL block, a
 `MMTel-extension` billing block, an `OdbForImsOrientedServices` barring
-block, and a `http://www.huawei.com/IMS/ATS9900/extension` vendor namespace.
+block, and a `http://www.protocolhermit.com/IMS/HAS9900/extension` vendor namespace.
 `mm_profile_parse()` only understands a small, flat `<simservs>` document
 (§2) — anything outside that shape is invisible to it.
 
@@ -94,7 +93,7 @@ patching and no module configuration is required.
 back to treating the raw root as the body: every service lookup misses, the
 module proceeds with an empty profile (`found = 1`, no services active),
 and — critically — **the call is not failed**. This is also exactly the
-shape of the fuller Huawei ATS9900 payload (§2.4), which has no
+shape of the fuller ProtocolHermit HAS9900 payload (§2.4), which has no
 `<simservs>` element at all. See §2.5.
 
 ### 2.2 Standard 3GPP `<simservs>` elements
@@ -103,7 +102,7 @@ Every one of the ~17 standard MMTel supplementary services this project
 tracks has some implementation in `mm_profile.c`/`mm_services.c` today.
 Most are boolean or simplified subsets of the full TS 24.6xx schema — this
 is the single biggest reason a vendor's own richer representation of the
-same service (e.g. Huawei's `ext:complete-distinctive-ringing`, §2.4) still
+same service (e.g. ProtocolHermit's `ext:complete-distinctive-ringing`, §2.4) still
 needs a hook to reach: the C parser's version of a service and the vendor's
 own extension for the "same" service are frequently two different XML
 structures entirely.
@@ -124,7 +123,7 @@ structures entirely.
 | `<explicit-communication-transfer active>` | ECT | TS 24.629 | Partially implemented — single permission flag; no blind/attended distinction. |
 | `<flexible-alerting active>` + `<target>` | FA | TS 24.604 Annex | Implemented — group target list replaces the served user's own registered contacts in multi-device forking. |
 | `<malicious-communication-identification active>` | MCID | TS 24.616 | Implemented, passive logging only — drives always-on caller-identity audit logging, no live invocation mechanism. |
-| `<customized-alerting-tone active>` + `<rule>` | CAT | TS 24.182 | Implemented — **reuses the barring rule/match grammar** (same `<anonymous/>`/`<match>`/`<category>` conditions as CDIV/ICB/OCB). A matching rule's `<tone>` takes precedence over the vendor `<personal-ringback>` field (§2.3); no match falls through unchanged. **This is not the same feature as the Huawei extension's own distinctive-ringing block — see the callout in §2.4.** |
+| `<customized-alerting-tone active>` + `<rule>` | CAT | TS 24.182 | Implemented — **reuses the barring rule/match grammar** (same `<anonymous/>`/`<match>`/`<category>` conditions as CDIV/ICB/OCB). A matching rule's `<tone>` takes precedence over the vendor `<personal-ringback>` field (§2.3); no match falls through unchanged. **This is not the same feature as the ProtocolHermit extension's own distinctive-ringing block — see the callout in §2.4.** |
 | `<completion-of-communication-on-busy-subscriber>`/`-on-no-reply active` | CCBS/CCNR | TS 24.6xx | Implemented, single-shot — one recall attempt per event, no re-arming. |
 | `<closed-user-group active outgoing-access>` + `<group-id>` | CUG | TS 24.654 | Implemented — one extra Sh lookup checks the resolved destination's group-id. |
 
@@ -149,7 +148,7 @@ Six elements have no 3GPP `<simservs>` counterpart at all but are read by
 
 ### 2.4 What is NOT handled — reaches `raw_xml` completely untouched
 
-The Huawei ATS9900's actual real-world payload is not the flat `<simservs>`
+The ProtocolHermit HAS9900's actual real-world payload is not the flat `<simservs>`
 document §2.2/§2.3 describe. It is the fuller SOAP-wrapped structure §1
 describes, and essentially none of it overlaps with what `mm_profile.c`
 reads. This is the whole reason the hook exists:
@@ -166,7 +165,7 @@ reads. This is the whole reason the hook exists:
   `charge-source-code`, `first-level-bill-group`, `second-level-bill-group`,
   `call-source-code`) — CDR/billing metadata with no `mm_profile.c`
   counterpart at all.
-- **`ext:complete-distinctive-ringing`** (the Huawei extension namespace's
+- **`ext:complete-distinctive-ringing`** (the ProtocolHermit extension namespace's
   own distinctive-ringing block, matched via a common-policy ruleset
   against the caller's identity) — **a genuinely different feature from the
   `<customized-alerting-tone>` element §2.2 already implements.** CAT uses
@@ -175,7 +174,7 @@ reads. This is the whole reason the hook exists:
   real common-policy grammar, that the C parser has never looked at. See
   §5.4/§7.1 for the reference handler that processes it.
 - **`OdbForImsOrientedServices`** — an Operator-Determined-Barring block in
-  the Huawei extension namespace, named in the design spec's problem
+  the ProtocolHermit extension namespace, named in the design spec's problem
   statement. No `mm_profile.c` equivalent exists; a handler that needs it
   parses it directly out of `raw_xml`.
 - **The CAMEL `im-csi-information` block** inside the XCAP tree — richer
@@ -297,14 +296,14 @@ that the call has no such header.
 
 ```json
 "user_data": {
-  "vendor": "HUAWEI",
+  "vendor": "PROTOCOLHERMIT",
   "raw_xml": "<soapenv:Envelope ...>...</soapenv:Envelope>"
 }
 ```
 
 | Field | Notes |
 |---|---|
-| `vendor` | **Configuration-supplied, never sniffed from the document.** `cfg_hook.vendor` (default `STANDARD_3GPP`). `HUAWEI` and `STANDARD_3GPP` are conventions this codebase happens to use, not an enum the C side validates — a handler serving multiple vendors typically dispatches on this field first. |
+| `vendor` | **Configuration-supplied, never sniffed from the document.** `cfg_hook.vendor` (default `STANDARD_3GPP`). `PROTOCOLHERMIT` and `STANDARD_3GPP` are conventions this codebase happens to use, not an enum the C side validates — a handler serving multiple vendors typically dispatches on this field first. |
 | `raw_xml` | The `diameter_avp_User-Data` channel variable, **verbatim** — the exact same bytes `mm_profile.c` itself reads (§2.1), unparsed, un-normalized, whatever the HSS actually sent. |
 
 **`user_data` is entirely absent — not present with empty fields, the key
@@ -341,7 +340,7 @@ error condition.
     }
   },
   "user_data": {
-    "vendor": "HUAWEI",
+    "vendor": "PROTOCOLHERMIT",
     "raw_xml": "<soapenv:Envelope ...>...</soapenv:Envelope>"
   }
 }
@@ -390,7 +389,7 @@ Both reject an unrecognized `hook_version` immediately, before touching
 **[Handler author]** This section walks through the steps a handler should
 take, in order, using the two reference implementations
 (`contrib/hook-handlers/{go,python}/`, §9) as worked examples. Both are
-fully tested against a real Huawei-shaped fixture and are meant to be
+fully tested against a real ProtocolHermit-shaped fixture and are meant to be
 copied from, not just read.
 
 ### 5.1 Validate `hook_version` first
@@ -448,16 +447,16 @@ def find(node, path):
     return r[0] if r else None
 ```
 
-Both keep a small map of the five namespaces the ATS9900 payload actually
+Both keep a small map of the five namespaces the HAS9900 payload actually
 uses (§4.5's `raw_xml`, unwrapped):
 
 | Prefix | URI |
 |---|---|
 | `soapenv` | `http://schemas.xmlsoap.org/soap/envelope/` |
-| `ats` | `http://www.huawei.com/ATS` |
+| `has` | `http://www.protocolhermit.com/HAS` |
 | `xcap` | `http://uri.etsi.org/ngn/params/xml/simservs/xcap` |
 | `urn` | `urn:ietf:params:xml:ns:common-policy` |
-| `ext` | `http://www.huawei.com/IMS/ATS9900/extension` |
+| `ext` | `http://www.protocolhermit.com/IMS/HAS9900/extension` |
 
 ### 5.3 Locate the payload through the SOAP wrapper
 
@@ -574,7 +573,7 @@ question comes up.
 
 ### 5.6 Handling `"?"` placeholders
 
-The Huawei sample document uses a literal `"?"` as a WSDL-template
+The ProtocolHermit sample document uses a literal `"?"` as a WSDL-template
 placeholder for a field that wasn't populated. **Treat it as absent, not
 as the literal two-character string.** This is centralized in one helper
 in both reference handlers so every caller gets it for free:
@@ -909,7 +908,7 @@ INSERT INTO cfg_hook (point, enabled, driver, url, vendor, timeout_ms,
                        connect_timeout_ms, fail_policy, fail_code,
                        header_allowlist, breaker_threshold,
                        breaker_cooldown_secs, max_response_bytes) VALUES
-  ('PRE_ROUTING', 1, 'http', 'http://127.0.0.1:8088/hook', 'HUAWEI',
+  ('PRE_ROUTING', 1, 'http', 'http://127.0.0.1:8088/hook', 'PROTOCOLHERMIT',
    50, 20, 'open', 500, 'From,To,P-Asserted-Identity,Privacy', 5, 30, 65536);
 ```
 
@@ -997,7 +996,7 @@ worker pool.
 --    fail-open so a down handler never blocks calls.
 INSERT INTO cfg_hook (point, enabled, driver, url, vendor, timeout_ms,
                        connect_timeout_ms, fail_policy, fail_code) VALUES
-  ('PRE_ROUTING', 1, 'http', 'http://127.0.0.1:8090/hook', 'HUAWEI',
+  ('PRE_ROUTING', 1, 'http', 'http://127.0.0.1:8090/hook', 'PROTOCOLHERMIT',
    50, 20, 'open', 500);
 
 -- 2. Module-wide scalars, if not already set from a prior point.

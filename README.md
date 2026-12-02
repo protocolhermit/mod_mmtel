@@ -1,13 +1,13 @@
 # mod_mmtel
 
 FreeSWITCH module acting as an IMS MMTel AS (control plane, bypass media):
-Huawei-style number analysis (multi DN-set, call-source ⊕ P-Access-Network-Info
+ProtocolHermit-style number analysis (multi DN-set, call-source ⊕ P-Access-Network-Info
 location resolution, O(1) lookup at 100k+ DNs), Sh subscriber profiles via
 [mod_diameter](../mod_diameter) with Redis caching, supplementary services
 (CDIV, OIP/OIR, barring/ACR), session-based Ro online charging, and
 SRVCC variants (reverse, emergency/EATF, video, alerting-phase).
 
-Design spec: `docs/superpowers/specs/2026-07-12-mod-mmtel-phase1-design.md`.
+See `docs/ARCHITECTURE.md` and `docs/FEATURES.md` for the design.
 
 ## Dependencies
 
@@ -376,7 +376,7 @@ the original dialled DN for CDR correlation.
   malformed contact cannot inject an extra originate leg or break the fork dial-string. Rejected
   contacts are dropped with `MM_REG reject … reason=unsafe` and never stored. `<media>`/config
   values remain operator-trusted (unchanged).
-- **Accepted simplifications** (see the sub-project 5 section of `HANDOFF.md`): the REGISTER
+- **Accepted simplifications**: the REGISTER
   read-modify-write is not atomic across concurrent re-REGISTERs for the same IMPU; implicit-set
   fan-out is a per-IMPU `SETEX` loop rather than Redis pipelining; the dereg-retention window
   (`MM_REG_DEREG_RETAIN_S`, 300s) and the fork endpoint buffer are fixed constants; an

@@ -15,7 +15,7 @@ Ground truth used below:
 
 - Parser: [`src/mm_profile.c`](../src/mm_profile.c) / [`src/mm_profile.h`](../src/mm_profile.h)
 - Fetch path: `mm_profile_get()` → `diameter_request app=Sh command=UDR` (via `mod_diameter`) → `diameter_avp_User-Data` → `mm_profile_parse()`
-- Design intent, stated explicitly in the spec doc: *"pragmatic subset of 3GPP simservs (TS 29.364 / TS 24.623), served verbatim by the test HSS peer"* — [`docs/superpowers/specs/2026-07-12-mod-mmtel-phase1-design.md:371`](superpowers/specs/2026-07-12-mod-mmtel-phase1-design.md)
+- Design intent, stated explicitly in the spec doc: *"pragmatic subset of 3GPP simservs (TS 29.364 / TS 24.623), served verbatim by the test HSS peer"*
 - Feature-to-spec map: [`docs/FEATURES.md` §3.4–3.21](FEATURES.md)
 
 ## 1. Envelope gap (read this before the schema below)
@@ -52,9 +52,7 @@ means the literal TS 29.328 envelope shown above, a bare `<simservs>`
 document (what the project's own test HSS peer sends), and a
 namespace-prefixed variant (e.g. `<shd:Sh-Data>...<shd:simservs>`) all
 resolve to the same parsed profile — no HSS-side patching and no module
-configuration is required. See
-`docs/superpowers/specs/2026-08-15-hss-uda-envelope-flexibility-design.md`
-for the design and `scenario_profile_envelope` in
+configuration is required. See `scenario_profile_envelope` in
 `tests/run_integration.sh` for the integration coverage.
 
 If a document genuinely has no `simservs` element anywhere (malformed input,
@@ -202,9 +200,7 @@ This is what a `UDR` for `Data-Reference=0` should return today, annotated:
 
 The six elements previously listed here as entirely unimplemented — HOLD, FA,
 MCID, CAT, CCBS/CCNR, and CUG — are now implemented; see their rows in §3
-above for status and the design/plan docs for detail:
-`docs/superpowers/specs/2026-08-15-hss-uda-part2-missing-simservs-design.md`,
-`docs/superpowers/plans/2026-08-15-hss-uda-part2-missing-simservs.md`.
+above for status.
 
 ## 5. Additional (non-3GPP) parameters — where they belong in the XML body
 
@@ -276,7 +272,7 @@ in §2 for `mm_profile_parse()` to find them.
 `simservs` element anywhere: it falls back to treating the raw root as the
 body, every service lookup misses, and the call proceeds on an empty
 profile. That parser behavior is unchanged — **and it is still correct**,
-because as of the external policy hook (`docs/superpowers/specs/2026-08-15-mmtel-external-policy-hook-design.md`,
+because as of the external policy hook (see `HOOK_HANDLER_GUIDE.md`,
 implemented in `src/mm_hook.c`/`mm_hook_json.c`), `mm_profile_parse()` is no
 longer the only consumer of that AVP.
 
@@ -286,11 +282,11 @@ there is nothing to forward yet — see the note at the end of this section),
 channel variable `mm_profile.c` reads and forwards it **verbatim**, as
 `user_data.raw_xml`, to whatever handler is configured — regardless of
 whether it contains a `simservs` element the C parser can find. This is the
-intended path for the fuller Huawei ATS9900
+intended path for the fuller ProtocolHermit HAS9900
 payload the hook design spec's §1 describes: a SOAP envelope carrying the
 XCAP `MMTelServices` tree, `urn:ietf:params:xml:ns:common-policy` rulesets,
 CAMEL and billing blocks, and the
-`http://www.huawei.com/IMS/ATS9900/extension` namespace — none of which
+`http://www.protocolhermit.com/IMS/HAS9900/extension` namespace — none of which
 `mm_profile_parse()` understands, and none of which it needs to anymore.
 
 **This is deliberately not a reason to extend `mm_profile_parse()`.** The

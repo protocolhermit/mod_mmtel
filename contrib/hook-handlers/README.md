@@ -1,8 +1,8 @@
 # mod_mmtel external policy hook — reference handlers
 
 Two independent implementations of the same JSON contract the hook design
-spec defines (`docs/superpowers/specs/2026-08-15-mmtel-external-policy-hook-design.md`,
-§4). Each does real namespace-aware parsing of the Huawei ATS9900 SOAP
+spec defines
+(§4). Each does real namespace-aware parsing of the ProtocolHermit HAS9900 SOAP
 payload and demonstrates the three use cases spec §7.2 describes: OIR
 (identity restriction), billing/CDR tagging, and distinctive ringing
 (TS 24.182 — a feature `mod_mmtel`'s own C parser never implemented; see
@@ -24,8 +24,7 @@ cd go && go build -o /tmp/mmtelhook_go . && /tmp/mmtelhook_go 8090   # POST /hoo
 cd python && python3 -m pip install -r requirements.txt && python3 handler.py 8091   # POST /hook
 ```
 
-Point `cfg_hook.url` (see the companion C-side plan,
-`docs/superpowers/plans/2026-08-15-mmtel-external-policy-hook.md`, Task 2) at
+Point `cfg_hook.url` at
 whichever one is running, e.g. `http://127.0.0.1:8090/hook`.
 
 ## Contract summary
@@ -61,10 +60,10 @@ both reference handlers here only need `ADD_HEADER`, `MODIFY_HEADER`, and
 | Prefix | URI |
 |---|---|
 | `soapenv` | `http://schemas.xmlsoap.org/soap/envelope/` |
-| `ats` | `http://www.huawei.com/ATS` |
+| `has` | `http://www.protocolhermit.com/HAS` |
 | `xcap` | `http://uri.etsi.org/ngn/params/xml/simservs/xcap` |
 | `urn` | `urn:ietf:params:xml:ns:common-policy` |
-| `ext` | `http://www.huawei.com/IMS/ATS9900/extension` |
+| `ext` | `http://www.protocolhermit.com/IMS/HAS9900/extension` |
 
 `"?"` in a field's text content is a WSDL-template placeholder, not literal
 content — treat it as absent.

@@ -9,7 +9,6 @@ Companion documents (do not duplicate — cross-reference):
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) — module decomposition, event model, config lifecycle.
 - [`CONFIGURATION.md`](CONFIGURATION.md) — exhaustive `mmtel.conf` / `diameter.conf` parameter reference.
 - [`../README.md`](../README.md) — accepted limitations and operational notes.
-- [`../HANDOFF.md`](../HANDOFF.md) — build history, per-sub-project delivery notes, post-review fixes.
 - [`../mmtel.md`](../mmtel.md) — original design/roadmap specification.
 
 Status: all of `mmtel.md`'s sub-projects (SP1–SP12), the SP13 MPS-charging
@@ -149,7 +148,7 @@ drive the registrar.
 
 ### 3.1 Number analysis & routing
 
-**Purpose.** Huawei-style multi-DN-set number analysis: classify a dialled/calling
+**Purpose.** ProtocolHermit-style multi-DN-set number analysis: classify a dialled/calling
 number against operator-defined local number ranges, resolve which DN-set
 applies from the call's *location* (derived from `call-source` and
 `P-Access-Network-Info`), then normalize/categorize the number through a
@@ -546,8 +545,7 @@ value="...">`.
   bypass-media signal-bridge leg's session is destroyed within milliseconds
   of hangup, so an event-bus handler reading `variable_*` event headers is
   the only mechanism that reliably fires (five other approaches were tried
-  and failed during SP1 development — see
-  [HANDOFF.md "What Didn't Work"](../HANDOFF.md#what-didnt-work-do-not-repeat)).
+  and failed during SP1 development).
   `mmtel_ccr_t_sent` makes this idempotent against the inline
   route-fail/cutoff paths that also close the reservation
   (`mm_charging_stop`).
@@ -654,8 +652,7 @@ channel vars cannot inject a header into a bridged leg's 200 OK — only a full
     the consultation peer.
   - Both paths emit a party-change **CCR-Update** — resolved against the
     **anchor access leg** (which holds the pinned `diameter_session_id`), not
-    the consultation/remote leg, a bug caught and fixed post-merge (see
-    [HANDOFF.md SP3 "Post-merge fix"](../HANDOFF.md#post-merge-fix-systematic-debugging-of-a-code-review-commit-13e3b18)).
+    the consultation/remote leg, a bug caught and fixed post-merge.
   - **I2-originated calls** (no anchor leg exists at all — signaling-only,
     [§3.22](#322-ics-t-ads--i2gm-cs-origination)) get the rights/barring check
     and a CCR-U only; FreeSWITCH's own native REFER handling already
@@ -792,8 +789,7 @@ integration is explicitly out of scope, per `mmtel.md` §3.3).
   or `..`) is accepted. This closes an SSRF/command-injection/path-traversal
   hole found in post-merge review (an `http://`/`shout://` code would be
   SSRF, `shell_stream://` would be command execution, `..` would be path
-  traversal) — see
-  [HANDOFF.md SP4 "Post-merge code review"](../HANDOFF.md#post-merge-code-review--hardening-2026-07-16-commits-921766a-d0b9647).
+  traversal).
   Rejection logs `MM_PRBT reject ... unsafe` and falls back to default
   ringback; the call itself still completes.
 - Both RBT and PRBT extend `mm_anchor_needs()` — they need the full-media
@@ -1381,14 +1377,14 @@ diagram.
 
 ### 3.24 External policy hooks
 
-**Spec:** `docs/superpowers/specs/2026-08-15-mmtel-external-policy-hook-design.md`.
+**Design:** see [`HOOK_HANDLER_GUIDE.md`](HOOK_HANDLER_GUIDE.md)..
 
 **Implementation** (`src/mm_hook.c`/`.h` — driver, curl pool, breaker wiring,
 worker pool, channel application; `src/mm_hook_plan.c`/`.h` — pure plan model
 and validation, FreeSWITCH-free and JSON-free so it tests standalone;
 `src/mm_hook_json.c`/`.h` — cJSON request/response marshalling;
 `src/mm_hook_breaker.c`/`.h` — the circuit breaker): lets vendor-specific
-policy (Huawei Sh/UDA XML extensions the module never parses — see
+policy (ProtocolHermit Sh/UDA XML extensions the module never parses — see
 [HSS_UDA_MMTEL_XML.md](HSS_UDA_MMTEL_XML.md) §7) be evaluated by an external
 HTTP handler that returns a structured action plan.
 
@@ -1492,7 +1488,7 @@ INSERT INTO cfg_hook (point, enabled, driver, url, vendor, timeout_ms,
                        connect_timeout_ms, fail_policy, fail_code,
                        header_allowlist, breaker_threshold,
                        breaker_cooldown_secs, max_response_bytes) VALUES
-  ('PRE_ROUTING', 1, 'http', 'http://127.0.0.1:8088/hook', 'HUAWEI',
+  ('PRE_ROUTING', 1, 'http', 'http://127.0.0.1:8088/hook', 'PROTOCOLHERMIT',
    50, 20, 'open', 500, 'From,To,P-Asserted-Identity,Privacy', 5, 30, 65536);
 ```
 
@@ -1946,8 +1942,7 @@ Every opt-in element is **inert by presence**: omitting it produces
 byte-identical behavior to a build that never implemented that sub-project —
 no stray log markers, no extra Redis lookups, no new channel variables. This
 was enforced as an explicit acceptance criterion for SP6 onward and verified
-by a dedicated `*_inert` test scenario per sub-project (e.g. `roam_inert`,
-see [HANDOFF.md SP9](../HANDOFF.md#post-merge-code-review--systematic-debugging-fix-2026-07-19-commit-b35548f)).
+by a dedicated `*_inert` test scenario per sub-project (e.g. `roam_inert`).
 
 A heavily-commented sample of the `mmtel.conf` bootstrap stub is at
 [`docs/samples/mmtel.conf.xml`](samples/mmtel.conf.xml); a populated example
@@ -1962,8 +1957,7 @@ plus [`tests/fs_sandbox/cfg_ics_extra.sql`](../tests/fs_sandbox/cfg_ics_extra.sq
 
 These are deliberate, reviewed tradeoffs — not bugs. Each is documented in
 depth (with the reasoning and the code location) in
-[README.md "Operational notes / known limitations"](../README.md#operational-notes--known-limitations)
-and in the per-sub-project sections of [HANDOFF.md](../HANDOFF.md). Summary:
+[README.md "Operational notes / known limitations"](../README.md#operational-notes--known-limitations). Summary:
 
 | Area | Limitation |
 |---|---|

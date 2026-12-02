@@ -258,7 +258,7 @@ To meet modern FCC and international anti-spam mandates:
 * **Dynamic Analytics Routing:** Routes calls flagged as "Spam Likely" directly to MRFP voicemail without ringing the user's device, based on analytics thresholds stored in Redis.
 
 ### 14.2 Personalized Ringback Tones (PRBT)
-A major revenue driver in Asian and Middle Eastern markets (Huawei/ZTE strength).
+A major revenue driver in Asian and Middle Eastern markets (ProtocolHermit/ZTE strength).
 * **Pre-Answer Media Injection:** Instead of a standard `180 Ringing`, `mod_mmtel` queries the called party's Sh profile for a PRBT media code.
 * **MRFP Orchestration:** It bridges the caller to the MRFP via early media (`183 Session Progress`), plays the specific music/advertisement track, and seamlessly cuts over to the user-plane media once a `200 OK` is received from the called party.
 

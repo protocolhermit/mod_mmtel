@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/"
-                   xmlns:ats="http://www.huawei.com/ATS">
+                   xmlns:has="http://www.protocolhermit.com/HAS">
   <soapenv:Body>
-    <ats:UserDataResponse>
-      <ats:UserData>
+    <has:UserDataResponse>
+      <has:UserData>
         <xcap:MMTelServices xmlns:xcap="http://uri.etsi.org/ngn/params/xml/simservs/xcap"
                              xmlns:urn="urn:ietf:params:xml:ns:common-policy"
-                             xmlns:ext="http://www.huawei.com/IMS/ATS9900/extension">
+                             xmlns:ext="http://www.protocolhermit.com/IMS/HAS9900/extension">
 
           <xcap:complete-originating-identity-restriction>
             <xcap:originating-identity-presentation-restriction active="true">
@@ -51,7 +51,7 @@
           </ext:complete-distinctive-ringing>
 
         </xcap:MMTelServices>
-      </ats:UserData>
-    </ats:UserDataResponse>
+      </has:UserData>
+    </has:UserDataResponse>
   </soapenv:Body>
 </soapenv:Envelope>

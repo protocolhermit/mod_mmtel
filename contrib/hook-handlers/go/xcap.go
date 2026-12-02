@@ -1,5 +1,23 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// mod_mmtel - IMS MMTel / SCC AS module for FreeSWITCH
+// Copyright (C) 2026 Protocol Hermit <protocolhermit@gmail.com>
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
 // Package main implements namespace-aware XML parsing for the SOAP-wrapped
-// Huawei ATS9900 MMTelServices payload.
+// ProtocolHermit HAS9900 MMTelServices payload.
 package main
 
 import (
@@ -10,10 +28,10 @@ import (
 const (
 	nsXCAP = "http://uri.etsi.org/ngn/params/xml/simservs/xcap"
 	nsURN  = "urn:ietf:params:xml:ns:common-policy"
-	nsExt  = "http://www.huawei.com/IMS/ATS9900/extension"
+	nsExt  = "http://www.protocolhermit.com/IMS/HAS9900/extension"
 )
 
-// Node is a generic, namespace-aware XML tree. The Huawei ATS9900 schema is
+// Node is a generic, namespace-aware XML tree. The ProtocolHermit HAS9900 schema is
 // vendor-controlled and churns without this project's involvement (spec 1),
 // so this parses into a generic tree searched by (namespace, local-name)
 // rather than into fixed per-element structs -- the same reason
@@ -85,7 +103,7 @@ func (n *Node) FindAll(space, local string) []Node {
 	return out
 }
 
-// Text returns n's trimmed character content. The Huawei sample document
+// Text returns n's trimmed character content. The ProtocolHermit sample document
 // uses "?" as a WSDL-template placeholder for an unset field (spec 7.3) --
 // treated as absent, not as the literal string "?".
 func Text(n *Node) string {

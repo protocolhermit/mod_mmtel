@@ -1029,7 +1029,7 @@ Hook points: `ON_INVITE` (before Sh), `PRE_ROUTING`, `PRE_ANSWER`, `ON_RESPONSE`
 | `hook_breaker_trips_and_recovers` | 3 failures → breaker open → cooldown → half-open | `closed -> open`, `breaker-open` short-circuit (no HTTP attempt), `open -> half-open` | HTTP attempts stop while open; resume after cooldown |
 | `hook_on_invite_no_userdata` | `ON_INVITE` on | request has **no** `user_data` yet | POST before the Sh UDR |
 | `hook_on_invite_reject_skips_hss` | `ON_INVITE` REJECT | 486 and **0** Sh UDR | no `app=16777217` in the pcap |
-| `hook_pre_answer_has_userdata` | `PRE_ANSWER` | `user_data` and `"vendor":"HUAWEI"` present | POST after the UDA |
+| `hook_pre_answer_has_userdata` | `PRE_ANSWER` | `user_data` and `"vendor":"PROTOCOLHERMIT"` present | POST after the UDA |
 | `hook_multiple_points_ordered` | three points on | call completes; order ON_INVITE → PRE_ROUTING → PRE_ANSWER | three POSTs in order |
 | `hook_post_dial_fires` | `POST_DIAL` | worker logs `channel … already gone` (documented sandbox shape); call unaffected | ⟨call⟩ |
 | `hook_on_response_fires` | `ON_RESPONSE` on a ringing call | `"hook_point":"ON_RESPONSE"`, `"dialog_state":"early"` | POST after the callee's `180` |

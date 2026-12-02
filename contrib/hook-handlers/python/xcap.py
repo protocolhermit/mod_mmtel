@@ -1,4 +1,22 @@
-"""Namespace-aware traversal over the Huawei ATS9900 SOAP envelope (lxml).
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# mod_mmtel - IMS MMTel / SCC AS module for FreeSWITCH
+# Copyright (C) 2026 Protocol Hermit <protocolhermit@gmail.com>
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+"""Namespace-aware traversal over the ProtocolHermit HAS9900 SOAP envelope (lxml).
 
 The schema is vendor-controlled and churns without this project's involvement
 (design spec 1), so elements are looked up by (namespace, local-name) via
@@ -10,10 +28,10 @@ from lxml import etree
 
 NS = {
     "soapenv": "http://schemas.xmlsoap.org/soap/envelope/",
-    "ats": "http://www.huawei.com/ATS",
+    "has": "http://www.protocolhermit.com/HAS",
     "xcap": "http://uri.etsi.org/ngn/params/xml/simservs/xcap",
     "urn": "urn:ietf:params:xml:ns:common-policy",
-    "ext": "http://www.huawei.com/IMS/ATS9900/extension",
+    "ext": "http://www.protocolhermit.com/IMS/HAS9900/extension",
 }
 
 
@@ -42,7 +60,7 @@ def findall(node, path):
 
 
 def text(node) -> str:
-    """Trimmed character content. The Huawei sample document uses "?" as a
+    """Trimmed character content. The ProtocolHermit sample document uses "?" as a
     WSDL-template placeholder for an unset field (spec 7.3) -- treated as
     absent, not as the literal string "?"."""
     if node is None or node.text is None:

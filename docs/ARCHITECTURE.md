@@ -261,7 +261,7 @@ Observability: `mmtel ha probe` forces a probe; `mmtel status` reports
 | **One file per concern** | Small, reviewable units; TDD per sub-project. | More files; cross-cutting flows (the pipeline) span many of them. |
 | **Emergency/MPS bypass barring by default** | Regulatory: priority calls must not be blocked by subscriber barring. | Operators must *opt in* to charge emergency (`charge="true"`). |
 | **STIR verstat non-blocking** | A verification failure stamps `mmtel_verstat` but does not drop the call. | Terminating-UE verstat delivery into P-Asserted-Identity is deferred (privacy coordination with OIR/TIR). |
-| **External policy via HTTP/JSON hook** | Vendor schema knowledge (Huawei ATS9900 Sh extensions) leaves C entirely — mod_mmtel forwards raw XML + call context and executes the structured plan an external handler returns; see [`HSS_UDA_MMTEL_XML.md`](HSS_UDA_MMTEL_XML.md) §7. | A new network dependency in the call path at three synchronous pipeline points, bounded by `timeout_ms`, a per-point circuit breaker, and a configurable fail-policy (`FAIL_OPEN` default). |
+| **External policy via HTTP/JSON hook** | Vendor schema knowledge (ProtocolHermit HAS9900 Sh extensions) leaves C entirely — mod_mmtel forwards raw XML + call context and executes the structured plan an external handler returns; see [`HSS_UDA_MMTEL_XML.md`](HSS_UDA_MMTEL_XML.md) §7. | A new network dependency in the call path at three synchronous pipeline points, bounded by `timeout_ms`, a per-point circuit breaker, and a configurable fail-policy (`FAIL_OPEN` default). |
 
 ---
 
@@ -393,5 +393,4 @@ Configuration parameters for the live-update system are documented in
 - [CONFIGURATION.md](CONFIGURATION.md) — every `mmtel.conf` / `diameter.conf` parameter.
 - [INSTALLATION.md](INSTALLATION.md) — build, install, and commissioning.
 - [`../mmtel.md`](../mmtel.md) — original technical spec + supplementary-service matrix (TS 24.6xx mapping).
-- [`../HANDOFF.md`](../HANDOFF.md) — sub-project (SP1–SP12) implementation history.
 - mod_diameter: [`../../mod_diameter/docs/mod_diameter_guide.md`](../../mod_diameter/docs/mod_diameter_guide.md).

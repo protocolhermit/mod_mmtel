@@ -1,3 +1,21 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// mod_mmtel - IMS MMTel / SCC AS module for FreeSWITCH
+// Copyright (C) 2026 Protocol Hermit <protocolhermit@gmail.com>
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
 // JSON contract types tests (contract.go).
 package main
 
@@ -31,7 +49,7 @@ const specExampleRequest = `{
     }
   },
   "user_data": {
-    "vendor": "HUAWEI",
+    "vendor": "PROTOCOLHERMIT",
     "raw_xml": "<soapenv:Envelope ...>...</soapenv:Envelope>"
   }
 }`
@@ -56,7 +74,7 @@ func TestHookRequestUnmarshalMatchesSpecExample(t *testing.T) {
 	if req.CallContext.ChannelVars["mmtel_dn_set"] != "delhi" {
 		t.Errorf("channel_vars[mmtel_dn_set] = %q", req.CallContext.ChannelVars["mmtel_dn_set"])
 	}
-	if req.UserData == nil || req.UserData.Vendor != "HUAWEI" {
+	if req.UserData == nil || req.UserData.Vendor != "PROTOCOLHERMIT" {
 		t.Errorf("user_data.vendor = %+v", req.UserData)
 	}
 }

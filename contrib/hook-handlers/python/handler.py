@@ -1,6 +1,24 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# mod_mmtel - IMS MMTel / SCC AS module for FreeSWITCH
+# Copyright (C) 2026 Protocol Hermit <protocolhermit@gmail.com>
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
 """Reference HTTP handler for the mod_mmtel external policy hook (design spec 7).
 
-Reads the raw Huawei Sh UDA XML forwarded verbatim by mod_mmtel, evaluates
+Reads the raw ProtocolHermit Sh UDA XML forwarded verbatim by mod_mmtel, evaluates
 the three demonstrated use cases with real namespace-aware XML parsing
 (lxml), and returns an ActionPlan. Unlike tests/peer/hook_peer.py -- a
 canned-response stub for integration tests that does no XML parsing -- this
