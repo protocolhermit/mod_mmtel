@@ -3,7 +3,7 @@
 FreeSWITCH module acting as an IMS MMTel AS (control plane, bypass media):
 ProtocolHermit-style number analysis (multi DN-set, call-source ⊕ P-Access-Network-Info
 location resolution, O(1) lookup at 100k+ DNs), Sh subscriber profiles via
-[mod_diameter](../mod_diameter) with Redis caching, supplementary services
+[mod_diameter](https://github.com/protocolhermit/mod_diameter) with Redis caching, supplementary services
 (CDIV, OIP/OIR, barring/ACR), session-based Ro online charging, and
 SRVCC variants (reverse, emergency/EATF, video, alerting-phase).
 
@@ -12,7 +12,7 @@ See `docs/ARCHITECTURE.md` and `docs/FEATURES.md` for the design.
 ## Dependencies
 
     sudo apt-get install -y libhiredis-dev libcurl4-openssl-dev redis-server sipp
-    # plus mod_diameter built and installed (sibling repo)
+    # plus mod_diameter built and installed (sibling repo: https://github.com/protocolhermit/mod_diameter)
 
 ## Build and Install
 
