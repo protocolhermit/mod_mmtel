@@ -1,4 +1,22 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# mod_mmtel - IMS MMTel / SCC AS module for FreeSWITCH
+# Copyright (C) 2026 Protocol Hermit <protocolhermit@gmail.com>
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
 # One routed+charged call under valgrind; fail if a loss record blames mod_mmtel code.
 set -u
 DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -219,8 +237,8 @@ $FS_CLI -x "hupall NORMAL_CLEARING" >/dev/null 2>&1; sleep 2
 # Async paths: ON_RESPONSE/POST_DIAL run off the worker pool, not inline with
 # call setup. Give them a longer timeout than PRE_ROUTING's 50ms so hook_peer's
 # "hang" mode (4s sleep) fits inside it for the vanished-channel case below.
-sqlite3 "$CFG_DB" "INSERT OR REPLACE INTO cfg_hook (point, enabled, url, vendor, timeout_ms, connect_timeout_ms) VALUES ('ON_RESPONSE', 1, 'http://127.0.0.1:8088/hook', 'HUAWEI', 8000, 3000);"
-sqlite3 "$CFG_DB" "INSERT OR REPLACE INTO cfg_hook (point, enabled, url, vendor, timeout_ms, connect_timeout_ms) VALUES ('POST_DIAL', 1, 'http://127.0.0.1:8088/hook', 'HUAWEI', 8000, 3000);"
+sqlite3 "$CFG_DB" "INSERT OR REPLACE INTO cfg_hook (point, enabled, url, vendor, timeout_ms, connect_timeout_ms) VALUES ('ON_RESPONSE', 1, 'http://127.0.0.1:8088/hook', 'PROTOCOLHERMIT', 8000, 3000);"
+sqlite3 "$CFG_DB" "INSERT OR REPLACE INTO cfg_hook (point, enabled, url, vendor, timeout_ms, connect_timeout_ms) VALUES ('POST_DIAL', 1, 'http://127.0.0.1:8088/hook', 'PROTOCOLHERMIT', 8000, 3000);"
 $FS_CLI -x "mmtel reload" >/dev/null 2>&1; sleep 2
 # Normal async success path: job malloc/free lifecycle end to end.
 printf 'SEQUENTIAL\n+911140445001;+911140445007;3000;term\n' > /tmp/mm_fs/uac_hook_async1.csv

@@ -1,4 +1,22 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# mod_mmtel - IMS MMTel / SCC AS module for FreeSWITCH
+# Copyright (C) 2026 Protocol Hermit <protocolhermit@gmail.com>
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
 # Integration suite for mod_mmtel. Usage: run_integration.sh [scenario ...]
 set -u
 FS_CLI=/usr/local/freeswitch/bin/fs_cli
@@ -24,7 +42,7 @@ expect_hook() { if grep -qE "$1" "$HOOK_LOG"; then PASS=$((PASS+1)); echo "PASS:
                 else FAIL=$((FAIL+1)); echo "FAIL: $2 (missing: $1)"; fi; }
 # Turns a hook point on against the sandbox's seeded cfg_hook row and picks up the change
 # via the unconditional-rebuild path ("mmtel reload"), matching scenario_config's pattern.
-enable_hook() { sqlite3 "$CFG_DB" "UPDATE cfg_hook SET enabled=1, url='http://127.0.0.1:8088/hook', vendor='HUAWEI' WHERE point='$1';"
+enable_hook() { sqlite3 "$CFG_DB" "UPDATE cfg_hook SET enabled=1, url='http://127.0.0.1:8088/hook', vendor='PROTOCOLHERMIT' WHERE point='$1';"
                 expect_api "mmtel reload" "\+OK reloaded" "hook config for $1 reloaded"; }
 disable_hooks() { sqlite3 "$CFG_DB" "UPDATE cfg_hook SET enabled=0;"; api "mmtel reload" >/dev/null; }
 start_redis() { redis-cli -p $REDIS_PORT shutdown nosave 2>/dev/null; sleep 0.5; redis-server --port $REDIS_PORT --save '' --appendonly no >/tmp/mm_fs/redis.log 2>&1 & REDIS_PID=$!; sleep 1; }
@@ -1802,10 +1820,10 @@ scenario_roam_pipe() {
 }
 
 scenario_roam_route() {
-	start_redis; start_fs
+	start_redis; start_peer normal; start_fs
 	call 9170 2
 	expect_log "MM_ROAM egress route=sofia/gateway/vplmn-a-brk/ target=\+911140445001" "LBO breakout route applied on the egress originate"
-	stop_fs; stop_redis
+	stop_fs; stop_peer; stop_redis
 }
 
 scenario_stir_spam_emerg() {
@@ -2557,7 +2575,7 @@ scenario_hook_fail_closed() {
 scenario_hook_fail_closed_rejected_on_event_bound_point() {
 	gen_dnfile
 	start_redis; start_peer normal; start_fs
-	sqlite3 "$CFG_DB" "INSERT OR REPLACE INTO cfg_hook (point, enabled, url, vendor, fail_policy) VALUES ('ON_RESPONSE', 1, 'http://127.0.0.1:8088/hook', 'HUAWEI', 'closed');"
+	sqlite3 "$CFG_DB" "INSERT OR REPLACE INTO cfg_hook (point, enabled, url, vendor, fail_policy) VALUES ('ON_RESPONSE', 1, 'http://127.0.0.1:8088/hook', 'PROTOCOLHERMIT', 'closed');"
 	expect_api "mmtel reload" \
 		"\-ERR reload failed \(cfg_hook ON_RESPONSE: fail_policy=closed is not supported at this hook point" \
 		"fail_policy=closed on ON_RESPONSE is rejected at load, not silently accepted"
@@ -2635,7 +2653,7 @@ scenario_hook_breaker_trips_and_recovers() {
 scenario_hook_on_invite_no_userdata() {
 	gen_dnfile
 	start_redis; start_peer normal; start_hook_peer continue; start_fs
-	sqlite3 "$CFG_DB" "INSERT OR REPLACE INTO cfg_hook (point, enabled, url, vendor) VALUES ('ON_INVITE', 1, 'http://127.0.0.1:8088/hook', 'HUAWEI');"
+	sqlite3 "$CFG_DB" "INSERT OR REPLACE INTO cfg_hook (point, enabled, url, vendor) VALUES ('ON_INVITE', 1, 'http://127.0.0.1:8088/hook', 'PROTOCOLHERMIT');"
 	expect_api "mmtel reload" "\+OK reloaded" "ON_INVITE hook config reloaded"
 	run_uac "+911140445001" "+911140445007" 3000 term
 	expect_rc $? "ON_INVITE enabled: call still completes (CONTINUE plan)"
@@ -2652,7 +2670,7 @@ scenario_hook_on_invite_no_userdata() {
 scenario_hook_on_invite_reject_skips_hss() {
 	gen_dnfile
 	start_redis; start_peer normal; start_hook_peer reject; start_fs
-	sqlite3 "$CFG_DB" "INSERT OR REPLACE INTO cfg_hook (point, enabled, url, vendor) VALUES ('ON_INVITE', 1, 'http://127.0.0.1:8088/hook', 'HUAWEI');"
+	sqlite3 "$CFG_DB" "INSERT OR REPLACE INTO cfg_hook (point, enabled, url, vendor) VALUES ('ON_INVITE', 1, 'http://127.0.0.1:8088/hook', 'PROTOCOLHERMIT');"
 	expect_api "mmtel reload" "\+OK reloaded" "ON_INVITE hook config reloaded"
 	run_uac "+911140445001" "+911140445007" 0 term uac_expect_486.xml
 	expect_rc $? "ON_INVITE REJECT: caller sees the handler's 486"
@@ -2668,13 +2686,13 @@ scenario_hook_on_invite_reject_skips_hss() {
 scenario_hook_pre_answer_has_userdata() {
 	gen_dnfile
 	start_redis; start_peer normal; start_hook_peer continue; start_fs
-	sqlite3 "$CFG_DB" "INSERT OR REPLACE INTO cfg_hook (point, enabled, url, vendor) VALUES ('PRE_ANSWER', 1, 'http://127.0.0.1:8088/hook', 'HUAWEI');"
+	sqlite3 "$CFG_DB" "INSERT OR REPLACE INTO cfg_hook (point, enabled, url, vendor) VALUES ('PRE_ANSWER', 1, 'http://127.0.0.1:8088/hook', 'PROTOCOLHERMIT');"
 	expect_api "mmtel reload" "\+OK reloaded" "PRE_ANSWER hook config reloaded"
 	run_uac "+911140445001" "+911140445007" 3000 term
 	expect_rc $? "PRE_ANSWER enabled: call still completes (CONTINUE plan)"
 	expect_hook '"hook_point":"PRE_ANSWER"' "request carries the firing hook point"
 	expect_hook '"user_data"' "user_data present -- the Sh dip already happened by PRE_ANSWER"
-	expect_hook '"vendor":"HUAWEI"' "user_data carries the configured vendor"
+	expect_hook '"vendor":"PROTOCOLHERMIT"' "user_data carries the configured vendor"
 	disable_hooks
 	stop_fs; stop_hook_peer; stop_peer; stop_redis
 }
@@ -2682,8 +2700,8 @@ scenario_hook_pre_answer_has_userdata() {
 scenario_hook_multiple_points_ordered() {
 	gen_dnfile
 	start_redis; start_peer normal; start_hook_peer continue; start_fs
-	sqlite3 "$CFG_DB" "INSERT OR REPLACE INTO cfg_hook (point, enabled, url, vendor) VALUES ('ON_INVITE', 1, 'http://127.0.0.1:8088/hook', 'HUAWEI');"
-	sqlite3 "$CFG_DB" "INSERT OR REPLACE INTO cfg_hook (point, enabled, url, vendor) VALUES ('PRE_ANSWER', 1, 'http://127.0.0.1:8088/hook', 'HUAWEI');"
+	sqlite3 "$CFG_DB" "INSERT OR REPLACE INTO cfg_hook (point, enabled, url, vendor) VALUES ('ON_INVITE', 1, 'http://127.0.0.1:8088/hook', 'PROTOCOLHERMIT');"
+	sqlite3 "$CFG_DB" "INSERT OR REPLACE INTO cfg_hook (point, enabled, url, vendor) VALUES ('PRE_ANSWER', 1, 'http://127.0.0.1:8088/hook', 'PROTOCOLHERMIT');"
 	enable_hook PRE_ROUTING
 	run_uac "+911140445001" "+911140445007" 3000 term
 	expect_rc $? "all three points enabled: call still completes (CONTINUE plan)"
@@ -2705,7 +2723,7 @@ scenario_hook_multiple_points_ordered() {
 scenario_hook_post_dial_fires() {
 	gen_dnfile
 	start_redis; start_peer normal; start_hook_peer continue; start_fs
-	sqlite3 "$CFG_DB" "INSERT OR REPLACE INTO cfg_hook (point, enabled, url, vendor) VALUES ('POST_DIAL', 1, 'http://127.0.0.1:8088/hook', 'HUAWEI');"
+	sqlite3 "$CFG_DB" "INSERT OR REPLACE INTO cfg_hook (point, enabled, url, vendor) VALUES ('POST_DIAL', 1, 'http://127.0.0.1:8088/hook', 'PROTOCOLHERMIT');"
 	expect_api "mmtel reload" "\+OK reloaded" "POST_DIAL hook config reloaded"
 	run_uac "+911140445001" "+911140445007" 3000 term
 	expect_rc $? "POST_DIAL enabled: call still completes normally"
@@ -2739,7 +2757,7 @@ scenario_hook_post_dial_fires() {
 scenario_hook_on_response_fires() {
 	gen_dnfile
 	start_redis; start_peer normal; start_hook_peer continue; start_fs
-	sqlite3 "$CFG_DB" "INSERT OR REPLACE INTO cfg_hook (point, enabled, url, vendor) VALUES ('ON_RESPONSE', 1, 'http://127.0.0.1:8088/hook', 'HUAWEI');"
+	sqlite3 "$CFG_DB" "INSERT OR REPLACE INTO cfg_hook (point, enabled, url, vendor) VALUES ('ON_RESPONSE', 1, 'http://127.0.0.1:8088/hook', 'PROTOCOLHERMIT');"
 	expect_api "mmtel reload" "\+OK reloaded" "ON_RESPONSE hook config reloaded"
 	# +911140445001 (the generic "answer_all" callee stand-in) answers
 	# instantly -- no early dialog, so CHANNEL_PROGRESS never fires for it.
@@ -2796,7 +2814,7 @@ scenario_hook_async_never_blocks_event_thread() {
 	gen_dnfile
 	start_redis; start_peer normal; start_fs
 	disable_hooks
-	sqlite3 "$CFG_DB" "INSERT OR REPLACE INTO cfg_hook (point, enabled, url, vendor, timeout_ms, connect_timeout_ms) VALUES ('ON_RESPONSE', 1, 'http://127.0.0.1:8088/hook', 'HUAWEI', 8000, 3000);"
+	sqlite3 "$CFG_DB" "INSERT OR REPLACE INTO cfg_hook (point, enabled, url, vendor, timeout_ms, connect_timeout_ms) VALUES ('ON_RESPONSE', 1, 'http://127.0.0.1:8088/hook', 'PROTOCOLHERMIT', 8000, 3000);"
 	expect_api "mmtel reload" "\+OK reloaded" "hung-handler ON_RESPONSE config reloaded"
 	start_hook_peer hang
 
@@ -2842,7 +2860,7 @@ scenario_hook_async_never_blocks_event_thread() {
 scenario_hook_async_survives_vanished_channel() {
 	gen_dnfile
 	start_redis; start_peer normal; start_hook_peer continue; start_fs
-	sqlite3 "$CFG_DB" "INSERT OR REPLACE INTO cfg_hook (point, enabled, url, vendor) VALUES ('POST_DIAL', 1, 'http://127.0.0.1:8088/hook', 'HUAWEI');"
+	sqlite3 "$CFG_DB" "INSERT OR REPLACE INTO cfg_hook (point, enabled, url, vendor) VALUES ('POST_DIAL', 1, 'http://127.0.0.1:8088/hook', 'PROTOCOLHERMIT');"
 	expect_api "mmtel reload" "\+OK reloaded" "POST_DIAL hook config reloaded"
 
 	local i

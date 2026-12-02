@@ -19,7 +19,7 @@ received 200 OK):
 Root cause: with `bypass_media=true` signal-bridge, the a-leg's 200 OK is
 generated/relayed inside the bridge machinery, where per-channel response
 header injection does not apply. This is the same signal-bridge constraint
-that made phase-1's CCR-Terminate hard (HANDOFF Task 13) — mod_mmtel does not
+that made phase-1's CCR-Terminate hard — mod_mmtel does not
 own the response path in this architecture.
 
 **Decision (user-approved):** defer TIP/TIR to a later sub-project (the

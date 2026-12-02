@@ -1,4 +1,22 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# mod_mmtel - IMS MMTel / SCC AS module for FreeSWITCH
+# Copyright (C) 2026 Protocol Hermit <protocolhermit@gmail.com>
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
 # Print the SIP ladder, Diameter exchange and policy-hook HTTP requests of a sandbox pcap.
 # Usage: pcap_summary.sh file.pcap
 # Ports: SIP 5061-5065 (sipp), 5075 (reg), 5080 (isc), 5081 (i2-msc), 5090 (term/S-CSCF stand-in);

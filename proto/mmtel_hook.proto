@@ -1,10 +1,26 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// mod_mmtel - IMS MMTel / SCC AS module for FreeSWITCH
+// Copyright (C) 2026 Protocol Hermit <protocolhermit@gmail.com>
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
 // mmtel_hook.proto — normative schema for mod_mmtel's external policy hook.
 //
 // STATUS: NOT COMPILED BY THE v1 BUILD. mod_mmtel's Makefile does not invoke
 // protoc on this file, and no generated code from it is linked into
-// mod_mmtel.so. v1 ships HTTP/JSON only (see "Decisions" table,
-// docs/superpowers/specs/2026-08-15-mmtel-external-policy-hook-design.md
-// §2): there is no usable C gRPC library — upstream gRPC has no
+// mod_mmtel.so. v1 ships HTTP/JSON only (see docs/HOOK_HANDLER_GUIDE.md): there is no usable C gRPC library — upstream gRPC has no
 // first-class C API — so a gRPC driver would mean embedding C++ or a shim
 // into a pure-C FreeSWITCH module. libcurl is already a system dependency
 // and finally pays down a debt deferred three times (STIR x5u, xml_curl,
@@ -47,9 +63,7 @@
 // oneof — that flattened shape reads better hand-written, which is what
 // handler authors actually do. See mm_hook_json.c / mm_hook_plan.c for the
 // C-side parse/build. FEATURES.md §3.24 covers configuration; the full
-// request/response JSON example lives in the design spec,
-// docs/superpowers/specs/2026-08-15-mmtel-external-policy-hook-design.md
-// §4.1-4.2.
+// request/response JSON example lives in docs/HOOK_HANDLER_GUIDE.md.
 
 syntax = "proto3";
 package mmtel.hook.v1;

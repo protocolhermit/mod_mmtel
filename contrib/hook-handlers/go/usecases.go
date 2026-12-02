@@ -1,3 +1,21 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// mod_mmtel - IMS MMTel / SCC AS module for FreeSWITCH
+// Copyright (C) 2026 Protocol Hermit <protocolhermit@gmail.com>
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
 // Builds ActionPlan actions for the three reference use cases: OIR
 // (originating-identity-presentation-restriction), billing/CDR-tagging, and
 // distinctive ringing. Each function implements spec 7.2's use case description
@@ -31,7 +49,7 @@ func CallerSIPURI(ctx CallContext) string {
 // is xcap:complete-originating-identity-restriction ->
 // xcap:originating-identity-presentation-restriction[@active] ->
 // xcap:default-behaviour == "presentation-restricted" -- there is no
-// <CustomOIR> element in the Huawei payload.
+// <CustomOIR> element in the ProtocolHermit payload.
 func BuildOIRActions(services *Node, ctx CallContext) []Action {
 	restrict := services.Find(nsXCAP, "complete-originating-identity-restriction")
 	if restrict == nil {

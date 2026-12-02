@@ -1,3 +1,21 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// mod_mmtel - IMS MMTel / SCC AS module for FreeSWITCH
+// Copyright (C) 2026 Protocol Hermit <protocolhermit@gmail.com>
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
 // HTTP handler and entrypoint tests.
 package main
 
@@ -12,7 +30,7 @@ import (
 
 func fixtureXML(t *testing.T) string {
 	t.Helper()
-	b, err := os.ReadFile("testdata/huawei_sample.xml")
+	b, err := os.ReadFile("testdata/protocolhermit_sample.xml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +54,7 @@ func TestHandleFullPlanFromFixture(t *testing.T) {
 			ServedIMPU: "sip:+911123456789@ims.example",
 			Headers:    map[string]string{"P-Asserted-Identity": "<sip:+919876543210@ims.example>"},
 		},
-		UserData: &UserData{Vendor: "HUAWEI", RawXML: fixtureXML(t)},
+		UserData: &UserData{Vendor: "PROTOCOLHERMIT", RawXML: fixtureXML(t)},
 	}
 	b, _ := json.Marshal(req)
 	rec := postJSON(t, string(b))
@@ -77,7 +95,7 @@ func TestHandleNoUserDataReturnsEmptyArrayNotNull(t *testing.T) {
 
 func TestHandleMalformedXMLReturnsEmptyPlanNotError(t *testing.T) {
 	body := `{"hook_point":"PRE_ROUTING","hook_version":1,"call_context":{},` +
-		`"user_data":{"vendor":"HUAWEI","raw_xml":"<not-xml"}}`
+		`"user_data":{"vendor":"PROTOCOLHERMIT","raw_xml":"<not-xml"}}`
 	rec := postJSON(t, body)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
