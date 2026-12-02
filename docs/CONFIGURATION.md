@@ -117,13 +117,15 @@ repeating child element (`cfg_emergency_number`, `cfg_wildcard`, etc. — see
 is a populated example covering every section below; every SQL snippet in
 this document is a fragment of it and is verified to load standalone.
 
-**Section presence.** A section (`settings`, `media`, `conference`,
-`registration`, `identity`, `emergency`, `priority`, `roaming`,
-`lawful-intercept`, `stir`, `im-ssf`) is "present" — the equivalent of the XML
-element existing — only if `cfg_section.enabled = 1` for that section name.
-`enabled = 0` **or a missing row** are both equivalent to omitting the XML
-element entirely: the section is inert, exactly as it was when absent from
-`mmtel.conf`.
+**Section presence.** For `emergency`, `priority`, `roaming`,
+`lawful-intercept`, `stir`, `im-ssf`, `ics` and `hook`, the section is
+"present" — the equivalent of the XML element existing — only if
+`cfg_section.enabled = 1`. `enabled = 0` **or a missing row** make the section
+inert (for `stir`, only `mode` and `cert-cache-ttl` are read). The sections
+`settings`, `media`, `conference`, `registration` and `identity` do **not**
+consult the switch: their `cfg_param` rows are always read. Set the switch to
+`1` for every section you use regardless. See
+[DB_CONFIGURATION.md §3.2](DB_CONFIGURATION.md#32-section-switches--cfg_section).
 
 **Dotted-name flattening.** A parameter that used to be a nested XML
 attribute (rather than a top-level `<param>`) is flattened into `cfg_param`
@@ -174,6 +176,8 @@ not part of the `settings` database section.
 | Param | Type | Default | Purpose |
 |-------|------|---------|---------|
 | `scscf-gateway` | string | *(none — required)* | **Required.** Sofia gateway name used to route the leg back to the S-CSCF after MMTel processing. |
+| `cs-gateway` | string | `""` | Sofia gateway for CS origination (T-ADS, [FEATURES.md §3.22](FEATURES.md#322-ics-t-ads--i2gm-cs-origination)). Unset disables T-ADS. |
+| `ccbs-recall-window` | int (s) | `3600` | How long a CCBS registration stays valid for the recall. |
 | `profile-cache-ttl` | int (s) | `300` | TTL for a subscriber profile cached in Redis after an Sh fetch. |
 | `max-diversions` | int | `5` | Max chained call-diversion (CDIV) hops before the loop is broken (loop-prevention per TS 24.604). |
 | `no-reply-timer` | int (s) | `20` | No-reply timeout for CFNR / no-answer forwarding. |
@@ -267,7 +271,7 @@ child `<db>` with the following attributes:
 |------------------|------|---------|---------|
 | `dsn` | string | *(required)* | `switch_cache_db` DSN: `sqlite:///absolute/path` or `odbc://dsn:user:pass`. |
 | `poll-interval` | int (s) | `30` | How often the sync thread polls `na_config.revision` for changes. Set to `0` to disable polling (subscriber-only mode); the subscriber still wakes the thread when a message arrives. |
-| `debounce-ms` | int (ms) | `1000` | Collapse a burst of invalidation signals into one rebuild. A signal (poll or pub/sub) arms a timer; subsequent signals within the window extend it. The rebuild fires once the window expires. |
+| `debounce-ms` | int (ms) | `1000` | Collapse a burst of invalidation signals into one rebuild. The first signal (poll or pub/sub) arms a timer; later signals inside the window do **not** extend it (leading-edge window, so a steady stream cannot starve the rebuild). The rebuild fires when the window expires. |
 | `channel` | string | `mmtel:na:invalidate` | Parsed for backward compatibility but **vestigial**: the sync thread only subscribes to the merged `<config>` channel (see §1, default `mmtel:invalidate`). Publishing here no longer speeds anything up — see the note below. |
 
 > The sync thread's Redis subscription was consolidated onto the single
@@ -324,7 +328,7 @@ key tables are:
 |-------|---------|
 | `na_config` | Global config row: `default_dn_set_id`, `global_plan_id`, `revision`. |
 | `na_plan` | Named numbering plan; `fallback_plan_id` chains plans when no rule matches (depth ≤ 4, cycles rejected at build time). |
-| `na_plan_rule` | One rule per row: `direction` (0=both, 1=calling, 2=called), `match_mode` (2=plain regex, 3=substitute), `match_expr`, `replace_tpl`, `category`, `priority`, `seq`. Rules are evaluated `priority DESC, seq ASC`; first match wins. |
+| `na_plan_rule` | One rule per row: `direction` (0=both, 1=calling, 2=called), `match_mode` (1=literal, 2=plain regex, 3=substitute), `match_expr`, `replace_tpl`, `category`, `priority`, `seq`. Rules are evaluated `priority DESC, seq ASC`; first match wins. |
 | `na_dn_set` | Named DN-set linked to a plan. |
 | `na_dn_entry` | DN membership entry: `match_type` 1=exact, 2=prefix, 3=range, 4=regex. |
 | `na_dn_entry_attr` | Per-entry key/value metadata, surfaced as `mmtel_meta_<key>` channel variables on a match. |
@@ -361,6 +365,7 @@ selected plan, the engine follows `na_plan.fallback_plan_id` (up to 4 hops).
 
 | `match_mode` value | Meaning |
 |--------------------|---------|
+| 1 | Literal equality — no regex is compiled |
 | 2 | Plain PCRE match (no substitution) |
 | 3 | PCRE match with backreference substitution (`replace_tpl`, e.g. `+$1`) |
 
@@ -847,13 +852,30 @@ Runtime results land in channel variables: `${diameter_result}`,
 
 ## 4. Reload & validation checklist
 
-1. Edit `mmtel.conf` / `diameter.conf` (or the included XML).
-2. `reloadxml` in `fs_cli`.
-3. `reload mod_mmtel` (and/or `reload mod_diameter`).
-4. Watch the log:
-   - `mmtel: config load failed: <reason>` → the **old** config is still live; fix and retry.
-   - Warnings (`extras ignored`, `no trust-store`, `cluster … no primary`) are non-fatal but worth checking.
-5. Common failure causes: missing `scscf-gateway`, a bad PCRE in a `<rule>`/`<pani-rule>`/`<wildcard>`, an unopenable `<dn file=>`, or an `<avp>` referencing an AVP not in the dictionary.
+**Database configuration** (everything except `mmtel.conf`'s bootstrap stub):
+
+1. Change the rows **and** bump `cfg_config.revision` in one transaction (the
+   portal does this for you).
+2. Wait up to `poll-interval` seconds, or run `fs_cli -x "mmtel cfg-sync"`
+   (reloads only if the revision rose) / `fs_cli -x "mmtel reload"` (forces).
+3. Check `fs_cli -x "mmtel status"` (`config: revision=…`, `sync: … last-error=…`)
+   and the log:
+   - `mmtel: configuration reloaded, revision A -> B` → applied.
+   - `-ERR … kept previous config` / `mmtel: sync failed …` → the **old**
+     config is still live; fix the data and bump the revision again.
+4. Common failure causes: missing `scscf-gateway`, a list table over its cap,
+   a bad PCRE in a `cfg_wildcard` row or a number-analysis rule, an invalid
+   `cfg_hook` row, or an unreachable number-analysis database (every config
+   reload rebuilds the number-analysis index too).
+
+Full walk-through: [DB_CONFIGURATION.md](DB_CONFIGURATION.md).
+
+**`mmtel.conf` bootstrap stub and `diameter.conf`** (XML):
+
+1. Edit the file, then `reloadxml` in `fs_cli`.
+2. `mmtel reload` re-reads the stub's DSNs and poll/debounce values; Redis
+   settings, `<ha>` and the sync channel need a module restart.
+3. `diameter.conf` changes: `reload mod_diameter`.
 
 ---
 
