@@ -27,3 +27,13 @@ __pycache__/
 tests/unit/test_profile_user_data
 tests/unit/test_ocs_result
 *_errors.log
+# local tooling / docs dirs
+docs/superpowers/
+.superpowers/
+.libs/
+.worktrees/
+# logs and libtool/shared-object artifacts (all folders)
+*.log
+*.so
+*.la
+HANDOFF.md
