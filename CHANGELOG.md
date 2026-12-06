@@ -16,5 +16,5 @@ First tagged release.
 - SRVCC variants (reverse, emergency/EATF, video, alerting-phase).
 - Emergency / MPS, identity extras, STIR/SHAKEN, roaming / LBO / RAVEL / TRF, and lawful interception (X1/X2/X3).
 - External policy/feature hook engine, configuration database with Redis-cached fallback, HA options.
-- Unit tests (`make test-unit`), a sipp-based integration suite and a valgrind leak gate.
+- Unit tests (`make test-unit`, plus `make test-unit-core` which needs no FreeSWITCH headers), a sipp-based integration suite and a valgrind leak gate.
 - GPL-3.0-or-later `LICENSE`, SPDX headers, contributing and security documents.
