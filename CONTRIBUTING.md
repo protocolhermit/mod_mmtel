@@ -5,7 +5,8 @@ Thanks for helping improve mod_mmtel.
 ## Getting set up
 
 ```bash
-make test-unit                    # unit tests; needs only a C compiler and make
+make test-unit-core               # unit tests that need only a C compiler (what CI runs)
+make test-unit                    # all unit tests; test_profile_user_data also needs FreeSWITCH headers
 make && make install              # needs FreeSWITCH headers, hiredis, libcurl (see README)
 tests/run_integration.sh          # full suite: needs redis-server, sipp and the mod_diameter test peer venv
 ```

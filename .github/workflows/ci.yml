@@ -8,4 +8,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Unit tests (no FreeSWITCH required)
-        run: make test-unit
+        run: make test-unit-core

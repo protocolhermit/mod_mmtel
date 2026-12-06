@@ -39,23 +39,13 @@ install: mod_mmtel.la
 clean:
 	$(LIBTOOL) --mode=clean rm -f mod_mmtel.la $(OBJS)
 
-test-unit: tests/unit/test_crc16 tests/unit/test_identity tests/unit/test_na_order \
-           tests/unit/test_na_trie tests/unit/test_na_ranges tests/unit/test_na_plan \
-           tests/unit/test_na_scope tests/unit/test_cfg_blob tests/unit/test_hook_plan \
-           tests/unit/test_hook_breaker tests/unit/test_pcv tests/unit/test_ocs_result \
-           tests/unit/test_profile_user_data
-	./tests/unit/test_crc16
-	./tests/unit/test_identity
-	./tests/unit/test_na_order
-	./tests/unit/test_na_trie
-	./tests/unit/test_na_ranges
-	./tests/unit/test_na_plan
-	./tests/unit/test_na_scope
-	./tests/unit/test_cfg_blob
-	./tests/unit/test_hook_plan
-	./tests/unit/test_hook_breaker
-	./tests/unit/test_pcv
-	./tests/unit/test_ocs_result
+# Unit tests that need only a C compiler (what CI runs); test_profile_user_data also needs FreeSWITCH headers.
+UNIT_CORE := test_crc16 test_identity test_na_order test_na_trie test_na_ranges test_na_plan test_na_scope test_cfg_blob test_hook_plan test_hook_breaker test_pcv test_ocs_result
+
+test-unit-core: $(addprefix tests/unit/,$(UNIT_CORE))
+	@for t in $(UNIT_CORE); do ./tests/unit/$$t || exit 1; done
+
+test-unit: test-unit-core tests/unit/test_profile_user_data
 	./tests/unit/test_profile_user_data
 
 # mm_profile.c's other FreeSWITCH/redis deps stay unresolved: the test never calls them
@@ -109,4 +99,4 @@ test-integration:
 	./tests/sql/test_live_update.sh
 	./tests/sql/test_cfg_live.sh
 
-.PHONY: install clean test-unit test-sql test-integration
+.PHONY: install clean test-unit test-unit-core test-sql test-integration
