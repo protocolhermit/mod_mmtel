@@ -499,6 +499,21 @@ INSERT INTO cfg_announcement (seq, id, file) VALUES
 > Announcement IDs `barred`, `acr`, `busy`, `unavailable` are the ones referenced by
 > the supplementary-service logic; `spam` (below) is referenced by STIR.
 
+#### Where media files come from, and what confines them
+
+mod_mmtel has no single `sound-root` setting. Instead each source of media has its own rule, depending on who
+controls the value:
+
+| Source | Who controls the value | What the module enforces | Your responsibility |
+|---|---|---|---|
+| **PRBT media-code** (`<personal-ringback>` in the subscriber profile) | the subscriber / self-care portal, so treat as untrusted | Accepted only as a `tone_stream://` URI, or as a bare code of `A-Z a-z 0-9 . _ -` with no `/` and no `..`, which resolves to `<prbt-media-dir>/<code>.wav`. `prbt-media-dir` therefore **is the sound root for PRBT**. Everything else (`http://`, `shout://`, `shell_stream://`, absolute or relative paths) is rejected, logged as `MM_PRBT reject … unsafe`, and the call falls back to default ringback. | Keep `prbt-media-dir` a dedicated directory. The check is on the code, not on the file system: a symlink inside the directory that points elsewhere will be followed, so do not create any. |
+| **Announcements** (`cfg_announcement.file`) and **`ringback.tone`** | the operator (configuration database) | Used as written: a `tone_stream://` spec or any file path/scheme FreeSWITCH understands. No containment is applied because the value is trusted configuration. | Restrict write access to `cfg_announcement` / `cfg_param` (portal accounts, database file), and keep announcement files in a dedicated directory. |
+| **Hook `play_media_then_continue` target** | the external hook handler (HTTP) | Passed to `playback` unchanged. | Treat the hook endpoint as fully trusted: authenticate it, use TLS, and never relay values that originate from callers. See [HOOK_HANDLER_GUIDE.md](HOOK_HANDLER_GUIDE.md). |
+| **Recording/sink directories** (`media-sink-dir`, `lawful-intercept` sinks) | the operator | Write-only targets named by configuration. | Dedicated directories writable only by the FreeSWITCH user. |
+
+Rule of thumb: values a *subscriber or caller* can influence are validated by the module; values only an *operator
+or trusted handler* can set are used as given, so protect the places where they are set.
+
 ### 2.9 `conference` — ad-hoc conferencing (CONF)
 
 `cfg_param` rows under `section='conference'`.

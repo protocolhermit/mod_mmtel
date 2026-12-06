@@ -21,6 +21,17 @@ See `docs/ARCHITECTURE.md` and `docs/FEATURES.md` for the design.
 
 Load in `modules.conf.xml`: `<load module="mod_diameter"/>` then `<load module="mod_mmtel"/>`.
 
+## Security prerequisites
+
+- **Restrict who can send requests to the AS.** mod_mmtel trusts the identity, access-network, priority and
+  charging data the S-CSCF puts in the INVITE and does not authenticate callers, so apply a FreeSWITCH ACL
+  (`apply-inbound-acl`, list with `default="deny"`) to every inbound Sofia profile (`isc`, `i2-msc`, ...) that
+  allows only your S-CSCF / IBCF / MSC nodes, and firewall the SIP ports as well. Setup and verification:
+  [docs/INSTALLATION.md §8.3](docs/INSTALLATION.md#83-sip-profile-and-dialplan-isc-from-the-s-cscf).
+- **Media paths.** Subscriber-provisioned ringback codes are confined to `prbt-media-dir` (or `tone_stream://`);
+  operator-configured announcements and hook-returned media targets are trusted and used as given. See
+  [docs/CONFIGURATION.md §2.8](docs/CONFIGURATION.md#where-media-files-come-from-and-what-confines-them).
+
 ## Configuration
 
 Two sources. `mmtel.conf` is a bootstrap stub: Redis connectivity, the

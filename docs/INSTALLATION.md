@@ -127,7 +127,8 @@ getcap /usr/bin/tcpdump
 | HSS | Sh UDR/PNR (subscriber simservs) | realm + host agreed; route to it from `ConnectPeer` |
 | OCS | Ro CCR-I/U/T | realm + host agreed |
 | CDF | Rf ACR (optional) | |
-| S-CSCF | ISC | iFC pointing at the FreeSWITCH `isc` profile (§ 8.3) |
+| S-CSCF | ISC | iFC pointing at the FreeSWITCH `isc` profile (§ 8.3); its address goes in the `isc` ACL |
+| MSC Server | I2 / STN-SR (SRVCC) | its address goes in the `i2-msc` ACL (§ 8.3) |
 
 For a lab with none of these, skip to § 12: the test peer plays HSS+OCS.
 
@@ -423,7 +424,62 @@ S-CSCF (its name is the value of `scscf-gateway`):
 </profile>
 ```
 
-Restrict access to the profile's SIP port to the S-CSCF with an ACL/firewall.
+**Restrict who may send requests to the AS (required).** mod_mmtel trusts what the S-CSCF puts in the INVITE:
+the asserted identity, `P-Access-Network-Info`, priority/emergency indications, the direction and the charging
+context. The profile does not authenticate callers (`auth-calls` is `false`), so the **FreeSWITCH ACL is the access
+control**. Anything that can reach the SIP port can otherwise impersonate a subscriber, claim emergency/MPS
+priority (charging exemptions) or trigger SRVCC handovers. Define one network list per kind of peer, with
+`default="deny"`, and apply it to **every** Sofia profile that accepts requests from the network (`isc`, the MSC trunk
+`i2-msc`, and any other inbound profile you add):
+
+```xml
+<!-- autoload_configs/acl.conf.xml -->
+<configuration name="acl.conf" description="Network Lists">
+  <network-lists>
+    <!-- S-CSCF / IBCF nodes that may send ISC requests to the AS -->
+    <list name="scscf_nodes" default="deny">
+      <node type="allow" cidr="10.20.0.10/32"/>
+      <node type="allow" cidr="10.20.0.11/32"/>
+    </list>
+    <!-- MSC Servers that may use the I2 / STN-SR trunk -->
+    <list name="msc_nodes" default="deny">
+      <node type="allow" cidr="10.30.0.5/32"/>
+    </list>
+  </network-lists>
+</configuration>
+```
+
+```xml
+<!-- in each Sofia profile that accepts requests from the network -->
+<profile name="isc">
+  <settings>
+    <param name="apply-inbound-acl" value="scscf_nodes"/>
+    <!-- ... -->
+  </settings>
+</profile>
+<profile name="i2-msc">
+  <settings>
+    <param name="apply-inbound-acl" value="msc_nodes"/>
+    <!-- ... -->
+  </settings>
+</profile>
+```
+
+Requests from any other address are refused with `403 Forbidden` and logged as `Rejected by acl`; they never reach
+the dialplan or `mmtel_inbound`. Check the lists from `fs_cli` (`acl <ip> <list>` prints `true`/`false`), then
+restart the profile so it picks up `apply-inbound-acl`:
+
+```
+fs_cli> reloadacl
+fs_cli> acl 10.20.0.10 scscf_nodes     # true  (S-CSCF)
+fs_cli> acl 192.0.2.99 scscf_nodes     # false (anything else)
+fs_cli> sofia profile isc restart
+```
+
+An ACL only checks the source IP: also firewall the SIP ports (5080/5081 in the sandbox), use IPsec/TLS between the
+nodes where your core supports it, and keep the profiles on a management/core-facing interface. The ACL does not
+cover RTP. The lists belong to the AS side only: they do not restrict calls the AS originates toward the S-CSCF
+(`scscf-gateway`).
 
 Dialplan (`dialplan/isc.xml`, context `isc`): every ISC INVITE runs
 `mmtel_inbound` with the correct direction. Real S-CSCF deployments distinguish
@@ -538,6 +594,8 @@ After editing, **Apply** in the portal (or `fs_cli> mmtel cfg-sync`).
 | 7 | Numbering plan | portal → Number Analysis | at least one `na_plan` (+rules), one `na_dn_set`, and `na_config.global_plan_id`/`default_dn_set_id`; otherwise `mmtel_inbound` hangs up (`no config/number-analysis available`) |
 | 8 | Diameter realms/peers | `diameter.conf.xml` + freeDiameter file (static) | § 8.4 |
 | 9 | HSS has simservs for your test users | HSS (Sh `User-Data`) | see [HSS_UDA_MMTEL_XML.md](HSS_UDA_MMTEL_XML.md) |
+| 10 | `apply-inbound-acl` on every inbound Sofia profile | `sofia.conf.xml` + `acl.conf.xml` (static) | **production: required**; only legitimate S-CSCF / IBCF / MSC nodes may reach the AS (§ 8.3) |
+| 11 | `media.prbt-media-dir` and announcement files | portal → Media | a dedicated directory holding only the intended media, owned by the FreeSWITCH user, no symlinks pointing outside it (see [CONFIGURATION.md §2.8](CONFIGURATION.md#28-media--mrfp-media-prbt-announcements-ringback)) |
 
 ### 9.2 `settings` section (core behaviour)
 

@@ -791,7 +791,11 @@ integration is explicitly out of scope, per `mmtel.md` §3.3).
   SSRF, `shell_stream://` would be command execution, `..` would be path
   traversal).
   Rejection logs `MM_PRBT reject ... unsafe` and falls back to default
-  ringback; the call itself still completes.
+  ringback; the call itself still completes. `prbt-media-dir` is thus the
+  sound root for PRBT; see
+  [CONFIGURATION.md §2.8](CONFIGURATION.md#where-media-files-come-from-and-what-confines-them)
+  for how each media source (PRBT, announcements, hook targets) is confined and what
+  you must protect yourself.
 - Both RBT and PRBT extend `mm_anchor_needs()` — they need the full-media
   anchor to actually play early media on a real B2BUA leg.
 
