@@ -1,0 +1,11 @@
+name: ci
+on:
+  push:
+  pull_request:
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unit tests (no FreeSWITCH required)
+        run: make test-unit

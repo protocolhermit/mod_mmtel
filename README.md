@@ -800,3 +800,9 @@ data consistency relies on ops-configured Redis replication between the clusters
 **Accepted limitation:** in-flight anchored calls (node-local dialog/media state)
 drop on a hard node/DC failover — persistent state survives via Redis, but there is
 no mid-call dialog reconstruction.
+
+## Project
+
+[Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security policy](SECURITY.md)
+
+Licensed under GPL-3.0-or-later, see [LICENSE](LICENSE). Copyright (C) 2026 Protocol Hermit.
