@@ -648,7 +648,7 @@ write.
 | `REJECT` | Terminal | `code` (400–699), `reason` | `respond` with code + reason, then hangup. Use `REDIRECT` for 3xx, not this. |
 | `FORWARD` | Terminal | `target` | Sets `mmtel_hook_forward`; `mm_services_route()` prefers it over its own CDIV target (§7.2). |
 | `REDIRECT` | Terminal | `target`, `code` (default 302) | `redirect` app. |
-| `PLAY_MEDIA_THEN_CONTINUE` | Terminal | `media` (file path or `tone_stream://`) | Plays media, then the pipeline proceeds. |
+| `PLAY_MEDIA_THEN_CONTINUE` | Terminal | `media` (path relative to `hook-media-dir`, or `tone_stream://`) | Plays media, then the pipeline proceeds. Absolute paths, `..` and other schemes are refused (logged; call continues without playback). |
 | `ADD_HEADER` | No | `name`, `value` | `sip_h_<name>` channel variable — the same idiom `mm_services.c` itself uses, so hook-set headers behave identically to ones the pipeline sets. |
 | `MODIFY_HEADER` | No | `name`, and either `value` or (`regex`, `replace`) | `sip_rh_<name>`. Regex form runs PCRE against the header's current value. |
 | `REMOVE_HEADER` | No | `name` | `sip_rh_<name>` set empty. |

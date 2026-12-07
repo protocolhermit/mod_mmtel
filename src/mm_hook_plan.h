@@ -20,6 +20,7 @@
 
 #ifndef MM_HOOK_PLAN_H
 #define MM_HOOK_PLAN_H
+#include <stddef.h>
 
 /* Pure plan model + validation rules for the external policy hook.
  *
@@ -115,6 +116,8 @@ int             mm_hook_media_tap_token_ok(const char *s);
 /* FORWARD's target: no dial-string leg/quoting metacharacters. Scheme
  * (sip:/sips:/tel:) is optional -- mm_services_route() accepts bare dialstrings. */
 int             mm_hook_forward_target_ok(const char *s);
+/* PLAY_MEDIA target confinement: tone_stream:// or a file under root (realpath-checked). */
+int             mm_hook_media_resolve(const char *root, const char *target, char *out, size_t n);
 
 /* Validates the whole plan. MM_HOOK_OK means every action is safe to execute. */
 mm_hook_err_t   mm_hook_plan_validate(const mm_hook_plan_t *p);

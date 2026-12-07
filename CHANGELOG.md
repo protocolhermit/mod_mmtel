@@ -5,11 +5,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+- Hook `PLAY_MEDIA_THEN_CONTINUE` targets are now confined: `tone_stream://` or a relative path inside the new
+  `media.hook-media-dir` setting (default: `prbt-media-dir`), checked after symlink resolution. Other schemes,
+  absolute paths and `..` are refused and the call continues without playback.
+
 ### Documentation
 - Added the requirement to restrict every inbound Sofia profile with a FreeSWITCH ACL (default deny, only legitimate
   S-CSCF / IBCF / MSC nodes): installation guide §8.3, checklist §9.1, README and security policy.
 - Documented how each media source is confined (PRBT codes under `prbt-media-dir`, trusted operator announcements,
-  hook-returned targets) in CONFIGURATION §2.8, FEATURES §3.14, README and the security policy.
+  confined hook targets) in CONFIGURATION §2.8, FEATURES §3.14, README and the security policy.
 
 ## [0.1.0] - 2026-12-06
 

@@ -29,7 +29,7 @@ Load in `modules.conf.xml`: `<load module="mod_diameter"/>` then `<load module="
   allows only your S-CSCF / IBCF / MSC nodes, and firewall the SIP ports as well. Setup and verification:
   [docs/INSTALLATION.md §8.3](docs/INSTALLATION.md#83-sip-profile-and-dialplan-isc-from-the-s-cscf).
 - **Media paths.** Subscriber-provisioned ringback codes are confined to `prbt-media-dir` (or `tone_stream://`);
-  operator-configured announcements and hook-returned media targets are trusted and used as given. See
+  hook `play_media_then_continue` targets are confined to `hook-media-dir` (or `tone_stream://`); operator-configured announcements are trusted and used as given. See
   [docs/CONFIGURATION.md §2.8](docs/CONFIGURATION.md#where-media-files-come-from-and-what-confines-them).
 
 ## Configuration

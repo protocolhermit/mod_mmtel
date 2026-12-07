@@ -19,6 +19,7 @@
  */
 
 #include "mm_hook.h"
+#include <limits.h>
 #include "mm_hook_json.h"
 #include "mm_hook_breaker.h"
 #include <curl/curl.h>
@@ -816,9 +817,20 @@ mm_hook_term_t mm_hook_apply(switch_core_session_t *session, mm_hook_point_t poi
 			return MM_HOOK_TERM_STOP;
 
 		case MM_HOOK_ACT_PLAY_MEDIA_THEN_CONTINUE:
+		{
+			char media[PATH_MAX];
+			mm_cfg_gen_t *g = mm_config_acquire();
+			int ok = g && mm_hook_media_resolve(g->st.hook_media_dir, t->target, media, sizeof(media));
+			if (g) mm_config_release(g);
+			if (!ok) {
+				switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_WARNING,
+					"MM_HOOK PLAY_MEDIA target=%s refused (outside hook-media-dir)\n", t->target);
+				return MM_HOOK_TERM_CONTINUE;
+			}
 			switch_channel_pre_answer(ch);
-			switch_core_session_execute_application(session, "playback", t->target);
+			switch_core_session_execute_application(session, "playback", media);
 			return MM_HOOK_TERM_CONTINUE;
+		}
 
 		default:
 			return MM_HOOK_TERM_CONTINUE;

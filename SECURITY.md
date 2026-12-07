@@ -20,7 +20,7 @@ and a Redis cache. In particular:
   bound to a private interface);
 - keep media directories (`prbt-media-dir`, announcement files) dedicated, owned by the FreeSWITCH user and free of
   symlinks to elsewhere: subscriber-supplied ringback codes are confined to `prbt-media-dir` by name, not by file
-  system checks; announcements and hook-returned media targets are trusted configuration (`docs/CONFIGURATION.md` §2.8);
+  system checks; announcements are trusted configuration; hook-returned media targets are confined to `hook-media-dir` or `tone_stream://` (`docs/CONFIGURATION.md` §2.8);
 - keep STIR/SHAKEN signing keys, lawful-intercept sinks and the configuration database readable only by the
   FreeSWITCH user, and restrict the hook endpoints you configure;
 - review `docs/CONFIGURATION.md` before enabling emergency/MPS charging exemptions or lawful interception.

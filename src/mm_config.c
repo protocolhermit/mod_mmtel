@@ -134,6 +134,9 @@ static switch_status_t load_settings(const mm_cfg_rows_t *r, mm_settings_t *st,
 	switch_copy_string(st->prbt_media_dir,
 	                   mm_cfg_str(r, "media", "prbt-media-dir", "/opt/mmtel/prbt"),
 	                   sizeof(st->prbt_media_dir));
+	switch_copy_string(st->hook_media_dir,
+	                   mm_cfg_str(r, "media", "hook-media-dir", st->prbt_media_dir),
+	                   sizeof(st->hook_media_dir));
 	switch_copy_string(st->ringback_tone,
 	                   mm_cfg_str(r, "media", "ringback.tone", ""),
 	                   sizeof(st->ringback_tone));

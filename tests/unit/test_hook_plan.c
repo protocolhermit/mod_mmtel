@@ -24,6 +24,9 @@
  * mmtel_anchor and corrupt pipeline state. */
 #include "../../src/mm_hook_plan.h"
 #include <assert.h>
+#include <limits.h>
+#include <stdlib.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -306,6 +309,33 @@ static void test_forward_target_grammar(void)
 
 /* Both action types are now executable, so their required fields are load-
  * bearing: a plan missing them must be refused, not silently half-applied. */
+static void test_media_resolve(void)
+{
+	char d[] = "/tmp/mmhookXXXXXX", f[300], o[PATH_MAX], l[300];
+	FILE *fp;
+	assert(mkdtemp(d));
+	snprintf(f, sizeof f, "%s/a.wav", d);
+	fp = fopen(f, "w"); assert(fp); fclose(fp);
+	snprintf(l, sizeof l, "%s/esc.wav", d);
+	assert(symlink("/etc/passwd", l) == 0);
+
+	assert(mm_hook_media_resolve(d, "a.wav", o, sizeof o));
+	assert(mm_hook_media_resolve(d, "tone_stream://%(100,0,440)", o, sizeof o));
+	assert(mm_hook_media_resolve(d, "tone_stream://L=1;%(100,0,440)", o, sizeof o));
+	assert(!mm_hook_media_resolve(d, "/etc/passwd", o, sizeof o));
+	assert(!mm_hook_media_resolve(d, "../a.wav", o, sizeof o));
+	assert(!mm_hook_media_resolve(d, "esc.wav", o, sizeof o));            /* symlink escape */
+	assert(!mm_hook_media_resolve(d, "missing.wav", o, sizeof o));
+	assert(!mm_hook_media_resolve(d, "http://evil/x", o, sizeof o));
+	assert(!mm_hook_media_resolve(d, "shell_stream://id", o, sizeof o));
+	assert(!mm_hook_media_resolve(d, "file://a.wav", o, sizeof o));
+	assert(!mm_hook_media_resolve(d, "a.wav${x}", o, sizeof o));
+	assert(!mm_hook_media_resolve("", "a.wav", o, sizeof o));
+	assert(!mm_hook_media_resolve(d, "", o, sizeof o));
+	unlink(f); unlink(l); rmdir(d);
+	printf("ok media_resolve\n");
+}
+
 static void test_body_actions_validate(void)
 {
 	{	mm_hook_plan_t p = {0};                  /* ADD_BODY_PART, no content type */
@@ -370,6 +400,7 @@ int main(void)
 	test_media_tap_token_grammar();
 	test_forward_target_grammar();
 	test_body_actions_validate();
+	test_media_resolve();
 	printf("ALL PASS\n");
 	return 0;
 }

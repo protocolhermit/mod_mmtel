@@ -606,7 +606,7 @@ paragraph below for names that file does not list).
   `on-ocs-failure`, `default-domain`, `stn-sr`, `reverse-stn`, `e-stn-sr`,
   `eatf`, `node-id`, `anchor-media-mode`
 - **conference**: `factory-uri-match`, `room-prefix`
-- **media**: `mode`, `mrfp-gateway`, `prbt-media-dir`, `ringback.tone`
+- **media**: `mode`, `mrfp-gateway`, `prbt-media-dir`, `hook-media-dir`, `ringback.tone`
 - **registration**: `reg-default-expires`, `dialog-count-ttl`
 - **identity**: `resolve.mode`, `resolve.external-gateway`, `lnp.enabled`,
   `lnp.trigger-categories`, `lnp.trigger-prefix`, `lnp.orig-enabled`,

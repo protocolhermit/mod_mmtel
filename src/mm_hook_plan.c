@@ -19,7 +19,11 @@
  */
 
 #include "mm_hook_plan.h"
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 static const char *ACT_NAMES[MM_HOOK_ACT_MAX] = {
 	"NONE",
@@ -201,6 +205,32 @@ int mm_hook_forward_target_ok(const char *s)
 {
 	if (!s || !*s) return 0;
 	return s[strcspn(s, ",|{}[]<>\\'\" \t\r\n")] == '\0';
+}
+
+/* PLAY_MEDIA target: "tone_stream://..." as-is, or a path relative to root. Every other scheme
+ * (http://, shell_stream://, file_string://, ...) is refused, as are absolute paths, ".." segments
+ * and FS variable/quoting syntax. The resolved file must exist and, after symlink resolution, lie
+ * inside root. Returns 1 and fills out, else 0. */
+int mm_hook_media_resolve(const char *root, const char *target, char *out, size_t n)
+{
+	char joined[PATH_MAX], rroot[PATH_MAX], rfile[PATH_MAX];
+	size_t rl;
+
+	if (!target || !*target || !out || !n) return 0;
+	if (target[strcspn(target, "$`'\"\\{} \t\r\n")] != '\0') return 0;
+	if (strstr(target, "://")) {
+		if (strncasecmp(target, "tone_stream://", 14) || strlen(target) >= n) return 0;
+		strcpy(out, target);
+		return 1;
+	}
+	if (!root || !*root || target[0] == '/' || strstr(target, "..")) return 0;
+	if (snprintf(joined, sizeof(joined), "%s/%s", root, target) >= (int)sizeof(joined)) return 0;
+	if (!realpath(root, rroot) || !realpath(joined, rfile)) return 0;
+	rl = strlen(rroot);
+	if (strncmp(rfile, rroot, rl) || (rfile[rl] != '/' && rroot[rl - 1] != '/')) return 0;
+	if (strlen(rfile) >= n) return 0;
+	strcpy(out, rfile);
+	return 1;
 }
 
 static mm_hook_err_t validate_one(const mm_hook_action_t *a)

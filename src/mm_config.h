@@ -81,6 +81,7 @@ typedef struct mm_settings {
 	char media_mode[16];           /* MRFP/media (shared with CONF): "local" | "mrfp" */
 	char mrfp_gateway[64];         /* sofia gateway for mode=mrfp; unused in local */
 	char prbt_media_dir[256];      /* PRBT: base dir for <media-code>.wav */
+	char hook_media_dir[256];      /* root for hook PLAY_MEDIA files; default = prbt_media_dir */
 	char ringback_tone[128];       /* network RBT/LBT: tone_stream spec or file */
 	struct { char id[32]; char file[256]; } announce[8];
 	int announce_count;
