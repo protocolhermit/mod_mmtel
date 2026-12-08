@@ -345,7 +345,10 @@ scenario_sip_services() {
 	run_uac "+911140445001" "+911140445005" 2000 orig
 	expect_rc $? "OIR call completes"
 	expect_log "MM_CALLEE got=\+911140445001 .*privacy=id" "OIR sets Privacy: id on egress"
-	expect_log "MM_CALLEE got=\+911140445001 .*from_name=Anonymous" "OIR anonymizes display name"
+	# The From is what's anonymized; the real identity still travels in the trust domain
+	# (Remote-Party-ID privacy=full here, PAI + Privacy: id on a pid trunk), and the
+	# callee's caller_id_name comes from it -- so check the From display, not caller_id_name.
+	expect_log "MM_CALLEE got=\+911140445001 .*from_display=Anonymous from_user=anonymous" "OIR anonymizes display name"
 	# outgoing category barring: erin (orig) dials international
 	run_uac "0016502530000" "+911140445005" 0 orig uac_expect_603.xml
 	expect_rc $? "international call barred with 603"

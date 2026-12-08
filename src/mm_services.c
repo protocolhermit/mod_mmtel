@@ -214,8 +214,16 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_NOTICE,
 			                  "MM_TIP subscribed=1\n");
 		if (tir || tip_withhold) {
+			/* TS 24.608 / RFC 3325: assert the real connected identity and mark it Privacy: id;
+			 * the trust-domain boundary strips it. sofia has no privacy flag for responses (its
+			 * own connected-identity header is always privacy=off), so suppress that and add
+			 * both headers ourselves. ponytail: asserts the served user; after a CDIV the
+			 * connected party differs -- wire the answering leg's identity when that matters. */
+			const char *served = switch_channel_get_variable(channel, "mmtel_served_impu");
+			switch_channel_set_variable(channel, "sip_cid_in_1xx", "false");
 			switch_channel_set_variable(channel, "sip_rh_Privacy", "id");
-			switch_channel_set_variable(channel, "sip_rh_P-Asserted-Identity", "<sip:anonymous@anonymous.invalid>");
+			if (!zstr(served))
+				switch_channel_set_variable_printf(channel, "sip_rh_P-Asserted-Identity", "<%s>", served);
 		}
 
 		if (term && p->cw_active && diversions == 0) {
@@ -394,7 +402,14 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 				"{%signore_early_media=false,origination_caller_id_number=%s%s%s%s%s%s%s%s%s}%s",
 				anchored ? "proxy_media=false," : "",
 				zstr(caller_num) ? "anonymous" : caller_num,
-				!zstr(oir) ? ",origination_caller_id_name=Anonymous,sip_h_Privacy=id" : "",
+				/* OIR (TS 24.607 / RFC 3323): sofia's privacy flags keep the real identity in PAI
+				 * and mark it Privacy: id (pid trunks) or RPID privacy=full (rpid trunks); the From
+				 * is anonymised separately so PAI isn't. sip_h_Privacy covers rpid trunks, where
+				 * sofia emits no Privacy header -- on pid trunks sofia's own header replaces it.
+				 * origination_privacy replaces the whole flag set, so "screen" must be restated or
+				 * sofia demotes the identity to P-Preferred-Identity (sofia_glue.c CID_TYPE_PID). */
+				!zstr(oir) ? ",origination_privacy=screen:hide_name:hide_number,sip_h_Privacy=id"
+				             ",sip_from_display=Anonymous,sip_from_uri=sip:anonymous@anonymous.invalid" : "",
 				cw ? ",sip_h_Alert-Info='<urn:alert:service:call-waiting>'" : "",
 				history[0] ? ",sip_h_History-Info='" : "",
 				history[0] ? history : "",

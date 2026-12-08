@@ -107,6 +107,19 @@
               <param name="proxy" value="127.0.0.1:5090"/>
               <param name="register" value="false"/>
             </gateway>
+            <!-- Opt-in egress to an external S-CSCF test double (e.g. an IMS_TEST SIPp UAS on
+                 5070) instead of this sandbox's own callee profile. Unused unless a run selects it:
+                 MM_CFG_OVERRIDE_SQL="UPDATE cfg_param SET value='scscf-stub' WHERE section='settings' AND name='scscf-gateway';" -->
+            <gateway name="scscf-stub">
+              <param name="proxy" value="127.0.0.1:5070"/>
+              <param name="register" value="false"/>
+              <!-- IMS trunks assert identity with P-Asserted-Identity (sofia's default is rpid,
+                   i.e. Remote-Party-ID). Gateways take no caller-id-type param in this build,
+                   so set it per outbound leg. -->
+              <variables>
+                <variable name="sip_cid_type" value="pid" direction="outbound"/>
+              </variables>
+            </gateway>
           </gateways>
         </profile>
         <profile name="term">
@@ -305,7 +318,7 @@
       </extension>
       <extension name="answer_all">
         <condition field="destination_number" expression="^(\+\d+)$">
-          <action application="log" data="NOTICE MM_CALLEE got=$1 hi=${sip_history_info} privacy=${sip_Privacy} from_name=${caller_id_name} pai=${sip_P-Asserted-Identity} mp=${sip_multipart} pcv=${sip_h_P-Charging-Vector}"/>
+          <action application="log" data="NOTICE MM_CALLEE got=$1 hi=${sip_history_info} privacy=${sip_Privacy} from_name=${caller_id_name} pai=${sip_P-Asserted-Identity} mp=${sip_multipart} pcv=${sip_h_P-Charging-Vector} from_display=${sip_from_display} from_user=${sip_from_user}"/>
           <action application="answer"/>
           <action application="sleep" data="15000"/>
         </condition>
