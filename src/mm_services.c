@@ -382,11 +382,14 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 								  "MM_MPS egress rp=%s\n", rp);
 			}
 			/* STI-AS: the classifier-signed Identity header (safe: 3 base64url segments + fixed
-			 * params, no dial-string metacharacters). Pre-armed on the originate like OIR privacy. */
+			 * params, no dial-string metacharacters). Pre-armed on the originate like OIR privacy.
+			 * sofia_glue_do_invite emits sip_h_identity twice -- once as SIPTAG_IDENTITY_STR and
+			 * again via the generic sip_h_* extra-header loop -- so drop it from the loop. */
 			const char *idh = switch_channel_get_variable(channel, "mmtel_identity");
-			char id_frag[2100] = "";
+			char id_frag[2160] = "";
 			if (!zstr(idh))
-				switch_snprintf(id_frag, sizeof(id_frag), ",sip_h_Identity=%s", idh);
+				switch_snprintf(id_frag, sizeof(id_frag),
+				                ",exclude_outgoing_extra_header=^sip_h_[Ii]dentity$,sip_h_Identity=%s", idh);
 			/* Only an actual diversion/forward (mm_divert already ran, or an operator hook
 			 * forward is in play) makes mmtel the origination point for this leg -- a plain
 			 * terminating attempt (diversions==0, no hook_fwd) still routes back out through
