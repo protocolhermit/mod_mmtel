@@ -217,12 +217,17 @@ switch_status_t mm_services_route(switch_core_session_t *session, mm_cfg_gen_t *
 			/* TS 24.608 / RFC 3325: assert the real connected identity and mark it Privacy: id;
 			 * the trust-domain boundary strips it. sofia has no privacy flag for responses (its
 			 * own connected-identity header is always privacy=off), so suppress that and add
-			 * both headers ourselves. ponytail: asserts the served user; after a CDIV the
-			 * connected party differs -- wire the answering leg's identity when that matters. */
+			 * both headers ourselves. After a CDIV the connected party is the diverted-to
+			 * target (TS 24.604 / 24.608), not the served user. ponytail: asserts the target
+			 * the AS routed to; a downstream re-divert would differ -- read the answering
+			 * leg's PAI then. */
 			const char *served = switch_channel_get_variable(channel, "mmtel_served_impu");
 			switch_channel_set_variable(channel, "sip_cid_in_1xx", "false");
 			switch_channel_set_variable(channel, "sip_rh_Privacy", "id");
-			if (!zstr(served))
+			if (diversions > 0)
+				switch_channel_set_variable_printf(channel, "sip_rh_P-Asserted-Identity", "<sip:%s@%s>",
+				                                   cur.number, gen->st.default_domain);
+			else if (!zstr(served))
 				switch_channel_set_variable_printf(channel, "sip_rh_P-Asserted-Identity", "<%s>", served);
 		}
 
